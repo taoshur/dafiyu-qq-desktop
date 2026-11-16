@@ -18,12 +18,17 @@ function biliKindLabel(kind) {
     info: '看了视频', subtitle: '读了字幕', search: '搜索视频', hot: '看了热门',
     rank: '看了排行', weekly: '看了每周必看', buzzwords: '看了热搜',
     comments: '看了评论', danmaku: '看了弹幕', user_info: '查了UP主',
-    user_videos: '看了UP主投稿', favorite: '看了收藏夹'
+    user_videos: '看了UP主投稿', favorite: '看了收藏夹',
+    reply: '回复了评论', dynamic: '发了动态', opus: '发了专栏', message: '发了私信'
   };
   return labels[kind] || kind || '活动';
 }
 
 function biliEntryText(item) {
+  if (item.kind === 'reply') return `回复评论${item.text ? `「${item.text}」` : ''}${item.reply_to ? ` · 回复 ${item.reply_to}` : ''}`;
+  if (item.kind === 'dynamic') return `发了动态${item.text ? `「${item.text}」` : ''}${item.images ? ` · ${item.images} 张图` : ''}${item.scheduled ? ' · 定时' : ''}`;
+  if (item.kind === 'opus') return `发了专栏${item.title ? `「${item.title}」` : ''}${item.text ? ` · ${item.text}` : ''}`;
+  if (item.kind === 'message') return `发了私信${item.receiver_uid ? ` · UID ${item.receiver_uid}` : ''}${item.text ? `「${item.text}」` : ''}`;
   if (item.title) return item.title;
   if (item.kind === 'search') return `搜索「${item.query || '—'}」${item.count ? ` · ${item.count} 条结果` : ''}`;
   if (item.kind === 'hot') return `浏览热门${item.count ? ` · ${item.count} 条` : ''}`;
@@ -108,7 +113,7 @@ function biliPage() {
       <div class="memory-table-wrap">
         <table class="table">
           <thead><tr><th>时间</th><th>动作</th><th>内容</th><th>BV 号</th></tr></thead>
-          <tbody>${rows || '<tr><td colspan="4" class="log-empty">还没有 B 站活动。新版内置 B 站 MCP 会记录搜索、热榜、排行、视频详情、字幕、评论等动作；如果仍然为空，确认使用的是安装包内置版本并重启 DSH。</td></tr>'}</tbody>
+          <tbody>${rows || '<tr><td colspan="4" class="log-empty">还没有 B 站活动。新版内置 B 站 MCP 会记录搜索、热榜、排行、视频详情、字幕、评论，以及回复、动态、专栏和私信等动作；如果仍然为空，确认使用的是安装包内置版本并重启 DSH。</td></tr>'}</tbody>
         </table>
       </div>
     </section>

@@ -228,7 +228,7 @@ Check the service page and logs until all required ports are ready.
 | Environment check | Node, directories, config, dependencies, writable state and port preflight | Read-only; no automatic repair |
 | Configuration | Paths, owner title, control and recovery switches; non-secret fields only | Tokens, cookies and API keys are never returned to the UI |
 | Long-term memory | Browse/search facts, events and candidates; evidence, confidence, time precision, quality; production review; MaiBot import | Production is read-only by default; review requires explicit unlock; import only creates pending candidates |
-| Bilibili activity | Search, hot list, rankings, video details, subtitles, comments, danmaku; unread hint; dedupe by BV | Reads local JSONL only; never uploads |
+| Bilibili activity | Search, hot list, rankings, video details, subtitles, comments, danmaku, plus replies/dynamics/opus/private messages; unread hint; dedupe by BV | Reads local JSONL only; never uploads |
 | Data backup | SQLite `VACUUM INTO` snapshots, manifest/SHA256, restore drill, retention | Only deletes `desktop-*` backups created by this app |
 | About | Version, architecture, licenses, data paths and update entry | No account credentials |
 
@@ -241,7 +241,7 @@ Check the service page and logs until all required ports are ready.
 - **Stickers** — auto-fill, library sync, collect, annotate and send by context
 - **Memory V3/V4** — ingest, batched extraction, quality filters, concept expansion, multi-signal recall and reversible archiving
 - **Memory evaluation** — `npm run eval:memory`; sanitized baseline across accuracy, ambiguity, time, cross-person, multi-turn and absent-event cases
-- **Bilibili** — search, hot list, rankings, details, subtitles, comments, danmaku, uploaders and favorites
+- **Bilibili** — search, hot list, rankings, details, subtitles, comments, danmaku, uploaders, favorites, and locally logged replies/dynamics/opus/private messages
 - **QQ Space** — feeds, likes, comments, replies, posting and signature changes
 - **Voice / singing** — voice library, TTS and RVC covers; disabled by default and requires local models/audio
 - **Android emulator** — screenshot, UI tree, tap, swipe, text, launch/close apps and controlled adb

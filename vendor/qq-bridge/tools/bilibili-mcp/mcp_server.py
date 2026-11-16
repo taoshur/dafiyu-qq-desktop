@@ -556,6 +556,16 @@ async def bili_reply(bvid: str, text: str, rpid: int = 0, root: int = 0) -> str:
                 val = result.get(key)
                 if isinstance(val, (int, str)) and str(val).strip() and str(val) != "0":
                     out[key] = val
+        extra = {
+            "text": str(text or "").replace("\n", " ").strip()[:200],
+            "success": True,
+        }
+        if rpid:
+            extra["reply_to"] = rpid
+        for key in ("rpid", "root", "parent"):
+            if out.get(key):
+                extra[key] = out[key]
+        _log_watch(bvid, info.get("title", ""), "reply", extra)
         return json.dumps(out, ensure_ascii=False)
     except Exception as e:
         return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
@@ -720,6 +730,18 @@ async def bili_send_dynamic(
 
     try:
         result = await dynamic.send_dynamic(info=dyn, credential=cred)
+        extra = {
+            "text": str(text or "").replace("\n", " ").strip()[:200],
+            "images": len(images or []),
+            "scheduled": bool(schedule_time),
+            "success": True,
+        }
+        if isinstance(result, dict):
+            for key in ("dyn_id", "dynamic_id", "id"):
+                if result.get(key):
+                    extra["dyn_id"] = result[key]
+                    break
+        _log_watch("", "", "dynamic", extra)
         return json.dumps({
             "success": True,
             "message": "动态发布成功",
@@ -965,6 +987,18 @@ async def bili_send_opus(
 
     try:
         result = await dynamic.send_dynamic(info=dyn, credential=cred)
+        extra = {
+            "title": str(title or "").replace("\n", " ").strip()[:120],
+            "text": str(content or "").replace("\n", " ").strip()[:200],
+            "images": len(images or []),
+            "success": True,
+        }
+        if isinstance(result, dict):
+            for key in ("dyn_id", "dynamic_id", "id"):
+                if result.get(key):
+                    extra["dyn_id"] = result[key]
+                    break
+        _log_watch("", "", "opus", extra)
         return json.dumps({
             "success": True,
             "message": "图文发布成功",
@@ -1349,6 +1383,11 @@ async def bili_send_message(receiver_uid: int, text: str) -> str:
             msg_type=session.EventType.TEXT,
             content=text.strip(),
         )
+        _log_watch("", "", "message", {
+            "receiver_uid": receiver_uid,
+            "text": str(text or "").replace("\n", " ").strip()[:200],
+            "success": True,
+        })
         return json.dumps({
             "success": True,
             "message": f"私信已发送给UID:{receiver_uid}",

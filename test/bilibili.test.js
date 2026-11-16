@@ -56,3 +56,23 @@ test('标记已读后未读数清零，且不删除台账', () => {
   assert.equal(after.counts.unread, 0);
   assert.equal(after.counts.total, 4);
 });
+
+test('B站写操作台账保留回复、动态、专栏和私信', () => {
+  const f = fixture();
+  const rows = [
+    { at: 5000, bvid: 'BV1xx', title: '视频', kind: 'reply', text: '测试评论', rpid: 123, reply_to: 45, success: true },
+    { at: 6000, bvid: '', title: '', kind: 'dynamic', text: '测试动态', images: 2, success: true },
+    { at: 7000, bvid: '', title: '测试专栏', kind: 'opus', text: '正文', success: true },
+    { at: 8000, bvid: '', title: '', kind: 'message', receiver_uid: 42, text: '测试私信', success: true }
+  ];
+  fs.appendFileSync(path.join(f.repo, 'state', 'bili-watch.jsonl'), rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+  const result = status({ settings: { repoRoot: f.repo }, paths: f.paths });
+  const byKind = Object.fromEntries(result.entries.map((entry) => [entry.kind, entry]));
+  assert.equal(byKind.reply.text, '测试评论');
+  assert.equal(byKind.reply.rpid, '123');
+  assert.equal(byKind.reply.reply_to, 45);
+  assert.equal(byKind.dynamic.images, 2);
+  assert.equal(byKind.opus.title, '测试专栏');
+  assert.equal(byKind.message.receiver_uid, 42);
+  assert.equal(byKind.message.text, '测试私信');
+});

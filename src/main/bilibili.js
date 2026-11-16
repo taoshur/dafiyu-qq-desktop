@@ -51,6 +51,14 @@ function readEntries(file, maxBytes = MAX_LOG_BYTES) {
         week: Number(item.week) || null,
         uid: Number(item.uid) || null,
         name: String(item.name || '').slice(0, 80),
+        text: String(item.text || '').slice(0, 200),
+        reply_to: Number(item.reply_to) || null,
+        rpid: String(item.rpid || '').slice(0, 30),
+        receiver_uid: Number(item.receiver_uid) || null,
+        images: Number(item.images) || null,
+        scheduled: item.scheduled === true,
+        success: item.success !== false,
+        dyn_id: String(item.dyn_id || '').slice(0, 40),
         error: item.error === true,
         items: Array.isArray(item.items) ? item.items.slice(0, 20).map((entry) => {
           if (!entry || typeof entry !== 'object') return null;

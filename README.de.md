@@ -171,7 +171,7 @@ qq-bridge-Komponentenupdates bleiben verfügbar.
 - **Sticker** — Synchronisierung, Sammlung, Notizen, kontextbezogenes Senden
 - **Memory V3/V4** — Ingest, Batch-Extraktion, Qualitätsfilter, Konzepterweiterung, Multi-Signal-Recall, reversibles Archivieren
 - **Memory-Evaluation** — `npm run eval:memory` (Genauigkeit, Mehrdeutigkeit, Zeit, Personen, Multi-Turn, fehlende Ereignisse)
-- **Bilibili** — Suche, Trends, Rankings, Details, Untertitel, Kommentare, Danmaku, UP, Favoriten
+- **Bilibili** — Suche, Trends, Rankings, Details, Untertitel, Kommentare, Danmaku, UP, Favoriten sowie lokal protokollierte Antworten/Dynamiken/Opus/private Nachrichten
 - **QQ Space** — Feeds, Likes, Kommentare, Antworten, Posten, Signatur
 - **Stimme/Gesang** — Bibliothek, TTS, RVC; aus, lokale Modelle/Audio nötig
 - **Android-Emulator** — Screenshot, UI-Baum, Tap, Swipe, Text, App-Start/-Ende, kontrolliertes adb
