@@ -8,6 +8,7 @@ const { registerIpc } = require('./ipc');
 const { createEmbedder } = require('./embed');
 const { buildWindowPreferences, applyGlobalGuards } = require('./security');
 const { provisionBundledSnowLuma } = require('./bundled-snowluma');
+const { createManagerGuard } = require('./manager-guard');
 
 const SAFE_MODE = process.argv.includes('--safe-mode') || process.env.DAFIYU_SAFE_MODE === '1';
 const START_HIDDEN = process.argv.includes('--hidden') || process.env.DAFIYU_START_HIDDEN === '1';
@@ -26,6 +27,7 @@ let tray = null;
 let mainWindow = null;
 let isQuitting = false;
 let rendererRecoveryAttempts = 0;
+let managerGuard = null;
 
 function effectiveSettings() {
   return { ...settings, controlEnabled: SAFE_MODE ? false : settings.controlEnabled, safeMode: SAFE_MODE };
@@ -97,6 +99,7 @@ function updateTrayMenu() {
         if (isQuitting) return;
         isQuitting = true;
         const started = Date.now();
+        managerGuard?.markIntentionalExit();
         try {
           const stop = trayIpc?.stopOwnedServicesFast?.();
           const timeout = new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 3500));
@@ -115,6 +118,7 @@ function updateTrayMenu() {
       click: () => {
         if (isQuitting) return;
         isQuitting = true;
+        managerGuard?.markIntentionalExit();
         desktopLog('app', 'manager quit UI only');
         app.exit(0);
       }
@@ -316,6 +320,8 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     const snowProvision = provisionBundledSnowLuma(settings.snowlumaRoot, { log: desktopLog });
     if (!snowProvision.ok) desktopLog('selfcheck', `bundled SnowLuma unavailable: ${snowProvision.reason || 'unknown'}`);
+    managerGuard = createManagerGuard({ exePath: process.execPath, stateDir: paths.stateDir, log: desktopLog });
+    managerGuard.start().catch((error) => desktopLog('guard', `start failed: ${error.message}`));
     nativeTheme.themeSource = settings.theme === 'light' ? 'light' : settings.theme === 'auto' ? 'system' : 'dark';
     app.setAppUserModelId('com.dafiyu.controlcenter');
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
@@ -350,6 +356,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    managerGuard?.markIntentionalExit();
     desktopLog('app', 'manager quitting; services are left running');
   });
 }
