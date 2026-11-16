@@ -12,6 +12,12 @@ const { provisionBundledSnowLuma } = require('./bundled-snowluma');
 const SAFE_MODE = process.argv.includes('--safe-mode') || process.env.DAFIYU_SAFE_MODE === '1';
 const START_HIDDEN = process.argv.includes('--hidden') || process.env.DAFIYU_START_HIDDEN === '1';
 
+// DSH and the manager are both Electron/Chromium processes. On some Windows
+// GPUs a DSH restart can take down the shared GPU path and crash this
+// renderer. The manager is a lightweight control panel, so software rendering
+// is the safer default; DAFIYU_ENABLE_GPU=1 keeps the old behavior for tests.
+if (process.env.DAFIYU_ENABLE_GPU !== '1') app.disableHardwareAcceleration();
+
 const userDataDir = app.getPath('userData');
 const paths = createPaths(userDataDir);
 const settingsMigration = migrateSettings(paths);
@@ -19,6 +25,7 @@ let settings = loadSettings(paths);
 let tray = null;
 let mainWindow = null;
 let isQuitting = false;
+let rendererRecoveryAttempts = 0;
 
 function effectiveSettings() {
   return { ...settings, controlEnabled: SAFE_MODE ? false : settings.controlEnabled, safeMode: SAFE_MODE };
@@ -164,8 +171,43 @@ function createWindow() {
     desktopLog('error', `load renderer failed: ${error.message}`);
   });
 
+  win.webContents.on('did-finish-load', () => {
+    rendererRecoveryAttempts = 0;
+  });
+
   win.webContents.on('render-process-gone', (_event, details) => {
     desktopLog('error', `renderer gone: ${details.reason}`);
+    if (isQuitting || mainWindow !== win) return;
+    if (rendererRecoveryAttempts >= 3) {
+      desktopLog('error', 'renderer recovery limit reached; staying in tray');
+      return;
+    }
+    rendererRecoveryAttempts += 1;
+    setTimeout(() => {
+      if (isQuitting) return;
+      try {
+        if (!win.isDestroyed()) {
+          desktopLog('app', `reloading renderer after crash (attempt ${rendererRecoveryAttempts})`);
+          win.reload();
+        } else {
+          mainWindow = null;
+          createWindow();
+        }
+      } catch (error) {
+        desktopLog('error', `renderer recovery failed: ${error.message}`);
+        try { if (!win.isDestroyed()) win.destroy(); } catch { /* ignore */ }
+        mainWindow = null;
+        if (!isQuitting) createWindow();
+      }
+    }, 1200);
+  });
+
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+    if (!isQuitting) {
+      desktopLog('app', 'window closed unexpectedly; recreating manager window');
+      setTimeout(() => { if (!isQuitting && !mainWindow) createWindow(); }, 500);
+    }
   });
 
   const capturePath = process.env.DAFIYU_CAPTURE;
