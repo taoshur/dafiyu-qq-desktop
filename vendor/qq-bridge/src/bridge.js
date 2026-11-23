@@ -28,6 +28,210 @@ import { classifyImageBuffer, describeFetchError, formatMediaFailure, readLocalI
 import { classifySendError } from './send-outcome.js';
 import { AUDIO_EXTS, cleanupTemp, describeAudio, formatBytes, formatDuration, inspectAudio, listAudioFiles, parseTargetKey, processAudioVolume, resolveAudioProcessing, resolveAudioSource, safeJoinLibrary } from './send-voice-lib.js';
 import { discoverSnowLumaConnection, persistSnowLumaEndpoint, persistToken } from './snowluma-conn.js';
+const QQ_FACE_NAMES = Object.freeze({
+  '0': '惊讶',
+  '1': '撇嘴',
+  '2': '色',
+  '3': '发呆',
+  '4': '得意',
+  '5': '流泪',
+  '6': '害羞',
+  '7': '闭嘴',
+  '8': '睡',
+  '9': '大哭',
+  '10': '尴尬',
+  '11': '发怒',
+  '12': '调皮',
+  '13': '呲牙',
+  '14': '微笑',
+  '15': '难过',
+  '16': '酷',
+  '17': '冷汗',
+  '18': '抓狂',
+  '19': '吐',
+  '20': '偷笑',
+  '21': '可爱',
+  '22': '白眼',
+  '23': '傲慢',
+  '24': '饥饿',
+  '25': '困',
+  '26': '惊恐',
+  '27': '流汗',
+  '28': '憨笑',
+  '29': '大兵',
+  '30': '奋斗',
+  '31': '咒骂',
+  '32': '疑问',
+  '33': '嘘',
+  '34': '晕',
+  '35': '折磨',
+  '36': '衰',
+  '37': '骷髅',
+  '38': '敲打',
+  '39': '再见',
+  '40': '擦汗',
+  '41': '抠鼻',
+  '42': '鼓掌',
+  '43': '糗大了',
+  '44': '坏笑',
+  '45': '左哼哼',
+  '46': '右哼哼',
+  '47': '哈欠',
+  '48': '鄙视',
+  '49': '委屈',
+  '50': '快哭了',
+  '51': '阴险',
+  '52': '亲亲',
+  '53': '吓',
+  '54': '可怜',
+  '55': '菜刀',
+  '56': '西瓜',
+  '57': '啤酒',
+  '58': '篮球',
+  '59': '乒乓',
+  '60': '咖啡',
+  '61': '饭',
+  '62': '猪头',
+  '63': '玫瑰',
+  '64': '凋谢',
+  '65': '示爱',
+  '66': '爱心',
+  '67': '心碎',
+  '68': '蛋糕',
+  '69': '闪电',
+  '70': '炸弹',
+  '71': '刀',
+  '72': '足球',
+  '73': '瓢虫',
+  '74': '便便',
+  '75': '月亮',
+  '76': '太阳',
+  '77': '礼物',
+  '78': '拥抱',
+  '79': '强',
+  '80': '弱',
+  '81': '握手',
+  '82': '胜利',
+  '83': '抱拳',
+  '84': '勾引',
+  '85': '拳头',
+  '86': '差劲',
+  '87': '爱你',
+  '88': 'NO',
+  '89': 'OK',
+  '90': '爱情',
+  '91': '飞吻',
+  '92': '跳跳',
+  '93': '发抖',
+  '94': '怄火',
+  '95': '转圈',
+  '96': '磕头',
+  '97': '回头',
+  '98': '跳绳',
+  '99': '挥手',
+  '100': '激动',
+  '101': '街舞',
+  '102': '献吻',
+  '103': '左太极',
+  '104': '右太极',
+  '105': '双喜',
+  '106': '鞭炮',
+  '107': '灯笼',
+  '108': '发财',
+  '109': 'K歌',
+  '110': '购物',
+  '111': '邮件',
+  '112': '帅',
+  '113': '喝彩',
+  '114': '祈祷',
+  '115': '爆筋',
+  '116': '棒棒糖',
+  '117': '喝奶',
+  '118': '下面',
+  '119': '香蕉',
+  '120': '飞机',
+  '121': '开车',
+  '122': '高铁',
+  '123': '左车',
+  '124': '右车',
+  '125': '多云',
+  '126': '下雨',
+  '127': '钞票',
+  '128': '熊猫',
+  '129': '灯泡',
+  '130': '风车',
+  '131': '闹钟',
+  '132': '打伞',
+  '133': '彩球',
+  '134': '钻戒',
+  '135': '沙发',
+  '136': '纸巾',
+  '137': '药',
+  '138': '手枪',
+  '139': '青蛙',
+  '140': '茶',
+  '141': '眨眼睛',
+  '142': '泪奔',
+  '143': '无奈',
+  '144': '卖萌',
+  '145': '小纠结',
+  '146': '喷血',
+  '147': '斜眼笑',
+  '148': 'doge',
+  '149': '惊喜',
+  '150': '骚扰',
+  '151': '笑哭',
+  '152': '我最美',
+  '153': '河蟹',
+  '154': '羊驼',
+  '155': '栗子',
+  '156': '幽灵',
+  '157': '蛋',
+  '158': '菊花',
+  '159': '红包',
+  '160': '大笑',
+  '161': '不开心',
+  '162': '冷漠',
+  '163': '呃',
+  '164': '好棒',
+  '165': '拜托',
+  '166': '点赞',
+  '167': '无聊',
+  '168': '托脸',
+  '169': '吃',
+  '170': '送花',
+  '171': '害怕',
+  '172': '花痴',
+  '173': '小样儿',
+  '174': '脸红',
+  '175': '飙泪',
+  '176': '我不看',
+  '177': '托腮',
+  '178': '哇',
+  '179': '舔屏',
+  '180': '亲亲',
+  '181': '不依',
+  '182': '扯一扯',
+  '183': '爆一爆',
+  '184': '喝彩',
+  '185': '摸鱼',
+  '186': '例假',
+  '187': '阴险',
+  '188': '保护',
+  '189': '放假',
+  '190': '甩头',
+  '191': '色',
+  '192': '打人',
+  '193': '偷看',
+  '194': '害羞',
+  '195': '挤眼',
+  '196': '无聊',
+  '197': '呲牙',
+  '198': '愤怒',
+  '199': '开心',
+  '200': '摸头'
+});
+
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { extractForwardIds, forwardIdFromData, sanitizeForwardId, formatForwardResponse } from './forward.js';
 import { resolvePriceTable } from './model-prices.js';
@@ -1293,7 +1497,7 @@ function withTimeout(promise, ms, label) {
 }
 
 async function segmentsToText(segments, options = {}) {
-  const { resolveAtName, resolveReply, includeReply = true } = options ?? {};
+  const { resolveAtName, resolveReply, resolveFaceName, includeReply = true } = options ?? {};
   // 有些 OneBot 实现直接把纯文本消息放在 message 字段里（string）
   if (typeof segments === 'string') return segments.trim();
   const out = [];
@@ -1312,7 +1516,14 @@ async function segmentsToText(segments, options = {}) {
         }
         break;
       }
-      case 'face': out.push(`[表情${d.id ?? ''}]`); break;
+      case 'face': {
+        let faceName = '';
+        try { faceName = resolveFaceName ? await resolveFaceName(d.id) : ''; } catch { faceName = ''; }
+        const summary = String(d.summary ?? '').trim();
+        const staticName = QQ_FACE_NAMES[String(d.id ?? '')] || '';
+        out.push((faceName || staticName) ? `[表情:${faceName || staticName}]` : (summary ? `[表情:${summary}]` : `[表情#${d.id ?? ''}]`));
+        break;
+      }
       // 市场表情（mface）在部分网关实现里出现：有 summary 就用它，别让模型只看到 "[mface]"。
       case 'mface': out.push(`[表情${d.summary ? `:${d.summary}` : ''}]`); break;
       case 'image': {
@@ -8504,15 +8715,63 @@ async function main() {
     return null;
   }
 
+  let systemFaceCache = { at: 0, map: new Map(), loading: null };
+  async function resolveSystemFaceName(faceId) {
+    const id = String(faceId ?? '').trim();
+    if (!id) return '';
+    if (QQ_FACE_NAMES[id]) return QQ_FACE_NAMES[id];
+    const fresh = Date.now() - systemFaceCache.at < 10 * 60 * 1000;
+    if (fresh && systemFaceCache.map.has(id)) return systemFaceCache.map.get(id);
+    if (!systemFaceCache.loading) {
+      systemFaceCache.loading = (async () => {
+        try {
+          const catalog = await Promise.race([
+            bot.fetchSysFaces(false),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('系统表情目录读取超时')), 5000))
+          ]);
+          const next = new Map();
+          for (const pack of Array.isArray(catalog?.packs) ? catalog.packs : []) {
+            for (const emoji of Array.isArray(pack?.emojis) ? pack.emojis : []) {
+              const name = String(emoji?.q_des ?? (Array.isArray(emoji?.emoji_name_alias) ? emoji.emoji_name_alias[0] : '') ?? '').trim();
+              if (!name) continue;
+              for (const key of [emoji?.q_sid, emoji?.q_cid]) {
+                const id = String(key ?? '').trim();
+                if (id) next.set(id, name);
+              }
+            }
+          }
+          systemFaceCache = { at: Date.now(), map: next, loading: null };
+        } catch (error) {
+          systemFaceCache = { at: Date.now(), map: systemFaceCache.map, loading: null };
+          log(`[face] 系统表情目录读取失败: ${error?.message ?? error}`);
+        }
+      })();
+    }
+    await systemFaceCache.loading;
+    if (systemFaceCache.map.has(id)) return systemFaceCache.map.get(id);
+    if (/^\d+$/.test(id)) {
+      try {
+        const face = await bot.fetchFaceEntity(Number(id));
+        const name = String(face?.q_des ?? (Array.isArray(face?.emoji_name_alias) ? face.emoji_name_alias[0] : '') ?? '').trim();
+        if (name) {
+          systemFaceCache.map.set(id, name);
+          return name;
+        }
+      } catch { /* fall through */ }
+    }
+    return '';
+  }
+
   async function fetchFaceMedia(media) {
     const faceId = Number(media.faceId);
     // 系统小表情（face 段）：只有数字 id 才有对应实体；拿不到时至少保留 summary 文案。
-    const fallbackText = media.summary ? `[表情:${media.summary}]` : `[表情#${media.faceId}]`;
+    const staticName = QQ_FACE_NAMES[String(media.faceId ?? '')] || '';
+    const fallbackText = media.summary ? `[表情:${media.summary}]` : (staticName ? `[表情:${staticName}]` : `[表情#${media.faceId}]`);
     if (!Number.isInteger(faceId)) return { text: fallbackText };
     try {
       const face = await bot.fetchFaceEntity(faceId);
       if (face && typeof face === 'object') {
-        const desc = face.q_des || (Array.isArray(face.emoji_name_alias) && face.emoji_name_alias[0]) || '';
+        const desc = face.q_des || (Array.isArray(face.emoji_name_alias) && face.emoji_name_alias[0]) || (await resolveSystemFaceName(faceId)) || '';
         if (face.url) {
           try {
             const fetched = await safeFetchBuffer(String(face.url), MAX_MEDIA_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
@@ -10802,6 +11061,7 @@ async function main() {
       const sender = raw.sender?.card || raw.sender?.nickname || String(raw.sender?.user_id ?? raw.user_id ?? '未知');
       const text = await segmentsToText(raw.message ?? [], {
         resolveAtName: kind === 'group' ? (qq) => resolveGroupMemberName(convId, qq) : null,
+        resolveFaceName: resolveSystemFaceName,
         includeReply: false
       });
       const senderUserId = raw.sender?.user_id ?? raw.user_id ?? null;
@@ -12784,8 +13044,8 @@ const memoryText = memoryTextForPrompt(key, st);
     const resolveReply = (messageId) => resolveReplyInfo(kind, id, messageId, event.self_id);
     // textContent 带引用对象信息，供 DSH 判断“这句话在对谁说”；
     // plainContent 只保留当前消息自己的文字，用于命令/指向性判断，避免被引用原文干扰。
-    let textContent = await segmentsToText(event.message ?? [], { resolveAtName, resolveReply });
-    let plainContent = await segmentsToText(event.message ?? [], { resolveAtName, includeReply: false });
+    let textContent = await segmentsToText(event.message ?? [], { resolveAtName, resolveReply, resolveFaceName: resolveSystemFaceName });
+    let plainContent = await segmentsToText(event.message ?? [], { resolveAtName, resolveFaceName: resolveSystemFaceName, includeReply: false });
     // 语音消息：下载 SILK → pilk 解码 → faster-whisper 转写，替换 [语音] 占位。
     if (/\[语音\]/.test(textContent)) {
       const voiceStartedAt = Date.now();
