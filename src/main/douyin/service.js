@@ -14,6 +14,7 @@ function createDouyinService({
   judge,
   memory,
   share,
+  shareQueue = null,
   seen = new MemorySeenStore(),
   ownerTitle = '爸爸',
   clock = () => Date.now(),
@@ -70,11 +71,19 @@ function createDouyinService({
       worth: 0,
       remembered: 0,
       shared: 0,
+      queued: 0,
       skipped: {},
+      items: [],
       errors: []
     };
     try {
       if (trigger !== 'manual') runLimiter.take('run', maxRuns, now);
+      if (!config.dryRun && shareQueue && config.share.enabled && config.share.ownerQQ) {
+        try {
+          const drained = await shareQueue.drain(share);
+          summary.shared += drained.sent;
+        } catch { /* queue remains for next run */ }
+      }
       const raw = await collector.collect({ limit: config.collector.maxCandidates });
       summary.collected = Array.isArray(raw) ? raw.length : 0;
       const normalized = (Array.isArray(raw) ? raw : []).map(normalizeFinding);
@@ -102,6 +111,19 @@ function createDouyinService({
         if (!decision || decision.worth !== true) continue;
         if (Number(decision.confidence) < config.judge.minConfidence) continue;
         summary.worth += 1;
+        const item = {
+          awemeId: finding.awemeId,
+          title: finding.title,
+          author: finding.author,
+          url: finding.url,
+          score: finding.score,
+          category: decision.category,
+          confidence: decision.confidence,
+          reason: decision.reason,
+          remembered: false,
+          shared: false
+        };
+        summary.items.push(item);
 
         const payload = buildCandidate(finding, decision, { ownerTitle });
         if (config.memory.writeCandidates) {
@@ -111,6 +133,7 @@ function createDouyinService({
             try {
               await memory.writeCandidate(payload);
               summary.remembered += 1;
+              item.remembered = true;
             } catch (error) {
               summary.errors.push(`memory:${String(error?.message || error).slice(0, 120)}`);
             }
@@ -128,8 +151,19 @@ function createDouyinService({
               shareLimiter.take('share', config.share.maxPerDay, now);
               shareCooldown.use(cooldownKey, now);
               summary.shared += 1;
+              item.shared = true;
             } catch (error) {
               summary.errors.push(`share:${String(error?.message || error).slice(0, 120)}`);
+              if (shareQueue) {
+                shareQueue.enqueue({
+                  key: finding.awemeId || finding.url,
+                  ownerQQ: config.share.ownerQQ,
+                  text: composeShareText(finding, decision),
+                  finding,
+                  decision
+                });
+                summary.queued += 1;
+              }
             }
           } else {
             summary.skipped.shareLimit = (summary.skipped.shareLimit || 0) + 1;

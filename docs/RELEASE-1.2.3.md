@@ -1,0 +1,23 @@
+# Dafiyu Control Center 1.2.3
+
+## 管理器原生抖音
+
+- 新增管理器“抖音”页面
+- 不依赖 DSH 插件
+- 默认 dry-run
+- 支持加密保存抖音 Cookie（Electron safeStorage）
+- 支持配置启用、定时、分享、评论/私信开关
+- 支持运行一轮（真实采集脚本 + mock 判断）
+- 抖音内容写入 memory_candidates，不直接写 facts/events
+- 分享通过 qqbridge 发送到 ownerQQ
+- 评论/私信走 WriteGuard，默认关闭且需要 confirm
+
+真实采集需要本机 Python + `curl_cffi`/`httpx`，并且需要先配置抖音 Cookie。  
+评论/私信需要 Chrome；真实账号验证尚未执行。
+
+## 构建
+
+size: 153,525,017
+sha256: 93B684F0B7EDB9F431CA179DD6E86B25A38D318D2323F7911CCA17A38315D3E8
+
+本次仅本地构建和安装，未推送、未发布。

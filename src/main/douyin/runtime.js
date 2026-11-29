@@ -1,0 +1,250 @@
+'use strict';
+
+const fs = require('node:fs');
+const { execFile } = require('node:child_process');
+const path = require('node:path');
+const { normalizeConfig } = require('./config');
+const { createDouyinService } = require('./service');
+const { createDouyinWebCollector, findDouyinRoot } = require('./adapters/web-collector');
+const { ensureDouyinPython } = require('./adapters/python');
+const { createMemoryBridge } = require('./adapters/memory');
+const { createQqbridgeShare } = require('./adapters/share');
+const { createWebWriteExecutor } = require('./adapters/write');
+const { createOpenAIJudge } = require('./adapters/judge');
+const { createMockJudge, createMockCollector, createMockMemory, createMockShare } = require('./adapters/mock');
+const { ShareQueue } = require('./share-queue');
+
+function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+}
+
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, file);
+}
+
+function runNodeScript({ root, homeDir, script, args = [], timeoutMs = 45000 } = {}) {
+  return new Promise((resolve) => {
+    const env = { ...process.env, DOUYIN_HOME: homeDir, ELECTRON_RUN_AS_NODE: '1', PYTHONUTF8: '1' };
+    execFile(process.execPath, [path.join(root, script), ...args], {
+      cwd: root, env, windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024
+    }, (error, stdout, stderr) => {
+      const text = String(stdout || '').trim();
+      let data = null;
+      try { data = JSON.parse(text.split(/\r?\n/).filter(Boolean).pop() || 'null'); } catch { /* no json */ }
+      resolve({ ok: !error, data, stdout: text, stderr: String(stderr || '') });
+    });
+  });
+}
+
+function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, judgeOptions = {} } = {}) {
+  const homeDir = path.join(paths.stateDir, 'douyin');
+  const configFile = path.join(homeDir, 'config.json');
+  const cookieEncFile = path.join(homeDir, 'cookie.bin');
+  const cookieFile = path.join(homeDir, 'douyin_cookie.txt');
+  let service = null;
+  let cachedAdapters = null;
+  let lastConfig = null;
+  let pythonPath = '';
+  let shareQueue = null;
+  let currentRoot = '';
+
+  function loadConfig() {
+    const saved = readJson(configFile, null);
+    const settings = getSettings() || {};
+    const bridgeConfig = readJson(path.join(settings.repoRoot || '', 'config.json'), {});
+    const ownerQQ = String(bridgeConfig?.ownerQQ || '');
+    const merged = normalizeConfig({
+      ...(saved && typeof saved === 'object' ? saved : {}),
+      share: { ...(saved?.share || {}), ownerQQ: saved?.share?.ownerQQ || ownerQQ }
+    });
+    return merged;
+  }
+
+  function saveConfig(input) {
+    const next = normalizeConfig(input);
+    writeJson(configFile, next);
+    lastConfig = next;
+    if (service) { service.stop(); service = null; cachedAdapters = null; }
+    return next;
+  }
+
+  function decryptCookie() {
+    try {
+      if (!fs.existsSync(cookieEncFile) || !safeStorage) return '';
+      const encrypted = fs.readFileSync(cookieEncFile);
+      if (!safeStorage.isEncryptionAvailable()) return '';
+      return safeStorage.decryptString(encrypted);
+    } catch { return ''; }
+  }
+
+  function setCookie(cookie) {
+    const value = String(cookie || '').trim();
+    if (!value) throw new Error('Cookie 不能为空');
+    if (!safeStorage || !safeStorage.isEncryptionAvailable()) throw new Error('当前系统无法加密保存 Cookie');
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.writeFileSync(cookieEncFile, safeStorage.encryptString(value));
+    return { ok: true };
+  }
+
+  function clearCookie() {
+    try { fs.rmSync(cookieEncFile, { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(cookieFile, { force: true }); } catch { /* ignore */ }
+    return { ok: true };
+  }
+
+  function materializeCookie() {
+    const cookie = decryptCookie();
+    if (!cookie) return false;
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.writeFileSync(cookieFile, cookie, 'utf8');
+    return true;
+  }
+
+  function removeMaterializedCookie() {
+    try { fs.rmSync(cookieFile, { force: true }); } catch { /* ignore */ }
+  }
+
+  function buildAdapters(config) {
+    const settings = getSettings() || {};
+    currentRoot = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
+    if (!currentRoot) throw new Error('安装包未包含抖音脚本目录');
+    const useMock = config.judge.provider === 'mock';
+    const collector = useMock
+      ? createMockCollector()
+      : createDouyinWebCollector({
+        root: currentRoot,
+        homeDir,
+        cookieFile,
+        config: { ...config, pythonPath: pythonPath || process.env.DAFIYU_DOUYIN_PYTHON || path.join(settings.repoRoot || '', 'tools', 'bili-venv', 'Scripts', 'python.exe'), collectorTimeoutMs: 120000 },
+        log
+      });
+    const judge = useMock
+      ? createMockJudge()
+      : createOpenAIJudge({
+        baseUrl: judgeOptions.baseUrl || process.env.DAFIYU_DOUYIN_API_BASE || 'https://api.deepseek.com',
+        apiKey: judgeOptions.apiKey || process.env.DAFIYU_DOUYIN_API_KEY || process.env.DEEPSEEK_API_KEY || '',
+        model: judgeOptions.model || config.judge.model || 'deepseek-chat',
+        log
+      });
+    const memory = useMock ? createMockMemory() : createMemoryBridge({ dbFile: path.join(settings.repoRoot || '', 'state', 'memory.db'), log });
+    const share = useMock ? createMockShare() : createQqbridgeShare({ repoRoot: settings.repoRoot, log });
+    const executor = createWebWriteExecutor({ root: currentRoot, homeDir, nodePath: process.execPath, log });
+    return { collector, judge, memory, share, executor };
+  }
+
+  function ensureService() {
+    if (service) return { config: lastConfig || loadConfig(), adapters: cachedAdapters };
+    const config = loadConfig();
+    const adapters = buildAdapters(config);
+    shareQueue = shareQueue || new ShareQueue({ file: path.join(homeDir, 'share-queue.json') });
+    service = createDouyinService({
+      config,
+      collector: adapters.collector,
+      judge: adapters.judge,
+      memory: adapters.memory,
+      share: adapters.share,
+      shareQueue,
+      ownerTitle: (getSettings() || {}).ownerTitle || '爸爸',
+      log
+    });
+    cachedAdapters = adapters;
+    lastConfig = config;
+    return { config, adapters };
+  }
+
+  async function runOnce() {
+    const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
+    if (root && !pythonPath) {
+      const prepared = await ensureDouyinPython({
+        homeDir,
+        requirementsFile: path.join(root, 'requirements.txt'),
+        log
+      });
+      if (!prepared.ok) return { ok: false, reason: prepared.reason };
+      pythonPath = prepared.python;
+      if (service) { service.stop(); service = null; cachedAdapters = null; }
+    }
+    ensureService();
+    const hadCookie = materializeCookie();
+    try {
+      return await service.runOnce({ trigger: 'manual' });
+    } finally {
+      if (hadCookie) removeMaterializedCookie();
+    }
+  }
+
+  function status() {
+    const config = loadConfig();
+    const cookie = Boolean(decryptCookie());
+    return {
+      ...service?.status(),
+      config,
+      cookieSaved: cookie,
+      root: currentRoot || findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') }),
+      homeDir,
+      queuedShares: shareQueue ? shareQueue.list().length : 0
+    };
+  }
+
+  async function comment({ awemeId, text, confirm }) {
+    const { config, adapters } = ensureService();
+    const guard = service.writeGuard.authorize('comment', { confirm: confirm === true, key: awemeId });
+    if (!guard.ok) return { ok: false, reason: guard.reason };
+    const result = await adapters.executor.comment({ awemeId, text, dryRun: config.dryRun });
+    if (result?.ok !== false) service.writeGuard.consume('comment', awemeId);
+    return result;
+  }
+
+  async function dm({ toId, to, text, confirm }) {
+    const { config, adapters } = ensureService();
+    const guard = service.writeGuard.authorize('dm', { confirm: confirm === true, key: toId || to });
+    if (!guard.ok) return { ok: false, reason: guard.reason };
+    const result = await adapters.executor.dm({ toId, to, text, dryRun: config.dryRun });
+    if (result?.ok !== false) service.writeGuard.consume('dm', toId || to);
+    return result;
+  }
+
+  async function loginStart() {
+    const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
+    if (!root) return { ok: false, reason: '抖音脚本未安装' };
+    log('douyin', 'opening QR login browser');
+    const result = await runNodeScript({ root, homeDir, script: 'tools/qr-login.mjs', args: ['start'], timeoutMs: 45000 });
+    if (!result.ok) return { ok: false, reason: (result.stderr || result.stdout || '启动登录浏览器失败').slice(-500) };
+    return { ok: true, data: result.data };
+  }
+
+  async function loginCheck() {
+    const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
+    if (!root) return { ok: false, reason: '抖音脚本未安装' };
+    const result = await runNodeScript({ root, homeDir, script: 'tools/qr-login.mjs', args: ['check'], timeoutMs: 30000 });
+    if (!result.ok || result.data?.ok !== true) return { ok: false, reason: result.data?.error || result.stderr || '未检测到登录态', data: result.data };
+    try {
+      const raw = fs.readFileSync(cookieFile, 'utf8').trim();
+      if (!raw) return { ok: false, reason: '登录脚本未导出 Cookie' };
+      setCookie(raw);
+      removeMaterializedCookie();
+      return { ok: true, data: result.data };
+    } catch (error) {
+      return { ok: false, reason: error.message };
+    }
+  }
+
+  async function loginClose() {
+    const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
+    if (!root) return { ok: false, reason: '抖音脚本未安装' };
+    const result = await runNodeScript({ root, homeDir, script: 'tools/qr-login.mjs', args: ['close'], timeoutMs: 15000 });
+    return { ok: result.ok, data: result.data, reason: result.ok ? undefined : result.stderr };
+  }
+
+  function stop() {
+    service?.stop();
+    service = null;
+  }
+
+  return { status, runOnce, saveConfig, loadConfig, setCookie, clearCookie, loginStart, loginCheck, loginClose, comment, dm, stop, homeDir };
+}
+
+module.exports = { createDouyinRuntime };

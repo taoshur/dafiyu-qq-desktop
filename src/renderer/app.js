@@ -48,6 +48,7 @@ const state = {
   diary: { enabled: null, entries: [], date: '', detail: null, busy: false, error: null },
   memoryOverview: null,
   bili: { status: null, busy: false, error: null, timer: null, lastToastAt: 0 },
+  douyin: { status: null, busy: false, error: null, dirty: false },
   update: { check: null, busy: false, error: null, task: null, timer: null, notifiedVersion: null },
   component: { check: null, busy: false, error: null },
   chatSettings: null,
@@ -79,6 +80,7 @@ const PAGE_META = {
   config: ['配置', '默认只读；令牌与凭据不会显示在这里'],
   memory: ['长期记忆', '大肥鱼记住的人和事；真实记忆只读，练习副本可审核'],
   bilibili: ['B站活动', '大肥鱼在 B 站看了什么；本机台账，不上传'],
+  douyin: ['抖音', '管理器原生采集与分享；默认 dry-run'],
   backups: ['数据备份', 'SQLite 一致性快照 + manifest 校验'],
   about: ['关于', '大肥鱼桌面控制台 · 第三阶段（服务控制）']
 };
@@ -328,7 +330,7 @@ function render() {
   }
 
   const snapshot = state.snap;
-  if (!snapshot && !['setup', 'environment', 'bilibili'].includes(state.page)) {
+  if (!snapshot && !['setup', 'environment', 'bilibili', 'douyin'].includes(state.page)) {
     view.innerHTML = '<div class="log-empty" style="padding:30px">正在读取运行状态…</div>';
     return;
   }
@@ -341,6 +343,7 @@ function render() {
   else if (state.page === 'setup') html = setupPage();
   else if (state.page === 'environment') html = environmentPage();
   else if (state.page === 'bilibili') html = biliPage();
+  else if (state.page === 'douyin') html = douyinPage();
   else if (state.page === 'startup') html = startupPage();
   else if (state.page === 'logs') html = logsPage();
   else if (state.page === 'env') html = envPage(snapshot);
@@ -1698,6 +1701,211 @@ async function copyBiliPrompt() {
   }
 }
 
+async function refreshDouyin({ silent = false } = {}) {
+  if (state.douyin.busy) return;
+  state.douyin.busy = true;
+  state.douyin.error = null;
+  try {
+    state.douyin.status = await api.douyinStatus();
+    state.douyin.dirty = false;
+    if (state.page === 'douyin' && !silent) render();
+  } catch (error) {
+    state.douyin.error = error.message;
+    if (state.page === 'douyin') render();
+  } finally {
+    state.douyin.busy = false;
+  }
+}
+
+async function openDouyinPage() {
+  await refreshDouyin();
+}
+
+function douyinConfigFromForm() {
+  const current = state.douyin.status?.config || {};
+  const share = { ...(current.share || {}) };
+  const schedule = { ...(current.schedule || {}) };
+  const writes = { ...(current.writes || {}) };
+  const judge = { ...(current.judge || {}) };
+  share.ownerQQ = String($('douyin-ownerqq')?.value || '').trim();
+  share.maxPerDay = Number($('douyin-share-max')?.value) || 0;
+  share.cooldownMinutes = Number($('douyin-share-cooldown')?.value) || 0;
+  share.enabled = Boolean($('douyin-share-enabled')?.checked);
+  schedule.enabled = Boolean($('douyin-schedule-enabled')?.checked);
+  judge.provider = String($('douyin-judge-provider')?.value || current.judge?.provider || 'mock');
+  judge.model = String($('douyin-judge-model')?.value || '').trim();
+  writes.comments = Boolean($('douyin-comments')?.checked);
+  writes.dm = Boolean($('douyin-dm')?.checked);
+  return {
+    ...current,
+    enabled: Boolean($('douyin-enabled')?.checked),
+    dryRun: Boolean($('douyin-dry-run')?.checked),
+    collector: { ...(current.collector || {}), maxCandidates: Number($('douyin-max-candidates')?.value) || 20 },
+    share,
+    schedule,
+    judge,
+    writes
+  };
+}
+
+async function saveDouyinConfig() {
+  state.douyin.busy = true;
+  try {
+    await api.douyinConfigSave(douyinConfigFromForm());
+    toast('抖音设置已保存');
+    state.douyin.dirty = false;
+    await refreshDouyin();
+  } catch (error) {
+    state.douyin.error = error.message;
+    toast(`保存失败：${error.message}`);
+  } finally {
+    state.douyin.busy = false;
+    if (state.page === 'douyin') render();
+  }
+}
+
+async function runDouyin() {
+  state.douyin.busy = true;
+  state.douyin.error = null;
+  if (state.page === 'douyin') render();
+  try {
+    const result = await api.douyinRun();
+    if (!result?.ok) toast(`抖音运行失败：${result?.reason || '未知原因'}`);
+    else toast(`抖音运行完成：值得 ${result.summary?.worth || 0} 条，分享 ${result.summary?.shared || 0} 条`);
+    await refreshDouyin();
+  } catch (error) {
+    state.douyin.error = error.message;
+    toast(`抖音运行失败：${error.message}`);
+  } finally {
+    state.douyin.busy = false;
+    if (state.page === 'douyin') render();
+  }
+}
+
+async function saveDouyinCookie() {
+  const cookie = String($('douyin-cookie')?.value || '').trim();
+  if (!cookie) { toast('先粘贴抖音 Cookie'); return; }
+  state.douyin.busy = true;
+  try {
+    await api.douyinCookieSave(cookie);
+    const input = $('douyin-cookie');
+    if (input) input.value = '';
+    toast('抖音 Cookie 已加密保存');
+    await refreshDouyin();
+  } catch (error) {
+    state.douyin.error = error.message;
+    toast(`保存 Cookie 失败：${error.message}`);
+  } finally {
+    state.douyin.busy = false;
+    if (state.page === 'douyin') render();
+  }
+}
+
+async function clearDouyinCookie() {
+  state.douyin.busy = true;
+  try {
+    await api.douyinCookieClear();
+    toast('抖音 Cookie 已清除');
+    await refreshDouyin();
+  } catch (error) {
+    state.douyin.error = error.message;
+    toast(`清除失败：${error.message}`);
+  } finally {
+    state.douyin.busy = false;
+    if (state.page === 'douyin') render();
+  }
+}
+
+async function sendDouyinComment() {
+  const awemeId = String($('douyin-comment-aweme')?.value || '').trim();
+  const text = String($('douyin-comment-text')?.value || '').trim();
+  const confirm = Boolean($('douyin-comment-confirm')?.checked);
+  if (!awemeId || !text) { toast('填视频 ID 和评论内容'); return; }
+  if (!confirm) { toast('需要先勾选确认发布评论'); return; }
+  state.douyin.busy = true;
+  try {
+    const result = await api.douyinComment({ awemeId, text, confirm: true });
+    if (result?.ok === false && result?.reason) toast(`评论未执行：${result.reason}`);
+    else if (result?.dryRun) toast('评论 dry-run：已校验，未发送');
+    else toast('评论已发送');
+    await refreshDouyin();
+  } catch (error) {
+    state.douyin.error = error.message;
+    toast(`评论失败：${error.message}`);
+  } finally {
+    state.douyin.busy = false;
+    if (state.page === 'douyin') render();
+  }
+}
+
+async function sendDouyinDm() {
+  const toId = String($('douyin-dm-id')?.value || '').trim();
+  const to = String($('douyin-dm-to')?.value || '').trim();
+  const text = String($('douyin-dm-text')?.value || '').trim();
+  const confirm = Boolean($('douyin-dm-confirm')?.checked);
+  if (!text || (!toId && !to)) { toast('填私信对象和内容'); return; }
+  if (!confirm) { toast('需要先勾选确认发送私信'); return; }
+  state.douyin.busy = true;
+  try {
+    const result = await api.douyinDm({ toId, to, text, confirm: true });
+    if (result?.ok === false && result?.reason) toast(`私信未执行：${result.reason}`);
+    else if (result?.dryRun) toast('私信 dry-run：已校验，未发送');
+    else toast('私信已发送');
+    await refreshDouyin();
+  } catch (error) {
+    state.douyin.error = error.message;
+    toast(`私信失败：${error.message}`);
+  } finally {
+    state.douyin.busy = false;
+    if (state.page === 'douyin') render();
+  }
+}
+
+async function douyinLoginStart() {
+  state.douyin.busy = true;
+  try {
+    const result = await api.douyinLoginStart();
+    if (!result?.ok) throw new Error(result?.reason || '启动登录失败');
+    toast('登录浏览器已打开，请完成抖音扫码');
+  } catch (error) {
+    state.douyin.error = error.message;
+    toast(`登录失败：${error.message}`);
+  } finally {
+    state.douyin.busy = false;
+    if (state.page === 'douyin') render();
+  }
+}
+
+async function douyinLoginCheck() {
+  state.douyin.busy = true;
+  try {
+    const result = await api.douyinLoginCheck();
+    if (!result?.ok) throw new Error(result?.reason || '还没有登录成功');
+    toast('抖音登录成功，Cookie 已加密保存');
+    await refreshDouyin();
+  } catch (error) {
+    state.douyin.error = error.message;
+    toast(`登录检查失败：${error.message}`);
+  } finally {
+    state.douyin.busy = false;
+    if (state.page === 'douyin') render();
+  }
+}
+
+async function douyinLoginClose() {
+  state.douyin.busy = true;
+  try {
+    const result = await api.douyinLoginClose();
+    if (!result?.ok) throw new Error(result?.reason || '关闭失败');
+    toast('登录浏览器已关闭');
+  } catch (error) {
+    toast(`关闭失败：${error.message}`);
+  } finally {
+    state.douyin.busy = false;
+    if (state.page === 'douyin') render();
+  }
+}
+
 async function refreshUpdate({ silent = false } = {}) {
   if (state.update.busy) return;
   state.update.busy = true;
@@ -2052,6 +2260,7 @@ async function openPage(page) {
     if (state.install.task) pollInstall();
   }
   if (page === 'bilibili') await openBiliPage();
+  if (page === 'douyin') await openDouyinPage();
   if (page === 'config') {
     try { state.settings = await api.settingsGet(); } catch { state.settings = null; }
   }
@@ -2075,6 +2284,13 @@ function bind() {
   }, true);
 
   document.addEventListener('click', (event) => {
+    const externalLink = event.target.closest('[data-open-external]');
+    if (externalLink) {
+      event.preventDefault();
+      const url = externalLink.getAttribute('data-open-external');
+      if (url) api.openExternal(url).catch(() => {});
+      return;
+    }
     // Native <select> must be driven by change. Refreshing on the opening click
     // replaces the element and closes the popup before the user can choose.
     if (event.target.closest('select')) return;
@@ -2093,6 +2309,16 @@ function bind() {
     if (event.target.closest('[data-env-detect]')) { refreshEnvironment(); return; }
     if (event.target.closest('[data-copy-deepseek]')) { copyDeepSeekPrompt(); return; }
     if (event.target.closest('#bili-refresh')) { refreshBili(); return; }
+    if (event.target.closest('#douyin-refresh')) { refreshDouyin(); return; }
+    if (event.target.closest('#douyin-run')) { runDouyin(); return; }
+    if (event.target.closest('#douyin-save-config')) { saveDouyinConfig(); return; }
+    if (event.target.closest('#douyin-save-cookie')) { saveDouyinCookie(); return; }
+    if (event.target.closest('#douyin-clear-cookie')) { clearDouyinCookie(); return; }
+    if (event.target.closest('#douyin-login-start')) { douyinLoginStart(); return; }
+    if (event.target.closest('#douyin-login-check')) { douyinLoginCheck(); return; }
+    if (event.target.closest('#douyin-login-close')) { douyinLoginClose(); return; }
+    if (event.target.closest('#douyin-comment-send')) { sendDouyinComment(); return; }
+    if (event.target.closest('#douyin-dm-send')) { sendDouyinDm(); return; }
     if (event.target.closest('#bili-copy-prompt')) { copyBiliPrompt(); return; }
     if (event.target.closest('#update-check')) { refreshUpdate(); return; }
     if (event.target.closest('#component-check-qqbridge')) { refreshComponent(); return; }

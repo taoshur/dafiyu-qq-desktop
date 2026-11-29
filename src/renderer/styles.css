@@ -1132,3 +1132,10 @@ html[data-theme="light"] .diary-date:hover { background: rgba(20, 100, 105, .05)
 .growth-actions .btn[disabled] { opacity: .4; cursor: not-allowed; }
 .growth-warning { color: var(--red) !important; }
 @media (max-width: 700px) { .growth-actions { width: 100%; } }
+
+/* Douyin page: long paths and form fields must not force horizontal overflow. */
+.douyin-page .kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.douyin-page .kv { min-width: 0; }
+.douyin-page .kv b { overflow-wrap: anywhere; }
+.douyin-page .kv .input { width: 100%; min-width: 0; box-sizing: border-box; }
+.douyin-page .table-wrap { overflow-x: auto; }

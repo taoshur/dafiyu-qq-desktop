@@ -1,6 +1,8 @@
 'use strict';
 
 const path = require('node:path');
+const { safeStorage } = require('electron');
+const { createDouyinRuntime } = require('./douyin/runtime');
 const { createController } = require('./control');
 const { createAutostart, realBackend } = require('./autostart');
 const { createStartupStatus } = require('./startup-status');
@@ -30,6 +32,7 @@ function registerIpc({ ipcMain, paths, getSettings, setSettings, allowAutostart 
   const controller = createController({ stateDir: controlStateDir, getSettings, log });
   const supervisor = createServiceSupervisor({ controller });
   controller.reconcile().catch((error) => log('control', `reconcile failed: ${error.message}`));
+  const douyinRuntime = createDouyinRuntime({ paths, getSettings, safeStorage, log });
   const taskJournal = createTaskJournal({ file: path.join(paths.stateDir, 'tasks.json') });
   const installManager = createInstallManager({ paths, getSettings, log, component: 'bridge', journal: taskJournal });
   const updateManager = createUpdateManager({ currentVersion: require('../../package.json').version, paths, log, journal: taskJournal });
@@ -99,6 +102,7 @@ function registerIpc({ ipcMain, paths, getSettings, setSettings, allowAutostart 
   const { registerChatSettingsHandlers } = require('./ipc/handlers/chat-settings');
   const { registerFriendSettingsHandlers } = require('./ipc/handlers/friend-settings');
   const { registerComponentHandlers } = require('./ipc/handlers/component');
+  const { registerDouyinHandlers } = require('./ipc/handlers/douyin');
   registerSystemHandlers(router, { paths, getSettings, cache: cached });
   registerUpdateHandlers(router, { taskService });
   registerBilibiliHandlers(router, { paths, getSettings });
@@ -115,6 +119,7 @@ function registerIpc({ ipcMain, paths, getSettings, setSettings, allowAutostart 
   registerChatSettingsHandlers(router, { getSettings, log });
   registerFriendSettingsHandlers(router, { getSettings, log });
   registerComponentHandlers(router, { getSettings, log });
+  registerDouyinHandlers(router, { runtime: douyinRuntime, log });
 
   return {
     stopOwnedServices: () => supervisor.stopOwnedServices(),
