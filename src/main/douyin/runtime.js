@@ -13,6 +13,7 @@ const { createWebWriteExecutor } = require('./adapters/write');
 const { createOpenAIJudge } = require('./adapters/judge');
 const { createMockJudge, createMockCollector, createMockMemory, createMockShare } = require('./adapters/mock');
 const { ShareQueue } = require('./share-queue');
+const { createActivityLog } = require('./activity-log');
 
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
@@ -44,6 +45,9 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
   const configFile = path.join(homeDir, 'config.json');
   const cookieEncFile = path.join(homeDir, 'cookie.bin');
   const cookieFile = path.join(homeDir, 'douyin_cookie.txt');
+  const activityFile = path.join(homeDir, 'activity.jsonl');
+  const lastSummaryFile = path.join(homeDir, 'last-summary.json');
+  let activityLog = null;
   let service = null;
   let cachedAdapters = null;
   let lastConfig = null;
@@ -185,7 +189,11 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     ensureService();
     const hadCookie = materializeCookie();
     try {
-      return await service.runOnce({ trigger: 'manual' });
+      const result = await service.runOnce({ trigger: 'manual' });
+      if (result?.summary) {
+        try { writeJson(lastSummaryFile, { at: result.summary.at, summary: result.summary }); } catch { /* ignore */ }
+      }
+      return result;
     } finally {
       if (hadCookie) removeMaterializedCookie();
     }
@@ -193,34 +201,70 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
 
   function status() {
     importCookieFile();
+    activityLog = activityLog || createActivityLog({ file: activityFile });
     const config = loadConfig();
     const cookie = Boolean(decryptCookie());
+    const base = service?.status() || {};
+    const saved = readJson(lastSummaryFile, null);
     return {
-      ...service?.status(),
+      ...base,
+      lastSummary: base.lastSummary || saved?.summary || null,
+      lastRunAt: base.lastRunAt || saved?.at || 0,
       config,
       cookieSaved: cookie,
       root: currentRoot || findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') }),
       homeDir,
-      queuedShares: shareQueue ? shareQueue.list().length : 0
+      queuedShares: shareQueue ? shareQueue.list().length : 0,
+      activity: activityLog ? activityLog.list(30) : []
     };
   }
 
   async function comment({ awemeId, text, confirm }) {
+    activityLog = activityLog || createActivityLog({ file: activityFile });
     const { config, adapters } = ensureService();
     const guard = service.writeGuard.authorize('comment', { confirm: confirm === true, key: awemeId });
-    if (!guard.ok) return { ok: false, reason: guard.reason };
-    const result = await adapters.executor.comment({ awemeId, text, dryRun: config.dryRun });
-    if (result?.ok !== false) service.writeGuard.consume('comment', awemeId);
-    return result;
+    if (!guard.ok) {
+      activityLog.append({ kind: 'comment', awemeId: String(awemeId || ''), text: String(text || '').slice(0, 300), dryRun: config.dryRun, ok: false, error: guard.reason });
+      return { ok: false, reason: guard.reason };
+    }
+    try {
+      const result = await adapters.executor.comment({ awemeId, text, dryRun: config.dryRun });
+      if (result?.ok !== false) service.writeGuard.consume('comment', awemeId);
+      activityLog.append({ kind: 'comment', awemeId: String(awemeId || ''), text: String(text || '').slice(0, 300), dryRun: config.dryRun, ok: result?.ok !== false, result });
+      return result;
+    } catch (error) {
+      activityLog.append({ kind: 'comment', awemeId: String(awemeId || ''), text: String(text || '').slice(0, 300), dryRun: config.dryRun, ok: false, error: error.message });
+      throw error;
+    }
   }
 
   async function dm({ toId, to, text, confirm }) {
+    activityLog = activityLog || createActivityLog({ file: activityFile });
     const { config, adapters } = ensureService();
     const guard = service.writeGuard.authorize('dm', { confirm: confirm === true, key: toId || to });
-    if (!guard.ok) return { ok: false, reason: guard.reason };
-    const result = await adapters.executor.dm({ toId, to, text, dryRun: config.dryRun });
-    if (result?.ok !== false) service.writeGuard.consume('dm', toId || to);
-    return result;
+    if (!guard.ok) {
+      activityLog.append({ kind: 'dm', toId: toId || '', to: to || '', text: String(text || '').slice(0, 300), dryRun: config.dryRun, ok: false, error: guard.reason });
+      return { ok: false, reason: guard.reason };
+    }
+    try {
+      const result = await adapters.executor.dm({ toId, to, text, dryRun: config.dryRun });
+      if (result?.ok !== false) service.writeGuard.consume('dm', toId || to);
+      activityLog.append({ kind: 'dm', toId: toId || '', to: to || '', text: String(text || '').slice(0, 300), dryRun: config.dryRun, ok: result?.ok !== false, result });
+      return result;
+    } catch (error) {
+      activityLog.append({ kind: 'dm', toId: toId || '', to: to || '', text: String(text || '').slice(0, 300), dryRun: config.dryRun, ok: false, error: error.message });
+      throw error;
+    }
+  }
+
+  async function dmContacts() {
+    const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
+    if (!root) return { ok: false, reason: '抖音脚本未安装' };
+    const result = await runNodeScript({ root, homeDir, script: 'tools/im-send.mjs', args: ['--list'], timeoutMs: 60000 });
+    if (!result.ok || result.data?.ok !== true) {
+      return { ok: false, reason: result.data?.error || result.stderr || '读取抖音会话列表失败', data: result.data };
+    }
+    return { ok: true, people: Array.isArray(result.data.people) ? result.data.people : [], data: result.data };
   }
 
   async function loginStart() {
@@ -262,7 +306,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     service = null;
   }
 
-  return { status, runOnce, saveConfig, loadConfig, setCookie, clearCookie, loginStart, loginCheck, loginClose, comment, dm, stop, homeDir };
+  return { status, runOnce, saveConfig, loadConfig, setCookie, clearCookie, loginStart, loginCheck, loginClose, dmContacts, comment, dm, stop, homeDir };
 }
 
 module.exports = { createDouyinRuntime };

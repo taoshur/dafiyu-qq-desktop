@@ -128,6 +128,11 @@ function douyinPage() {
           <details class="douyin-details">
             <summary><span>评论 / 私信</span><small>默认关闭，需要确认</small></summary>
             <p class="douyin-note">需要先用 Chrome 登录抖音网页。评论是公开发布；私信会直接发给对方。两者都会经过每日上限和确认闸门。</p>
+            <div class="btn-row">
+              <button class="btn" id="douyin-dm-list" type="button" ${s.busy ? 'disabled' : ''}>读取互关好友 / 最近会话</button>
+              <span class="douyin-note">只读取会话列表，不发送任何消息。</span>
+            </div>
+            ${Array.isArray(s.dmPeople) && s.dmPeople.length ? `<div class="douyin-people">${s.dmPeople.map((p) => `<button class="douyin-person" type="button" data-douyin-person-id="${esc(p.sec_uid || '')}" data-douyin-person-nick="${esc(p.nick || '')}"><b>${esc(p.nick || '未命名')}</b><span>${esc(p.preview || '')}</span>${p.unread ? `<em>${esc(p.unread)} 条未读</em>` : ''}</button>`).join('')}</div>` : ''}
             <div class="douyin-fields two">
               <label class="douyin-field"><span>视频 ID</span><input class="input" id="douyin-comment-aweme" placeholder="aweme_id"/></label>
               <label class="douyin-field"><span>评论内容</span><input class="input" id="douyin-comment-text" placeholder="想说什么"/></label>
@@ -154,6 +159,15 @@ function douyinPage() {
         <section class="panel douyin-panel">
           <div class="section-title"><h3>发现</h3><span>${Array.isArray(status.lastSummary?.items) ? `${status.lastSummary.items.length} 条` : ''}</span></div>
           ${douyinFindings(status.lastSummary)}
+        </section>
+
+        <section class="panel douyin-panel">
+          <div class="section-title"><h3>评论 / 私信记录</h3><span>${Array.isArray(status.activity) ? `${status.activity.length} 条` : ''}</span></div>
+          ${Array.isArray(status.activity) && status.activity.length ? `<div class="douyin-activity">${status.activity.map((item) => `<div class="douyin-activity-row">
+            <div><span class="tag ${item.ok ? 'ok' : 'bad'}">${item.kind === 'dm' ? '私信' : '评论'}</span>${item.dryRun ? '<span class="tag">dry-run</span>' : ''}<b>${esc(item.kind === 'dm' ? (item.to || item.toId || '') : (item.awemeId || ''))}</b></div>
+            <p>${esc(item.text || item.error || '')}</p>
+            <small>${esc(fmtTime(item.at))}</small>
+          </div>`).join('')}</div>` : '<div class="douyin-empty"><b>还没有评论或私信记录</b><span>通过上面的写入区域发送后会显示在这里。</span></div>'}
         </section>
       </div>
     </div>

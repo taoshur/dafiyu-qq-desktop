@@ -48,7 +48,7 @@ const state = {
   diary: { enabled: null, entries: [], date: '', detail: null, busy: false, error: null },
   memoryOverview: null,
   bili: { status: null, busy: false, error: null, timer: null, lastToastAt: 0 },
-  douyin: { status: null, busy: false, error: null, dirty: false },
+  douyin: { status: null, busy: false, error: null, dirty: false, dmPeople: [] },
   update: { check: null, busy: false, error: null, task: null, timer: null, notifiedVersion: null },
   component: { check: null, busy: false, error: null },
   chatSettings: null,
@@ -1701,8 +1701,8 @@ async function copyBiliPrompt() {
   }
 }
 
-async function refreshDouyin({ silent = false } = {}) {
-  if (state.douyin.busy) return;
+async function refreshDouyin({ silent = false, force = false } = {}) {
+  if (state.douyin.busy && !force) return;
   state.douyin.busy = true;
   state.douyin.error = null;
   try {
@@ -1718,7 +1718,7 @@ async function refreshDouyin({ silent = false } = {}) {
 }
 
 async function openDouyinPage() {
-  await refreshDouyin();
+  await refreshDouyin({ force: true });
 }
 
 function douyinConfigFromForm() {
@@ -1754,7 +1754,7 @@ async function saveDouyinConfig() {
     await api.douyinConfigSave(douyinConfigFromForm());
     toast('抖音设置已保存');
     state.douyin.dirty = false;
-    await refreshDouyin();
+    await refreshDouyin({ force: true });
   } catch (error) {
     state.douyin.error = error.message;
     toast(`保存失败：${error.message}`);
@@ -1772,7 +1772,7 @@ async function runDouyin() {
     const result = await api.douyinRun();
     if (!result?.ok) toast(`抖音运行失败：${result?.reason || '未知原因'}`);
     else toast(`抖音运行完成：值得 ${result.summary?.worth || 0} 条，分享 ${result.summary?.shared || 0} 条`);
-    await refreshDouyin();
+    await refreshDouyin({ force: true });
   } catch (error) {
     state.douyin.error = error.message;
     toast(`抖音运行失败：${error.message}`);
@@ -1791,7 +1791,7 @@ async function saveDouyinCookie() {
     const input = $('douyin-cookie');
     if (input) input.value = '';
     toast('抖音 Cookie 已加密保存');
-    await refreshDouyin();
+    await refreshDouyin({ force: true });
   } catch (error) {
     state.douyin.error = error.message;
     toast(`保存 Cookie 失败：${error.message}`);
@@ -1806,7 +1806,7 @@ async function clearDouyinCookie() {
   try {
     await api.douyinCookieClear();
     toast('抖音 Cookie 已清除');
-    await refreshDouyin();
+    await refreshDouyin({ force: true });
   } catch (error) {
     state.douyin.error = error.message;
     toast(`清除失败：${error.message}`);
@@ -1828,7 +1828,7 @@ async function sendDouyinComment() {
     if (result?.ok === false && result?.reason) toast(`评论未执行：${result.reason}`);
     else if (result?.dryRun) toast('评论 dry-run：已校验，未发送');
     else toast('评论已发送');
-    await refreshDouyin();
+    await refreshDouyin({ force: true });
   } catch (error) {
     state.douyin.error = error.message;
     toast(`评论失败：${error.message}`);
@@ -1851,7 +1851,7 @@ async function sendDouyinDm() {
     if (result?.ok === false && result?.reason) toast(`私信未执行：${result.reason}`);
     else if (result?.dryRun) toast('私信 dry-run：已校验，未发送');
     else toast('私信已发送');
-    await refreshDouyin();
+    await refreshDouyin({ force: true });
   } catch (error) {
     state.douyin.error = error.message;
     toast(`私信失败：${error.message}`);
@@ -1882,7 +1882,7 @@ async function douyinLoginCheck() {
     const result = await api.douyinLoginCheck();
     if (!result?.ok) throw new Error(result?.reason || '还没有登录成功');
     toast('抖音登录成功，Cookie 已加密保存');
-    await refreshDouyin();
+    await refreshDouyin({ force: true });
   } catch (error) {
     state.douyin.error = error.message;
     toast(`登录检查失败：${error.message}`);
@@ -1900,6 +1900,22 @@ async function douyinLoginClose() {
     toast('登录浏览器已关闭');
   } catch (error) {
     toast(`关闭失败：${error.message}`);
+  } finally {
+    state.douyin.busy = false;
+    if (state.page === 'douyin') render();
+  }
+}
+
+async function loadDouyinDmPeople() {
+  state.douyin.busy = true;
+  try {
+    const result = await api.douyinDmList();
+    if (!result?.ok) throw new Error(result?.reason || '读取失败');
+    state.douyin.dmPeople = Array.isArray(result.people) ? result.people : [];
+    toast(`已读取 ${state.douyin.dmPeople.length} 个会话`);
+  } catch (error) {
+    state.douyin.error = error.message;
+    toast(`读取互关好友失败：${error.message}`);
   } finally {
     state.douyin.busy = false;
     if (state.page === 'douyin') render();
@@ -2319,6 +2335,9 @@ function bind() {
     if (event.target.closest('#douyin-login-close')) { douyinLoginClose(); return; }
     if (event.target.closest('#douyin-comment-send')) { sendDouyinComment(); return; }
     if (event.target.closest('#douyin-dm-send')) { sendDouyinDm(); return; }
+    if (event.target.closest('#douyin-dm-list')) { loadDouyinDmPeople(); return; }
+    const person = event.target.closest('[data-douyin-person-id]');
+    if (person) { const id = person.getAttribute('data-douyin-person-id') || ''; const nick = person.getAttribute('data-douyin-person-nick') || ''; if ($('douyin-dm-id')) $('douyin-dm-id').value = id; if ($('douyin-dm-to')) $('douyin-dm-to').value = nick; toast(`已选择：${nick || id}`); return; }
     if (event.target.closest('#bili-copy-prompt')) { copyBiliPrompt(); return; }
     if (event.target.closest('#update-check')) { refreshUpdate(); return; }
     if (event.target.closest('#component-check-qqbridge')) { refreshComponent(); return; }

@@ -13,6 +13,7 @@ function registerDouyinHandlers(router, { runtime, log }) {
   router.handle('douyin:login-start', async () => runtime.loginStart());
   router.handle('douyin:login-check', async () => runtime.loginCheck());
   router.handle('douyin:login-close', async () => runtime.loginClose());
+  router.handle('douyin:dm-list', async () => runtime.dmContacts());
   router.handle('douyin:comment', async (_event, payload) => runtime.comment({
     awemeId: payload?.awemeId,
     text: payload?.text,
