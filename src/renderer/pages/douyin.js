@@ -134,6 +134,11 @@ function douyinPage() {
         <section class="panel douyin-panel">
           <div class="section-title"><h3>自主社交</h3><span>大肥鱼自己决定</span></div>
           <p class="douyin-note">大肥鱼会在判断完内容后自己决定是否评论；收到互关好友私信时自己决定是否回复。不会再让你手动填评论和私信。</p>
+          <div class="douyin-contact-bar">
+            <button class="btn" id="douyin-contacts-refresh" type="button" ${s.busy ? 'disabled' : ''}>读取互关好友</button>
+            <span>${Array.isArray(s.contacts) && s.contacts.length ? `${s.contacts.length} 位互关好友` : `已接入联系人接口${status.contactsCount ? ` · ${status.contactsCount} 位` : ''}`}</span>
+          </div>
+          ${Array.isArray(s.contacts) && s.contacts.length ? `<div class="douyin-contact-list">${s.contacts.slice(0, 50).map((c) => `<span title="${esc(c.uid || '')}">${esc(c.nickname || c.remark || c.secUid || '未命名')}</span>`).join('')}</div>` : ''}
           <div class="douyin-switches">
             <label class="douyin-switch"><input type="checkbox" id="douyin-auto-comment" ${writes.autoComment ? 'checked' : ''}/><span><b>自己评论</b><small>值得的视频，自己写一句发出去</small></span></label>
             <label class="douyin-switch"><input type="checkbox" id="douyin-auto-dm" ${writes.autoDm ? 'checked' : ''}/><span><b>自己回私信</b><small>互关好友发来消息，自己判断回复</small></span></label>

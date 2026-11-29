@@ -29,6 +29,7 @@ const CHANNELS = Object.freeze([
   'douyin:login-check',
   'douyin:login-close',
   'douyin:dm-list',
+  'douyin:contacts',
   'douyin:comment',
   'douyin:dm',
   'install:catalog',

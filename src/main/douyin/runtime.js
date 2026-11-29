@@ -60,6 +60,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
   let currentRoot = '';
   let socialTimer = null;
   let dmState = readJson(dmStateFile, {});
+  let lastContacts = [];
 
   function loadConfig() {
     const saved = readJson(configFile, null);
@@ -293,6 +294,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       homeDir,
       queuedShares: shareQueue ? shareQueue.list().length : 0,
       activity: activityLog ? activityLog.list(30) : [],
+      contactsCount: lastContacts.length,
       socialRunning: Boolean(socialTimer)
     };
   }
@@ -335,14 +337,46 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     }
   }
 
+  async function contacts() {
+    const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
+    if (!root) return { ok: false, reason: '抖音脚本未安装' };
+    const result = await runNodeScript({ root, homeDir, script: 'tools/contacts.mjs', args: [], timeoutMs: 90000 });
+    if (!result.ok || result.data?.ok !== true) {
+      return { ok: false, reason: result.data?.error || result.stderr || '读取互关好友失败', data: result.data };
+    }
+    lastContacts = Array.isArray(result.data.contacts) ? result.data.contacts : [];
+    return { ok: true, total: Number(result.data.total) || lastContacts.length, contacts: lastContacts, data: result.data };
+  }
+
   async function dmContacts() {
     const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
     if (!root) return { ok: false, reason: '抖音脚本未安装' };
-    const result = await runNodeScript({ root, homeDir, script: 'tools/im-send.mjs', args: ['--list'], timeoutMs: 60000 });
-    if (!result.ok || result.data?.ok !== true) {
-      return { ok: false, reason: result.data?.error || result.stderr || '读取抖音会话列表失败', data: result.data };
+    const listed = await runNodeScript({ root, homeDir, script: 'tools/im-send.mjs', args: ['--list'], timeoutMs: 60000 });
+    if (!listed.ok || listed.data?.ok !== true) {
+      return { ok: false, reason: listed.data?.error || listed.stderr || '读取抖音会话列表失败', data: listed.data };
     }
-    return { ok: true, people: Array.isArray(result.data.people) ? result.data.people : [], data: result.data };
+    const conversations = Array.isArray(listed.data.people) ? listed.data.people : [];
+    const contactResult = await contacts();
+    if (!contactResult.ok) {
+      return { ok: true, people: conversations, contactsTotal: 0, data: listed.data };
+    }
+    const byId = new Map();
+    for (const person of conversations) {
+      if (person?.sec_uid) byId.set(person.sec_uid, { ...person, unread: Number(person.unread) || 0 });
+    }
+    for (const contact of contactResult.contacts || []) {
+      const existing = byId.get(contact.secUid) || {};
+      byId.set(contact.secUid, {
+        ...existing,
+        nick: contact.nickname || existing.nick || contact.remark || '',
+        sec_uid: contact.secUid,
+        uid: contact.uid,
+        avatar: contact.avatar || existing.avatar || '',
+        unread: Number(existing.unread) || 0,
+        mutual: true
+      });
+    }
+    return { ok: true, people: [...byId.values()], contactsTotal: contactResult.total || contactResult.contacts.length, data: listed.data };
   }
 
   async function loginStart() {
@@ -385,7 +419,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     service = null;
   }
 
-  return { status, runOnce, saveConfig, loadConfig, setCookie, clearCookie, loginStart, loginCheck, loginClose, dmContacts, comment, dm, stop, homeDir };
+  return { status, runOnce, saveConfig, loadConfig, setCookie, clearCookie, loginStart, loginCheck, loginClose, contacts, dmContacts, comment, dm, stop, homeDir };
 }
 
 module.exports = { createDouyinRuntime };

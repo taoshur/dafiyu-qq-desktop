@@ -1295,3 +1295,8 @@ html[data-theme="light"] .douyin-hero {
 .douyin-account.ok { border-color: rgba(14,156,141,.38); background: var(--teal-soft); }
 .douyin-account.ok b { color: var(--teal); }
 .douyin-account.bad b { color: var(--pink); }
+
+.douyin-contact-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0; }
+.douyin-contact-bar span { color: var(--text-faint); font-size: 10.5px; }
+.douyin-contact-list { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 12px; max-height: 110px; overflow: auto; }
+.douyin-contact-list span { padding: 3px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); color: var(--text-dim); font-size: 10.5px; }

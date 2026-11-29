@@ -48,7 +48,7 @@ const state = {
   diary: { enabled: null, entries: [], date: '', detail: null, busy: false, error: null },
   memoryOverview: null,
   bili: { status: null, busy: false, error: null, timer: null, lastToastAt: 0 },
-  douyin: { status: null, busy: false, error: null, dirty: false, dmPeople: [] },
+  douyin: { status: null, busy: false, error: null, dirty: false, dmPeople: [], contacts: [] },
   update: { check: null, busy: false, error: null, task: null, timer: null, notifiedVersion: null },
   component: { check: null, busy: false, error: null },
   chatSettings: null,
@@ -1904,6 +1904,22 @@ async function douyinLoginClose() {
     toast('登录浏览器已关闭');
   } catch (error) {
     toast(`关闭失败：${error.message}`);
+  } finally {
+    state.douyin.busy = false;
+    if (state.page === 'douyin') render();
+  }
+}
+
+async function loadDouyinContacts() {
+  state.douyin.busy = true;
+  try {
+    const result = await api.douyinContacts();
+    if (!result?.ok) throw new Error(result?.reason || '读取失败');
+    state.douyin.contacts = Array.isArray(result.contacts) ? result.contacts : [];
+    toast(`已读取 ${state.douyin.contacts.length} 位互关好友`);
+  } catch (error) {
+    state.douyin.error = error.message;
+    toast(`读取互关好友失败：${error.message}`);
   } finally {
     state.douyin.busy = false;
     if (state.page === 'douyin') render();

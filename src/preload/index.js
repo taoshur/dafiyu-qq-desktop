@@ -61,6 +61,7 @@ contextBridge.exposeInMainWorld('dafiyu', {
   douyinLoginCheck: () => ipcRenderer.invoke('douyin:login-check'),
   douyinLoginClose: () => ipcRenderer.invoke('douyin:login-close'),
   douyinDmList: () => ipcRenderer.invoke('douyin:dm-list'),
+  douyinContacts: () => ipcRenderer.invoke('douyin:contacts'),
   douyinComment: (payload) => ipcRenderer.invoke('douyin:comment', payload),
   douyinDm: (payload) => ipcRenderer.invoke('douyin:dm', payload),
   updateCheck: () => ipcRenderer.invoke('update:check'),
