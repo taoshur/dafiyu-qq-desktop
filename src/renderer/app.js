@@ -48,7 +48,7 @@ const state = {
   diary: { enabled: null, entries: [], date: '', detail: null, busy: false, error: null },
   memoryOverview: null,
   bili: { status: null, busy: false, error: null, timer: null, lastToastAt: 0 },
-  douyin: { status: null, busy: false, error: null, dirty: false, dmPeople: [], showWrites: false },
+  douyin: { status: null, busy: false, error: null, dirty: false, dmPeople: [] },
   update: { check: null, busy: false, error: null, task: null, timer: null, notifiedVersion: null },
   component: { check: null, busy: false, error: null },
   chatSettings: null,
@@ -2336,7 +2336,6 @@ function bind() {
     if (event.target.closest('#douyin-comment-send')) { sendDouyinComment(); return; }
     if (event.target.closest('#douyin-dm-send')) { sendDouyinDm(); return; }
     if (event.target.closest('#douyin-dm-list')) { loadDouyinDmPeople(); return; }
-    if (event.target.closest('#douyin-toggle-writes')) { state.douyin.showWrites = !state.douyin.showWrites; render(); return; }
     const person = event.target.closest('[data-douyin-person-id]');
     if (person) { const id = person.getAttribute('data-douyin-person-id') || ''; const nick = person.getAttribute('data-douyin-person-nick') || ''; if ($('douyin-dm-id')) $('douyin-dm-id').value = id; if ($('douyin-dm-to')) $('douyin-dm-to').value = nick; toast(`已选择：${nick || id}`); return; }
     if (event.target.closest('#bili-copy-prompt')) { copyBiliPrompt(); return; }
