@@ -14,6 +14,9 @@ function createDouyinService({
   judge,
   memory,
   share,
+  executor = null,
+  activityLog = null,
+  social = null,
   shareQueue = null,
   seen = new MemorySeenStore(),
   ownerTitle = '爸爸',
@@ -72,6 +75,8 @@ function createDouyinService({
       remembered: 0,
       shared: 0,
       queued: 0,
+      comments: 0,
+      dms: 0,
       skipped: {},
       items: [],
       errors: []
@@ -170,12 +175,36 @@ function createDouyinService({
           }
         }
 
-        // Writes are deliberately not auto-executed by the scheduler. A future
-        // executor can call writeGuard.authorize(action, { confirm: true, key })
-        // after an explicit owner confirmation.
-        void writeGuard;
-        void confirmWrites;
+        // 大肥鱼自主评论：只对已经判为值得、且模型给出了评论的内容执行。
+        if (executor && config.writes.autoComment && config.writes.comments && !config.dryRun && decision.comment) {
+          const guard = writeGuard.authorize('comment', { confirm: true, key: finding.awemeId });
+          if (guard.ok) {
+            try {
+              const result = await executor.comment({ awemeId: finding.awemeId, text: decision.comment, dryRun: false });
+              if (result?.ok !== false) {
+                writeGuard.consume('comment', finding.awemeId);
+                summary.comments += 1;
+                item.commented = true;
+                item.commentText = decision.comment;
+                activityLog?.append({ kind: 'comment', auto: true, awemeId: finding.awemeId, text: decision.comment, ok: true, dryRun: false });
+              }
+            } catch (error) {
+              summary.errors.push(`comment:${String(error?.message || error).slice(0, 120)}`);
+              activityLog?.append({ kind: 'comment', auto: true, awemeId: finding.awemeId, text: decision.comment, ok: false, dryRun: false, error: String(error?.message || error) });
+            }
+          } else {
+            summary.skipped[`comment:${guard.reason}`] = (summary.skipped[`comment:${guard.reason}`] || 0) + 1;
+          }
+        }
         seen.add(findingKey(finding), now);
+      }
+      if (social?.tick) {
+        try {
+          const socialResult = await social.tick({ summary, config, now });
+          summary.dms += Number(socialResult?.dms) || 0;
+        } catch (error) {
+          summary.errors.push(`social:${String(error?.message || error).slice(0, 120)}`);
+        }
       }
       seen.save?.();
       lastRunAt = now;

@@ -14,6 +14,7 @@ const { createOpenAIJudge } = require('./adapters/judge');
 const { createMockJudge, createMockCollector, createMockMemory, createMockShare } = require('./adapters/mock');
 const { ShareQueue } = require('./share-queue');
 const { createActivityLog } = require('./activity-log');
+const { isQuietNow } = require('./rate-limit');
 
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
@@ -49,6 +50,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
   const cookieFile = path.join(homeDir, 'douyin_cookie.txt');
   const activityFile = path.join(homeDir, 'activity.jsonl');
   const lastSummaryFile = path.join(homeDir, 'last-summary.json');
+  const dmStateFile = path.join(homeDir, 'dm-state.json');
   let activityLog = null;
   let service = null;
   let cachedAdapters = null;
@@ -56,6 +58,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
   let pythonPath = '';
   let shareQueue = null;
   let currentRoot = '';
+  let dmState = readJson(dmStateFile, {});
 
   function loadConfig() {
     const saved = readJson(configFile, null);
@@ -160,6 +163,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     if (service) return { config: lastConfig || loadConfig(), adapters: cachedAdapters };
     const config = loadConfig();
     const adapters = buildAdapters(config);
+    activityLog = activityLog || createActivityLog({ file: activityFile });
     shareQueue = shareQueue || new ShareQueue({ file: path.join(homeDir, 'share-queue.json') });
     service = createDouyinService({
       config,
@@ -167,6 +171,9 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       judge: adapters.judge,
       memory: adapters.memory,
       share: adapters.share,
+      executor: adapters.executor,
+      activityLog,
+      social: { tick: socialTick },
       shareQueue,
       ownerTitle: (getSettings() || {}).ownerTitle || '爸爸',
       log
@@ -201,6 +208,53 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     }
   }
 
+  function account() {
+    const cookie = decryptCookie();
+    if (!cookie) return { loggedIn: false, uid: '', nickname: '' };
+    const match = /(?:^|;)\s*(?:uid_tt|uid_tt_ss)=([^;]+)/.exec(cookie);
+    return { loggedIn: true, uid: match ? decodeURIComponent(match[1]).slice(0, 32) : '', nickname: '' };
+  }
+
+  async function socialTick() {
+    const { config, adapters } = ensureService();
+    if (!config.writes.dm || !config.writes.autoDm || config.dryRun) return { dms: 0 };
+    if (isQuietNow(new Date(), config.share.quietHours)) return { dms: 0 };
+    const listed = await dmContacts();
+    if (!listed.ok) return { dms: 0, reason: listed.reason };
+    const candidates = (listed.people || []).filter((p) => p && p.sec_uid && Number(p.unread) > 0);
+    if (!candidates.length) return { dms: 0 };
+    const friend = candidates[0];
+    const read = await runNodeScript({ root: currentRoot, homeDir, script: 'tools/im-send.mjs', args: ['--to-id', friend.sec_uid, '--read'], timeoutMs: 90000 });
+    if (!read.ok || read.data?.ok !== true) return { dms: 0, reason: 'read-failed' };
+    const messages = Array.isArray(read.data.messages) ? read.data.messages : [];
+    const incoming = messages.filter((m) => m && m.from === 'them' && String(m.text || m.content || '').trim());
+    const last = incoming[incoming.length - 1];
+    if (!last) return { dms: 0 };
+    const stateKey = friend.sec_uid;
+    const signature = String(last.text || last.content || '').slice(0, 120);
+    if (dmState[stateKey] === signature) return { dms: 0 };
+    let reply = '';
+    try { reply = await adapters.judge.reply({ friend, messages }); } catch (error) { log('douyin', `social reply failed: ${error.message}`); return { dms: 0 }; }
+    if (!reply) return { dms: 0 };
+    const guard = service.writeGuard.authorize('dm', { confirm: true, key: friend.sec_uid, cooldownMs: 5 * 60 * 1000 });
+    if (!guard.ok) return { dms: 0, reason: guard.reason };
+    try {
+      const result = await adapters.executor.dm({ toId: friend.sec_uid, to: friend.nick, text: reply, dryRun: false });
+      if (result?.ok === false) return { dms: 0, reason: result.reason || 'send-failed' };
+      service.writeGuard.consume('dm', friend.sec_uid);
+      dmState[stateKey] = signature;
+      try { writeJson(dmStateFile, dmState); } catch { /* ignore */ }
+      activityLog = activityLog || createActivityLog({ file: activityFile });
+      activityLog.append({ kind: 'dm', auto: true, toId: friend.sec_uid, to: friend.nick, text: reply, ok: true, dryRun: false });
+      log('douyin', `social dm sent to ${friend.nick || friend.sec_uid}`);
+      return { dms: 1 };
+    } catch (error) {
+      activityLog = activityLog || createActivityLog({ file: activityFile });
+      activityLog.append({ kind: 'dm', auto: true, toId: friend.sec_uid, to: friend.nick, text: reply, ok: false, dryRun: false, error: error.message });
+      return { dms: 0, reason: error.message };
+    }
+  }
+
   function status() {
     importCookieFile();
     activityLog = activityLog || createActivityLog({ file: activityFile });
@@ -214,6 +268,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       lastRunAt: base.lastRunAt || saved?.at || 0,
       config,
       cookieSaved: cookie,
+      account: account(),
       root: currentRoot || findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') }),
       homeDir,
       queuedShares: shareQueue ? shareQueue.list().length : 0,

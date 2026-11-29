@@ -33,6 +33,7 @@ function createMockCollector({ findings = SAMPLE } = {}) {
 
 function createMockJudge({ minScore = 0.01 } = {}) {
   return {
+    async reply() { return '哈哈，刚看到，确实有点好笑'; },
     async judge(finding) {
       const worth = Number(finding.score) >= minScore;
       return {
@@ -41,7 +42,8 @@ function createMockJudge({ minScore = 0.01 } = {}) {
         confidence: worth ? 0.82 : 0.2,
         reason: worth
           ? `转发/点赞比值偏高，高赞评论集中在笑点`
-          : '证据不足'
+          : '证据不足',
+        comment: worth ? '这个也太真实了，笑死' : ''
       };
     }
   };

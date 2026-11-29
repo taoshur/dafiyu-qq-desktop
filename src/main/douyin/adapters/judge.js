@@ -30,7 +30,8 @@ function createOpenAIJudge({ baseUrl = 'https://api.deepseek.com', apiKey = '', 
               '只根据给出的证据判断，不猜测视频画面，不编造评论。',
               '判断标准：转发/点赞高=想分享，收藏/点赞高=有实用价值，评论/点赞高=有讨论度。',
               '证据不足时必须 worth=false。',
-              '只输出 JSON：{"worth":boolean,"category":"好笑|实用|涨知识|共鸣|萌|不确定","confidence":0-1,"reason":"引用具体证据","shareText":"一句话分享，可空"}'
+              '如果值得，再写一句自然、简短、不暴露机器人口吻的中文评论，放在 comment 字段；不值得就留空。',
+              '只输出 JSON：{"worth":boolean,"category":"好笑|实用|涨知识|共鸣|萌|不确定","confidence":0-1,"reason":"引用具体证据","shareText":"一句话分享，可空","comment":"一句评论，可空"}'
             ].join('\n')
           },
           {
@@ -52,10 +53,44 @@ function createOpenAIJudge({ baseUrl = 'https://api.deepseek.com', apiKey = '', 
       category: String(parsed.category || '不确定').slice(0, 40),
       confidence: Math.max(0, Math.min(1, Number(parsed.confidence) || 0)),
       reason: String(parsed.reason || '').slice(0, 500),
-      shareText: String(parsed.shareText || '').slice(0, 300)
+      shareText: String(parsed.shareText || '').slice(0, 300),
+      comment: String(parsed.comment || '').slice(0, 220)
     };
   }
-  return { judge };
+  async function reply({ friend = {}, messages = [] } = {}) {
+    if (!apiKey) throw new Error('douyin judge apiKey 未配置');
+    const recent = (Array.isArray(messages) ? messages : []).slice(-8).map((m) => ({
+      from: m.from === 'me' ? '我' : '对方',
+      text: String(m.text || m.content || '').slice(0, 300)
+    }));
+    const response = await fetch(String(baseUrl).replace(/\/+$/, '') + '/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model,
+        temperature: 0.7,
+        max_tokens: 220,
+        messages: [
+          {
+            role: 'system',
+            content: [
+              '你是大肥鱼，一个中文聊天搭子。',
+              '根据对方最近的私信，写一条自然、简短、像真人的回复。',
+              '不要暴露机器人身份，不要说教，不要连续追问，不要使用列表。',
+              '只输出回复正文，不要加引号或解释。'
+            ].join('\n')
+          },
+          { role: 'user', content: JSON.stringify({ friend: { nick: friend.nick || '' }, messages: recent }) }
+        ]
+      }),
+      signal: AbortSignal.timeout(Number(timeoutMs) || 30000)
+    });
+    if (!response.ok) throw new Error(`reply HTTP ${response.status}`);
+    const data = await response.json();
+    return String(data?.choices?.[0]?.message?.content || '').trim().slice(0, 300);
+  }
+
+  return { judge, reply };
 }
 
 module.exports = { createOpenAIJudge, stripJson };

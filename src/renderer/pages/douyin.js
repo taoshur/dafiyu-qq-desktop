@@ -26,6 +26,8 @@ function douyinSummary(summary) {
     <div class="douyin-kpi accent"><b>${esc(summary.worth ?? 0)}</b><span>值得</span></div>
     <div class="douyin-kpi"><b>${esc(summary.remembered ?? 0)}</b><span>记忆候选</span></div>
     <div class="douyin-kpi"><b>${esc(summary.shared ?? 0)}</b><span>已分享</span></div>
+    <div class="douyin-kpi"><b>${esc(summary.comments ?? 0)}</b><span>自己评论</span></div>
+    <div class="douyin-kpi"><b>${esc(summary.dms ?? 0)}</b><span>自己回私信</span></div>
   </div>
   <p class="douyin-note">跳过：${skipped}</p>
   ${Array.isArray(summary.errors) && summary.errors.length ? `<div class="notice danger douyin-errors">${summary.errors.map(esc).join('<br>')}</div>` : ''}`;
@@ -44,6 +46,7 @@ function douyinFindings(summary) {
       <span class="douyin-confidence">${esc(Math.round((Number(item.confidence) || 0) * 100))}%</span>
       ${item.remembered ? '<span class="tag ok">已写记忆</span>' : ''}
       ${item.shared ? '<span class="tag ok">已分享</span>' : ''}
+      ${item.commented ? '<span class="tag ok">已评论</span>' : ''}
     </div>
     ${item.reason ? `<p>${esc(item.reason)}</p>` : ''}
   </article>`).join('')}</div>`;
@@ -110,6 +113,10 @@ function douyinPage() {
 
         <section class="panel douyin-panel">
           <div class="section-title"><h3>登录</h3><span>Cookie 只在本机</span></div>
+          <div class="douyin-account ${status.account?.loggedIn ? 'ok' : 'bad'}">
+            <b>${status.account?.loggedIn ? '已登录' : '未登录'}</b>
+            <span>${status.account?.loggedIn ? `UID ${esc(status.account.uid || '已识别')} · Cookie 已加密` : '还没有可用登录态'}</span>
+          </div>
           <p class="douyin-note">推荐扫码登录；登录成功后会加密保存 Cookie。也可以粘贴已登录网页的 Cookie。</p>
           <textarea class="input douyin-cookie" id="douyin-cookie" rows="3" placeholder="粘贴抖音 Cookie（保存后不回显）"></textarea>
           <div class="btn-row">
@@ -125,26 +132,17 @@ function douyinPage() {
         </section>
 
         <section class="panel douyin-panel">
-          <div class="section-title"><h3>评论 / 私信</h3><span>默认关闭，需要确认</span></div>
-          <p class="douyin-note">需要先用 Chrome 登录抖音网页。评论是公开发布；私信会直接发给对方。两者都会经过每日上限和确认闸门。</p>
-            <div class="btn-row">
-              <button class="btn" id="douyin-dm-list" type="button" ${s.busy ? 'disabled' : ''}>读取互关好友 / 最近会话</button>
-              <span class="douyin-note">只读取会话列表，不发送任何消息。</span>
-            </div>
-            ${Array.isArray(s.dmPeople) && s.dmPeople.length ? `<div class="douyin-people">${s.dmPeople.map((p) => `<button class="douyin-person" type="button" data-douyin-person-id="${esc(p.sec_uid || '')}" data-douyin-person-nick="${esc(p.nick || '')}"><b>${esc(p.nick || '未命名')}</b><span>${esc(p.preview || '')}</span>${p.unread ? `<em>${esc(p.unread)} 条未读</em>` : ''}</button>`).join('')}</div>` : ''}
-            <div class="douyin-fields two">
-              <label class="douyin-field"><span>视频 ID</span><input class="input" id="douyin-comment-aweme" placeholder="aweme_id"/></label>
-              <label class="douyin-field"><span>评论内容</span><input class="input" id="douyin-comment-text" placeholder="想说什么"/></label>
-            </div>
-            <label class="douyin-switch compact"><input type="checkbox" id="douyin-comment-confirm"/><span>我确认发布这条评论</span></label>
-            <div class="btn-row"><button class="btn" id="douyin-comment-send" type="button" ${s.busy ? 'disabled' : ''}>发评论</button></div>
-            <div class="douyin-fields three">
-              <label class="douyin-field"><span>私信对象 ID</span><input class="input" id="douyin-dm-id" placeholder="sec_uid"/></label>
-              <label class="douyin-field"><span>或昵称</span><input class="input" id="douyin-dm-to" placeholder="昵称"/></label>
-              <label class="douyin-field"><span>私信内容</span><input class="input" id="douyin-dm-text" placeholder="想说什么"/></label>
-            </div>
-            <label class="douyin-switch compact"><input type="checkbox" id="douyin-dm-confirm"/><span>我确认发送这条私信</span></label>
-            <div class="btn-row"><button class="btn" id="douyin-dm-send" type="button" ${s.busy ? 'disabled' : ''}>发私信</button></div>
+          <div class="section-title"><h3>自主社交</h3><span>大肥鱼自己决定</span></div>
+          <p class="douyin-note">大肥鱼会在判断完内容后自己决定是否评论；收到互关好友私信时自己决定是否回复。不会再让你手动填评论和私信。</p>
+          <div class="douyin-switches">
+            <label class="douyin-switch"><input type="checkbox" id="douyin-auto-comment" ${writes.autoComment ? 'checked' : ''}/><span><b>自己评论</b><small>值得的视频，自己写一句发出去</small></span></label>
+            <label class="douyin-switch"><input type="checkbox" id="douyin-auto-dm" ${writes.autoDm ? 'checked' : ''}/><span><b>自己回私信</b><small>互关好友发来消息，自己判断回复</small></span></label>
+          </div>
+          <div class="douyin-fields two">
+            <label class="douyin-field"><span>每天最多评论</span><input class="input" id="douyin-comment-max" type="number" min="0" max="50" value="${esc(writes.maxCommentsPerDay ?? 3)}"/></label>
+            <label class="douyin-field"><span>每天最多私信</span><input class="input" id="douyin-dm-max" type="number" min="0" max="50" value="${esc(writes.maxDmsPerDay ?? 5)}"/></label>
+          </div>
+          <p class="douyin-note">关闭 dry-run 后才会真正执行；每日上限、冷却和记录仍然生效。</p>
         </section>
       </div>
 

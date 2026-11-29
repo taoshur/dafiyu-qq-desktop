@@ -37,6 +37,8 @@ const DEFAULT_CONFIG = Object.freeze({
   writes: {
     comments: false,
     dm: false,
+    autoComment: false,
+    autoDm: false,
     requireConfirm: true,
     maxCommentsPerDay: 0,
     maxDmsPerDay: 0
@@ -122,6 +124,8 @@ function normalizeConfig(input = {}) {
     writes: {
       comments: asBoolean(writes.comments, DEFAULT_CONFIG.writes.comments),
       dm: asBoolean(writes.dm, DEFAULT_CONFIG.writes.dm),
+      autoComment: asBoolean(writes.autoComment, DEFAULT_CONFIG.writes.autoComment),
+      autoDm: asBoolean(writes.autoDm, DEFAULT_CONFIG.writes.autoDm),
       requireConfirm: asBoolean(writes.requireConfirm, DEFAULT_CONFIG.writes.requireConfirm),
       maxCommentsPerDay: asNumber(writes.maxCommentsPerDay, DEFAULT_CONFIG.writes.maxCommentsPerDay, { min: 0, max: 100, integer: true }),
       maxDmsPerDay: asNumber(writes.maxDmsPerDay, DEFAULT_CONFIG.writes.maxDmsPerDay, { min: 0, max: 100, integer: true })

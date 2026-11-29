@@ -1288,3 +1288,10 @@ html[data-theme="light"] .douyin-hero {
 .douyin-write-toggle:hover { color: var(--teal); }
 .douyin-write-head small { color: var(--text-faint); font-size: 10.5px; }
 .douyin-write-body { margin-top: 10px; }
+
+.douyin-account { display: flex; align-items: center; gap: 9px; padding: 10px 12px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); }
+.douyin-account b { font-size: 12px; }
+.douyin-account span { color: var(--text-faint); font-size: 10.5px; overflow-wrap: anywhere; }
+.douyin-account.ok { border-color: rgba(14,156,141,.38); background: var(--teal-soft); }
+.douyin-account.ok b { color: var(--teal); }
+.douyin-account.bad b { color: var(--pink); }

@@ -1734,8 +1734,12 @@ function douyinConfigFromForm() {
   schedule.enabled = Boolean($('douyin-schedule-enabled')?.checked);
   judge.provider = String($('douyin-judge-provider')?.value || current.judge?.provider || 'mock');
   judge.model = String($('douyin-judge-model')?.value || '').trim();
-  writes.comments = Boolean($('douyin-comments')?.checked);
-  writes.dm = Boolean($('douyin-dm')?.checked);
+  writes.autoComment = Boolean($('douyin-auto-comment')?.checked);
+  writes.autoDm = Boolean($('douyin-auto-dm')?.checked);
+  writes.comments = writes.autoComment;
+  writes.dm = writes.autoDm;
+  writes.maxCommentsPerDay = Number($('douyin-comment-max')?.value) || 0;
+  writes.maxDmsPerDay = Number($('douyin-dm-max')?.value) || 0;
   return {
     ...current,
     enabled: Boolean($('douyin-enabled')?.checked),
@@ -2333,11 +2337,6 @@ function bind() {
     if (event.target.closest('#douyin-login-start')) { douyinLoginStart(); return; }
     if (event.target.closest('#douyin-login-check')) { douyinLoginCheck(); return; }
     if (event.target.closest('#douyin-login-close')) { douyinLoginClose(); return; }
-    if (event.target.closest('#douyin-comment-send')) { sendDouyinComment(); return; }
-    if (event.target.closest('#douyin-dm-send')) { sendDouyinDm(); return; }
-    if (event.target.closest('#douyin-dm-list')) { loadDouyinDmPeople(); return; }
-    const person = event.target.closest('[data-douyin-person-id]');
-    if (person) { const id = person.getAttribute('data-douyin-person-id') || ''; const nick = person.getAttribute('data-douyin-person-nick') || ''; if ($('douyin-dm-id')) $('douyin-dm-id').value = id; if ($('douyin-dm-to')) $('douyin-dm-to').value = nick; toast(`已选择：${nick || id}`); return; }
     if (event.target.closest('#bili-copy-prompt')) { copyBiliPrompt(); return; }
     if (event.target.closest('#update-check')) { refreshUpdate(); return; }
     if (event.target.closest('#component-check-qqbridge')) { refreshComponent(); return; }
