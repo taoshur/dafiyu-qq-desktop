@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, nativeTheme, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, nativeTheme, screen, session, shell } = require('electron');
 const { createPaths, loadSettings, migrateSettings } = require('./paths');
 const { registerIpc } = require('./ipc');
 const { createEmbedder } = require('./embed');
@@ -128,9 +128,12 @@ function updateTrayMenu() {
 }
 
 function createWindow() {
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
+  const winWidth = Math.max(1020, Math.min(1240, Number(workArea.width) - 80));
+  const winHeight = Math.max(680, Math.min(800, Number(workArea.height) - 80));
   const win = new BrowserWindow({
-    width: 1240,
-    height: 800,
+    width: winWidth,
+    height: winHeight,
     minWidth: 1020,
     minHeight: 680,
     show: false,
@@ -147,7 +150,10 @@ function createWindow() {
 
   win.once('ready-to-show', () => {
     if (START_HIDDEN) win.hide();
-    else win.show();
+    else {
+      win.show();
+      win.maximize();
+    }
     desktopLog('window', START_HIDDEN ? 'ready (hidden)' : 'ready');
   });
 

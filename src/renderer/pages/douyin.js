@@ -6,21 +6,47 @@ function douyinStatusText(value) {
   return value == null ? '—' : String(value);
 }
 
+function douyinTone(status) {
+  if (status?.running) return 'running';
+  if (status?.lastError) return 'bad';
+  return 'idle';
+}
+
 function douyinSummary(summary) {
-  if (!summary || typeof summary !== 'object') return '<p class="embed-hint">还没有运行记录。</p>';
+  if (!summary || typeof summary !== 'object') {
+    return '<div class="douyin-empty"><b>还没有运行记录</b><span>先登录，然后点“现在跑一轮”。</span></div>';
+  }
   const skipped = summary.skipped && Object.keys(summary.skipped).length
     ? Object.entries(summary.skipped).map(([key, value]) => `${esc(key)} ${esc(value)}`).join(' · ')
     : '无';
-  return `<div class="kv-grid">
-    <div class="kv"><span>采集</span><b>${esc(summary.collected ?? 0)}</b></div>
-    <div class="kv"><span>保留</span><b>${esc(summary.kept ?? 0)}</b></div>
-    <div class="kv"><span>判断</span><b>${esc(summary.judged ?? 0)}</b></div>
-    <div class="kv"><span>值得</span><b>${esc(summary.worth ?? 0)}</b></div>
-    <div class="kv"><span>记忆候选</span><b>${esc(summary.remembered ?? 0)}</b></div>
-    <div class="kv"><span>已分享</span><b>${esc(summary.shared ?? 0)}</b></div>
+  return `<div class="douyin-kpis">
+    <div class="douyin-kpi"><b>${esc(summary.collected ?? 0)}</b><span>采集</span></div>
+    <div class="douyin-kpi"><b>${esc(summary.kept ?? 0)}</b><span>保留</span></div>
+    <div class="douyin-kpi"><b>${esc(summary.judged ?? 0)}</b><span>判断</span></div>
+    <div class="douyin-kpi accent"><b>${esc(summary.worth ?? 0)}</b><span>值得</span></div>
+    <div class="douyin-kpi"><b>${esc(summary.remembered ?? 0)}</b><span>记忆候选</span></div>
+    <div class="douyin-kpi"><b>${esc(summary.shared ?? 0)}</b><span>已分享</span></div>
   </div>
-  <p class="embed-hint">跳过：${skipped}</p>
-  ${Array.isArray(summary.errors) && summary.errors.length ? `<div class="notice danger">${summary.errors.map(esc).join('<br>')}</div>` : ''}`;
+  <p class="douyin-note">跳过：${skipped}</p>
+  ${Array.isArray(summary.errors) && summary.errors.length ? `<div class="notice danger douyin-errors">${summary.errors.map(esc).join('<br>')}</div>` : ''}`;
+}
+
+function douyinFindings(summary) {
+  const items = Array.isArray(summary?.items) ? summary.items : [];
+  if (!items.length) return '<div class="douyin-empty"><b>这一轮没有值得看的</b><span>可以降低判断阈值，或稍后再跑一轮。</span></div>';
+  return `<div class="douyin-findings">${items.map((item) => `<article class="douyin-finding">
+    <div class="douyin-finding-main">
+      <a href="${esc(item.url || '#')}" data-open-external="${esc(item.url || '')}">${esc(item.title || item.awemeId || '未命名视频')}</a>
+      <span>${esc(item.author || '')}${item.score != null ? ` · 匹配度 ${esc(item.score)}` : ''}</span>
+    </div>
+    <div class="douyin-finding-meta">
+      <span class="tag">${esc(item.category || '未分类')}</span>
+      <span class="douyin-confidence">${esc(Math.round((Number(item.confidence) || 0) * 100))}%</span>
+      ${item.remembered ? '<span class="tag ok">已写记忆</span>' : ''}
+      ${item.shared ? '<span class="tag ok">已分享</span>' : ''}
+    </div>
+    ${item.reason ? `<p>${esc(item.reason)}</p>` : ''}
+  </article>`).join('')}</div>`;
 }
 
 function douyinPage() {
@@ -28,93 +54,108 @@ function douyinPage() {
   const status = s.status || {};
   const config = status.config || {};
   const share = config.share || {};
-  const dirty = Boolean(s.dirty);
+  const writes = config.writes || {};
+  const judgeConfig = config.judge || {};
+  const tone = douyinTone(status);
   return `<div class="page-stack douyin-page">
-    <section class="panel">
-      <div class="section-title"><h3>抖音 worker</h3><span>${status.running ? '运行中' : '待机'}</span></div>
-      <p class="embed-hint">管理器原生运行，不依赖 DSH 插件。默认 dry-run；评论和私信需要确认。</p>
-      ${s.error ? `<div class="notice danger">${esc(s.error)}</div>` : ''}
-      <div class="kv-grid">
-        <div class="kv"><span>脚本目录</span><b>${esc(status.root || '未找到')}</b></div>
-        <div class="kv"><span>Cookie</span><b>${status.cookieSaved ? '已加密保存' : '未登录'}</b></div>
-        <div class="kv"><span>dry-run</span><b>${douyinStatusText(config.dryRun)}</b></div>
-        <div class="kv"><span>启用</span><b>${douyinStatusText(config.enabled)}</b></div>
-        <div class="kv"><span>上次运行</span><b>${status.lastRunAt ? esc(fmtTime(status.lastRunAt)) : '—'}</b></div>
+    <section class="douyin-hero ${tone}">
+      <div class="douyin-hero-main">
+        <div class="douyin-hero-icon">音</div>
+        <div>
+          <div class="douyin-eyebrow">DOUYIN WORKER · 管理器原生</div>
+          <h2>抖音值班</h2>
+          <p>不依赖 DSH 插件。先只读采集，确认后再开启记忆与分享。</p>
+        </div>
       </div>
-      ${status.lastError ? `<div class="notice danger">${esc(status.lastError)}</div>` : ''}
-      <div class="btn-row">
-        <button class="btn" id="douyin-refresh" type="button" ${s.busy ? 'disabled' : ''}>刷新</button>
-        <button class="btn primary" id="douyin-run" type="button" ${s.busy ? 'disabled' : ''}>${s.busy ? '运行中…' : '现在跑一轮'}</button>
-        <button class="btn" id="douyin-save-config" type="button" ${s.busy ? 'disabled' : ''}>保存设置</button>
+      <div class="douyin-hero-side">
+        <span class="douyin-state ${tone}">${status.running ? '运行中' : (status.lastError ? '异常' : '待机')}</span>
+        <div class="douyin-hero-actions">
+          <button class="btn" id="douyin-refresh" type="button" ${s.busy ? 'disabled' : ''}>刷新</button>
+          <button class="btn primary" id="douyin-run" type="button" ${s.busy ? 'disabled' : ''}>${s.busy ? '运行中…' : '现在跑一轮'}</button>
+        </div>
       </div>
+      <div class="douyin-facts">
+        <span><i></i>脚本：${esc(status.root ? '已就绪' : '未找到')}</span>
+        <span><i></i>Cookie：${status.cookieSaved ? '已加密保存' : '未登录'}</span>
+        <span><i></i>dry-run：${douyinStatusText(config.dryRun)}</span>
+        <span><i></i>上次：${status.lastRunAt ? esc(fmtTime(status.lastRunAt)) : '—'}</span>
+      </div>
+      ${s.error ? `<div class="notice danger douyin-errors">${esc(s.error)}</div>` : ''}
+      ${status.lastError ? `<div class="notice danger douyin-errors">${esc(status.lastError)}</div>` : ''}
     </section>
 
-    <section class="panel">
-      <div class="section-title"><h3>登录</h3><span>Cookie 只用本机</span></div>
-      <p class="embed-hint">从已登录的抖音网页复制 Cookie 请求头。保存后由系统加密，不会显示回来。</p>
-      <textarea class="input" id="douyin-cookie" rows="4" placeholder="粘贴抖音 Cookie（不会回显）"></textarea>
-      <div class="btn-row">
-        <button class="btn primary" id="douyin-login-start" type="button" ${s.busy ? 'disabled' : ''}>打开扫码登录</button>
-        <button class="btn" id="douyin-login-check" type="button" ${s.busy ? 'disabled' : ''}>我扫完了</button>
-        <button class="btn" id="douyin-login-close" type="button" ${s.busy ? 'disabled' : ''}>关闭登录浏览器</button>
-      </div>
-      <div class="btn-row">
-        <button class="btn primary" id="douyin-save-cookie" type="button" ${s.busy ? 'disabled' : ''}>加密保存 Cookie</button>
-        <button class="btn" id="douyin-clear-cookie" type="button" ${s.busy ? 'disabled' : ''}>清除 Cookie</button>
-      </div>
-    </section>
+    <div class="douyin-grid">
+      <div class="douyin-col">
+        <section class="panel douyin-panel">
+          <div class="section-title"><h3>运行设置</h3><span>${s.dirty ? '有未保存修改' : ''}</span></div>
+          <div class="douyin-switches">
+            <label class="douyin-switch"><input type="checkbox" id="douyin-enabled" ${config.enabled ? 'checked' : ''}/><span><b>启用 worker</b><small>关闭后只能手动运行</small></span></label>
+            <label class="douyin-switch"><input type="checkbox" id="douyin-dry-run" ${config.dryRun !== false ? 'checked' : ''}/><span><b>dry-run</b><small>不写记忆、不分享、不写入</small></span></label>
+            <label class="douyin-switch"><input type="checkbox" id="douyin-share-enabled" ${share.enabled ? 'checked' : ''}/><span><b>主动分享</b><small>只发给 ownerQQ</small></span></label>
+            <label class="douyin-switch"><input type="checkbox" id="douyin-schedule-enabled" ${config.schedule?.enabled ? 'checked' : ''}/><span><b>定时运行</b><small>按间隔自动跑</small></span></label>
+          </div>
+          <div class="douyin-fields two">
+            <label class="douyin-field"><span>ownerQQ</span><input class="input" id="douyin-ownerqq" value="${esc(share.ownerQQ || '')}" placeholder="留空读取 qqbridge"/></label>
+            <label class="douyin-field"><span>每次候选上限</span><input class="input" id="douyin-max-candidates" type="number" min="1" max="100" value="${esc(config.collector?.maxCandidates ?? 20)}"/></label>
+            <label class="douyin-field"><span>每天最多分享</span><input class="input" id="douyin-share-max" type="number" min="0" max="20" value="${esc(share.maxPerDay ?? 1)}"/></label>
+            <label class="douyin-field"><span>分享冷却（分钟）</span><input class="input" id="douyin-share-cooldown" type="number" min="0" max="1440" value="${esc(share.cooldownMinutes ?? 60)}"/></label>
+            <label class="douyin-field"><span>判断方式</span><select class="input" id="douyin-judge-provider"><option value="mock" ${judgeConfig.provider !== 'openai-compatible' ? 'selected' : ''}>mock</option><option value="openai-compatible" ${judgeConfig.provider === 'openai-compatible' ? 'selected' : ''}>OpenAI 兼容</option></select></label>
+            <label class="douyin-field"><span>模型</span><input class="input" id="douyin-judge-model" value="${esc(judgeConfig.model || '')}" placeholder="deepseek-chat"/></label>
+          </div>
+          <div class="btn-row">
+            <button class="btn primary" id="douyin-save-config" type="button" ${s.busy ? 'disabled' : ''}>保存设置</button>
+            <span class="douyin-note">真实判断需要启动时设置 DAFIYU_DOUYIN_API_KEY。</span>
+          </div>
+        </section>
 
-    <section class="panel">
-      <div class="section-title"><h3>运行设置</h3><span>${dirty ? '有未保存修改' : '已同步'}</span></div>
-      <div class="kv-grid">
-        <label class="check-row"><input type="checkbox" id="douyin-enabled" ${config.enabled ? 'checked' : ''}/><span>启用抖音 worker</span></label>
-        <label class="check-row"><input type="checkbox" id="douyin-dry-run" ${config.dryRun !== false ? 'checked' : ''}/><span>dry-run（不写记忆/不分享）</span></label>
-        <label class="check-row"><input type="checkbox" id="douyin-share-enabled" ${share.enabled ? 'checked' : ''}/><span>主动分享给 ownerQQ</span></label>
-        <label class="check-row"><input type="checkbox" id="douyin-schedule-enabled" ${config.schedule?.enabled ? 'checked' : ''}/><span>定时运行</span></label>
-      </div>
-      <div class="kv-grid">
-        <div class="kv"><span>ownerQQ</span><input class="input" id="douyin-ownerqq" value="${esc(share.ownerQQ || '')}" placeholder="留空则读取 qqbridge ownerQQ"/></div>
-        <div class="kv"><span>每天最多分享</span><input class="input" id="douyin-share-max" type="number" min="0" max="20" value="${esc(share.maxPerDay ?? 1)}"/></div>
-        <div class="kv"><span>分享冷却（分钟）</span><input class="input" id="douyin-share-cooldown" type="number" min="0" max="1440" value="${esc(share.cooldownMinutes ?? 60)}"/></div>
-        <div class="kv"><span>每次候选上限</span><input class="input" id="douyin-max-candidates" type="number" min="1" max="100" value="${esc(config.collector?.maxCandidates ?? 20)}"/></div>
-      </div>
-      <div class="kv-grid">
-        <div class="kv"><span>判断方式</span><select class="input" id="douyin-judge-provider"><option value="mock" ${config.judge?.provider !== 'openai-compatible' ? 'selected' : ''}>mock（不调模型）</option><option value="openai-compatible" ${config.judge?.provider === 'openai-compatible' ? 'selected' : ''}>OpenAI 兼容</option></select></div>
-        <div class="kv"><span>模型</span><input class="input" id="douyin-judge-model" value="${esc(config.judge?.model || '')}" placeholder="deepseek-chat"/></div>
-      </div>
-      <p class="embed-hint">真实判断需要在启动管理器时设置 DAFIYU_DOUYIN_API_KEY；密钥不会写入配置。</p>
-      <div class="kv-grid">
-        <label class="check-row"><input type="checkbox" id="douyin-comments" ${config.writes?.comments ? 'checked' : ''}/><span>允许评论（仍需 confirm）</span></label>
-        <label class="check-row"><input type="checkbox" id="douyin-dm" ${config.writes?.dm ? 'checked' : ''}/><span>允许私信（仍需 confirm）</span></label>
-      </div>
-    </section>
+        <section class="panel douyin-panel">
+          <div class="section-title"><h3>登录</h3><span>Cookie 只在本机</span></div>
+          <p class="douyin-note">推荐扫码登录；登录成功后会加密保存 Cookie。也可以粘贴已登录网页的 Cookie。</p>
+          <textarea class="input douyin-cookie" id="douyin-cookie" rows="3" placeholder="粘贴抖音 Cookie（保存后不回显）"></textarea>
+          <div class="btn-row">
+            <button class="btn primary" id="douyin-login-start" type="button" ${s.busy ? 'disabled' : ''}>打开扫码登录</button>
+            <button class="btn" id="douyin-login-check" type="button" ${s.busy ? 'disabled' : ''}>我扫完了</button>
+            <button class="btn ghost" id="douyin-login-close" type="button" ${s.busy ? 'disabled' : ''}>关闭登录浏览器</button>
+          </div>
+          <div class="btn-row">
+            <button class="btn" id="douyin-save-cookie" type="button" ${s.busy ? 'disabled' : ''}>加密保存 Cookie</button>
+            <button class="btn ghost" id="douyin-clear-cookie" type="button" ${s.busy ? 'disabled' : ''}>清除 Cookie</button>
+            <span class="douyin-note">${status.cookieSaved ? '当前已保存登录态' : '当前未登录'}</span>
+          </div>
+        </section>
 
-    <section class="panel">
-      <div class="section-title"><h3>评论 / 私信</h3><span>默认关闭，必须确认</span></div>
-      <p class="embed-hint">需要先用 Chrome 登录抖音网页。评论是在你的账号下公开发布；私信会直接发给对方。</p>
-      <div class="kv-grid">
-        <div class="kv"><span>视频 ID</span><input class="input" id="douyin-comment-aweme" placeholder="aweme_id"/></div>
-        <div class="kv"><span>评论内容</span><input class="input" id="douyin-comment-text" placeholder="想说什么"/></div>
+        <section class="panel douyin-panel">
+          <details class="douyin-details">
+            <summary><span>评论 / 私信</span><small>默认关闭，需要确认</small></summary>
+            <p class="douyin-note">需要先用 Chrome 登录抖音网页。评论是公开发布；私信会直接发给对方。两者都会经过每日上限和确认闸门。</p>
+            <div class="douyin-fields two">
+              <label class="douyin-field"><span>视频 ID</span><input class="input" id="douyin-comment-aweme" placeholder="aweme_id"/></label>
+              <label class="douyin-field"><span>评论内容</span><input class="input" id="douyin-comment-text" placeholder="想说什么"/></label>
+            </div>
+            <label class="douyin-switch compact"><input type="checkbox" id="douyin-comment-confirm"/><span>我确认发布这条评论</span></label>
+            <div class="btn-row"><button class="btn" id="douyin-comment-send" type="button" ${s.busy ? 'disabled' : ''}>发评论</button></div>
+            <div class="douyin-fields three">
+              <label class="douyin-field"><span>私信对象 ID</span><input class="input" id="douyin-dm-id" placeholder="sec_uid"/></label>
+              <label class="douyin-field"><span>或昵称</span><input class="input" id="douyin-dm-to" placeholder="昵称"/></label>
+              <label class="douyin-field"><span>私信内容</span><input class="input" id="douyin-dm-text" placeholder="想说什么"/></label>
+            </div>
+            <label class="douyin-switch compact"><input type="checkbox" id="douyin-dm-confirm"/><span>我确认发送这条私信</span></label>
+            <div class="btn-row"><button class="btn" id="douyin-dm-send" type="button" ${s.busy ? 'disabled' : ''}>发私信</button></div>
+          </details>
+        </section>
       </div>
-      <div class="btn-row">
-        <label class="check-row"><input type="checkbox" id="douyin-comment-confirm"/><span>我确认发布评论</span></label>
-        <button class="btn" id="douyin-comment-send" type="button" ${s.busy ? 'disabled' : ''}>发评论</button>
-      </div>
-      <div class="kv-grid">
-        <div class="kv"><span>私信对象 ID</span><input class="input" id="douyin-dm-id" placeholder="sec_uid 或留空"/></div>
-        <div class="kv"><span>私信对象昵称</span><input class="input" id="douyin-dm-to" placeholder="昵称"/></div>
-        <div class="kv"><span>私信内容</span><input class="input" id="douyin-dm-text" placeholder="想说什么"/></div>
-      </div>
-      <div class="btn-row">
-        <label class="check-row"><input type="checkbox" id="douyin-dm-confirm"/><span>我确认发送私信</span></label>
-        <button class="btn" id="douyin-dm-send" type="button" ${s.busy ? 'disabled' : ''}>发私信</button>
-      </div>
-    </section>
 
-    <section class="panel">
-      <div class="section-title"><h3>最近一轮</h3><span>${status.lastSummary ? esc(status.lastSummary.trigger || '') : ''}</span></div>
-      ${douyinSummary(status.lastSummary)}
-      ${Array.isArray(status.lastSummary?.items) && status.lastSummary.items.length ? `<div class="table-wrap"><table><thead><tr><th>视频</th><th>判断</th><th>记忆</th><th>分享</th></tr></thead><tbody>${status.lastSummary.items.map((item) => `<tr><td><a href="${esc(item.url || '#')}" data-open-external="${esc(item.url || '')}">${esc(item.title || item.awemeId || '未命名')}</a><span class="memory-detail">${esc(item.author || '')}</span></td><td><span class="tag">${esc(item.category || '—')}</span><span class="memory-detail">${esc(Math.round((Number(item.confidence) || 0) * 100))}% · ${esc(item.reason || '')}</span></td><td>${item.remembered ? '已写候选' : '—'}</td><td>${item.shared ? '已分享' : '—'}</td></tr>`).join('')}</tbody></table></div>` : ''}
-    </section>
+      <div class="douyin-col">
+        <section class="panel douyin-panel">
+          <div class="section-title"><h3>最近一轮</h3><span>${status.lastSummary ? esc(status.lastSummary.trigger || '') : ''}</span></div>
+          ${douyinSummary(status.lastSummary)}
+        </section>
+
+        <section class="panel douyin-panel">
+          <div class="section-title"><h3>发现</h3><span>${Array.isArray(status.lastSummary?.items) ? `${status.lastSummary.items.length} 条` : ''}</span></div>
+          ${douyinFindings(status.lastSummary)}
+        </section>
+      </div>
+    </div>
   </div>`;
 }
