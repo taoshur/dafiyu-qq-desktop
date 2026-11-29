@@ -80,7 +80,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     lastConfig = next;
     if (service) { service.stop(); service = null; cachedAdapters = null; }
     stopSocialLoop();
-    if (next.enabled && !next.dryRun && next.writes.autoDm) ensureSocialLoop();
+    if (next.enabled && next.writes.autoDm) ensureSocialLoop();
     return next;
   }
 
@@ -216,7 +216,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
   function ensureSocialLoop() {
     if (socialTimer) return;
     const config = loadConfig();
-    if (!config.enabled || config.dryRun || !config.writes.dm || !config.writes.autoDm) return;
+    if (!config.enabled || !config.writes.dm || !config.writes.autoDm) return;
     socialTimer = setInterval(() => {
       socialTick().catch((error) => log('douyin', `social loop failed: ${error?.message || error}`));
     }, 3 * 60 * 1000);
@@ -238,7 +238,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
 
   async function socialTick() {
     const { config, adapters } = ensureService();
-    if (!config.enabled || !config.writes.dm || !config.writes.autoDm || config.dryRun) return { dms: 0 };
+    if (!config.enabled || !config.writes.dm || !config.writes.autoDm) return { dms: 0 };
     if (isQuietNow(new Date(), config.share.quietHours)) return { dms: 0 };
     const listed = await dmContacts();
     if (!listed.ok) return { dms: 0, reason: listed.reason };
@@ -260,18 +260,18 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     const guard = service.writeGuard.authorize('dm', { confirm: true, key: friend.sec_uid, cooldownMs: 5 * 60 * 1000 });
     if (!guard.ok) return { dms: 0, reason: guard.reason };
     try {
-      const result = await adapters.executor.dm({ toId: friend.sec_uid, to: friend.nick, text: reply, dryRun: false });
+      const result = await adapters.executor.dm({ toId: friend.sec_uid, to: friend.nick, text: reply });
       if (result?.ok === false) return { dms: 0, reason: result.reason || 'send-failed' };
       service.writeGuard.consume('dm', friend.sec_uid);
       dmState[stateKey] = signature;
       try { writeJson(dmStateFile, dmState); } catch { /* ignore */ }
       activityLog = activityLog || createActivityLog({ file: activityFile });
-      activityLog.append({ kind: 'dm', auto: true, toId: friend.sec_uid, to: friend.nick, text: reply, ok: true, dryRun: false });
+      activityLog.append({ kind: 'dm', auto: true, toId: friend.sec_uid, to: friend.nick, text: reply, ok: true });
       log('douyin', `social dm sent to ${friend.nick || friend.sec_uid}`);
       return { dms: 1 };
     } catch (error) {
       activityLog = activityLog || createActivityLog({ file: activityFile });
-      activityLog.append({ kind: 'dm', auto: true, toId: friend.sec_uid, to: friend.nick, text: reply, ok: false, dryRun: false, error: error.message });
+      activityLog.append({ kind: 'dm', auto: true, toId: friend.sec_uid, to: friend.nick, text: reply, ok: false, error: error.message });
       return { dms: 0, reason: error.message };
     }
   }
@@ -304,16 +304,16 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     const { config, adapters } = ensureService();
     const guard = service.writeGuard.authorize('comment', { confirm: confirm === true, key: awemeId });
     if (!guard.ok) {
-      activityLog.append({ kind: 'comment', awemeId: String(awemeId || ''), text: String(text || '').slice(0, 300), dryRun: config.dryRun, ok: false, error: guard.reason });
+      activityLog.append({ kind: 'comment', awemeId: String(awemeId || ''), text: String(text || '').slice(0, 300), ok: false, error: guard.reason });
       return { ok: false, reason: guard.reason };
     }
     try {
-      const result = await adapters.executor.comment({ awemeId, text, dryRun: config.dryRun });
+      const result = await adapters.executor.comment({ awemeId, text });
       if (result?.ok !== false) service.writeGuard.consume('comment', awemeId);
-      activityLog.append({ kind: 'comment', awemeId: String(awemeId || ''), text: String(text || '').slice(0, 300), dryRun: config.dryRun, ok: result?.ok !== false, result });
+      activityLog.append({ kind: 'comment', awemeId: String(awemeId || ''), text: String(text || '').slice(0, 300), ok: result?.ok !== false, result });
       return result;
     } catch (error) {
-      activityLog.append({ kind: 'comment', awemeId: String(awemeId || ''), text: String(text || '').slice(0, 300), dryRun: config.dryRun, ok: false, error: error.message });
+      activityLog.append({ kind: 'comment', awemeId: String(awemeId || ''), text: String(text || '').slice(0, 300), ok: false, error: error.message });
       throw error;
     }
   }
@@ -323,16 +323,16 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     const { config, adapters } = ensureService();
     const guard = service.writeGuard.authorize('dm', { confirm: confirm === true, key: toId || to });
     if (!guard.ok) {
-      activityLog.append({ kind: 'dm', toId: toId || '', to: to || '', text: String(text || '').slice(0, 300), dryRun: config.dryRun, ok: false, error: guard.reason });
+      activityLog.append({ kind: 'dm', toId: toId || '', to: to || '', text: String(text || '').slice(0, 300), ok: false, error: guard.reason });
       return { ok: false, reason: guard.reason };
     }
     try {
-      const result = await adapters.executor.dm({ toId, to, text, dryRun: config.dryRun });
+      const result = await adapters.executor.dm({ toId, to, text });
       if (result?.ok !== false) service.writeGuard.consume('dm', toId || to);
-      activityLog.append({ kind: 'dm', toId: toId || '', to: to || '', text: String(text || '').slice(0, 300), dryRun: config.dryRun, ok: result?.ok !== false, result });
+      activityLog.append({ kind: 'dm', toId: toId || '', to: to || '', text: String(text || '').slice(0, 300), ok: result?.ok !== false, result });
       return result;
     } catch (error) {
-      activityLog.append({ kind: 'dm', toId: toId || '', to: to || '', text: String(text || '').slice(0, 300), dryRun: config.dryRun, ok: false, error: error.message });
+      activityLog.append({ kind: 'dm', toId: toId || '', to: to || '', text: String(text || '').slice(0, 300), ok: false, error: error.message });
       throw error;
     }
   }

@@ -19,14 +19,12 @@ function onceDate(value) {
 test('抖音配置会拒绝未知字段并归一化数值', () => {
   const c = normalizeConfig({
     enabled: true,
-    dryRun: false,
     unknown: true,
     collector: { maxCandidates: 999 },
     share: { maxPerDay: -2, ownerQQ: ' 123 ' },
     filters: { minDurationSeconds: 'bad' }
   });
   assert.equal(c.enabled, true);
-  assert.equal(c.dryRun, false);
   assert.equal(c.collector.maxCandidates, 100);
   assert.equal(c.share.maxPerDay, 0);
   assert.equal(c.share.ownerQQ, '123');
@@ -69,11 +67,9 @@ test('每日上限和静音时段', () => {
   assert.equal(isQuietNow(new Date('2026-01-01T12:00:00+08:00'), ['23:00-08:00']), false);
 });
 
-test('写操作默认 dry-run、需要确认和每日上限', () => {
-  const c = normalizeConfig({ enabled: true, dryRun: true, writes: { comments: true, dm: true, maxCommentsPerDay: 1, maxDmsPerDay: 1 } });
+test('写操作需要确认和每日上限', () => {
+  const c = normalizeConfig({ enabled: true, writes: { comments: true, dm: true, maxCommentsPerDay: 1, maxDmsPerDay: 1 } });
   const guard = createWriteGuard({ config: c });
-  assert.deepEqual(guard.authorize('comment', { confirm: true }), { ok: false, reason: 'dry-run' });
-  c.dryRun = false;
   assert.deepEqual(guard.authorize('comment', { confirm: false }), { ok: false, reason: 'confirm-required' });
   assert.equal(guard.authorize('comment', { confirm: true }).ok, true);
   assert.equal(guard.consume('comment'), true);
@@ -86,7 +82,6 @@ test('服务完成一轮：记忆候选、分享和去重', async () => {
   const service = createDouyinService({
     config: normalizeConfig({
       enabled: true,
-      dryRun: false,
       judge: { provider: 'mock', minConfidence: 0.6 },
       share: { enabled: true, ownerQQ: '123', maxPerDay: 1, quietHours: [] }
     }),
@@ -106,19 +101,4 @@ test('服务完成一轮：记忆候选、分享和去重', async () => {
   assert.match(memory.candidates[0].detail, /7401234567890123401/);
 });
 
-test('dry-run 不写记忆也不发分享', async () => {
-  const memory = createMockMemory();
-  const share = createMockShare();
-  const service = createDouyinService({
-    config: normalizeConfig({ enabled: true, dryRun: true, judge: { provider: 'mock' }, share: { ownerQQ: '123', enabled: true } }),
-    collector: createMockCollector(),
-    judge: createMockJudge(),
-    memory,
-    share
-  });
-  const result = await service.runOnce();
-  assert.equal(result.ok, true);
-  assert.equal(memory.candidates.length, 0);
-  assert.equal(share.sent.length, 0);
-  assert.equal(result.summary.worth, 1);
-});
+

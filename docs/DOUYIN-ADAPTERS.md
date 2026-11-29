@@ -99,4 +99,4 @@ async dm({ userId, text })
 - 去重键稳定
 - 不泄漏 Cookie
 
-真实 adapter 上线前必须用专用测试账号跑 dry-run。
+真实 adapter 上线前必须用专用测试账号确认登录、联系人和限额。

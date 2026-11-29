@@ -80,7 +80,7 @@ const PAGE_META = {
   config: ['配置', '默认只读；令牌与凭据不会显示在这里'],
   memory: ['长期记忆', '大肥鱼记住的人和事；真实记忆只读，练习副本可审核'],
   bilibili: ['B站活动', '大肥鱼在 B 站看了什么；本机台账，不上传'],
-  douyin: ['抖音', '管理器原生采集与分享；默认 dry-run'],
+  douyin: ['抖音', '管理器原生采集与自主分享'],
   backups: ['数据备份', 'SQLite 一致性快照 + manifest 校验'],
   about: ['关于', '大肥鱼桌面控制台 · 第三阶段（服务控制）']
 };
@@ -1743,7 +1743,6 @@ function douyinConfigFromForm() {
   return {
     ...current,
     enabled: Boolean($('douyin-enabled')?.checked),
-    dryRun: Boolean($('douyin-dry-run')?.checked),
     collector: { ...(current.collector || {}), maxCandidates: Number($('douyin-max-candidates')?.value) || 20 },
     share,
     schedule,
@@ -1830,7 +1829,6 @@ async function sendDouyinComment() {
   try {
     const result = await api.douyinComment({ awemeId, text, confirm: true });
     if (result?.ok === false && result?.reason) toast(`评论未执行：${result.reason}`);
-    else if (result?.dryRun) toast('评论 dry-run：已校验，未发送');
     else toast('评论已发送');
     await refreshDouyin({ force: true });
   } catch (error) {
@@ -1853,7 +1851,6 @@ async function sendDouyinDm() {
   try {
     const result = await api.douyinDm({ toId, to, text, confirm: true });
     if (result?.ok === false && result?.reason) toast(`私信未执行：${result.reason}`);
-    else if (result?.dryRun) toast('私信 dry-run：已校验，未发送');
     else toast('私信已发送');
     await refreshDouyin({ force: true });
   } catch (error) {

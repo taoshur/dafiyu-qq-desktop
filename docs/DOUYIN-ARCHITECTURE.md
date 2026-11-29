@@ -31,7 +31,7 @@ Memory V3/V4
 2. 不在 config.json / 日志 / 记忆里存 Cookie 或 token
 3. 不直接写 facts/events；先写 memory_candidates
 4. 写评论/私信必须经过 WriteGuard
-5. 默认 dry-run；真实写入需要显式开启
+5. 默认关闭自主写入；真实写入需要显式开启「自己评论 / 自己回私信」
 6. 任何外部脚本都要有超时、退出码和日志
 7. 适配器接口稳定；抖音网页变化只改 adapter
 8. 所有运行可重放、可审计、可去重
@@ -116,7 +116,7 @@ enabled
 ```text
 comments: false
 dm: false
-dryRun: true
+autoComment: false, autoDm: false
 ```
 
 ## Cookie 安全
@@ -138,7 +138,7 @@ Electron safeStorage 加密
 - 核心 `filters/service/memory` 不依赖抖音 DOM
 - 每个 adapter 必须有 mock 和 contract tests
 - 所有外部命令必须有 timeout / kill tree
-- 生产默认 dry-run，先在测试账号验证
+- 生产默认关闭自主写入，先确认联系人和限额
 
 ## 阶段
 

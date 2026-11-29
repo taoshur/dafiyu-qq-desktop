@@ -1,11 +1,5 @@
 'use strict';
 
-function douyinStatusText(value) {
-  if (value === true) return '是';
-  if (value === false) return '否';
-  return value == null ? '—' : String(value);
-}
-
 function douyinTone(status) {
   if (status?.running) return 'running';
   if (status?.lastError) return 'bad';
@@ -80,7 +74,6 @@ function douyinPage() {
       <div class="douyin-facts">
         <span><i></i>脚本：${esc(status.root ? '已就绪' : '未找到')}</span>
         <span><i></i>Cookie：${status.cookieSaved ? '已加密保存' : '未登录'}</span>
-        <span><i></i>dry-run：${douyinStatusText(config.dryRun)}</span>
         <span><i></i>上次：${status.lastRunAt ? esc(fmtTime(status.lastRunAt)) : '—'}</span>
       </div>
       ${s.error ? `<div class="notice danger douyin-errors">${esc(s.error)}</div>` : ''}
@@ -93,7 +86,6 @@ function douyinPage() {
           <div class="section-title"><h3>运行设置</h3><span>${s.dirty ? '有未保存修改' : ''}</span></div>
           <div class="douyin-switches">
             <label class="douyin-switch"><input type="checkbox" id="douyin-enabled" ${config.enabled ? 'checked' : ''}/><span><b>启用 worker</b><small>关闭后只能手动运行</small></span></label>
-            <label class="douyin-switch"><input type="checkbox" id="douyin-dry-run" ${config.dryRun !== false ? 'checked' : ''}/><span><b>dry-run</b><small>不写记忆、不分享、不写入</small></span></label>
             <label class="douyin-switch"><input type="checkbox" id="douyin-share-enabled" ${share.enabled ? 'checked' : ''}/><span><b>主动分享</b><small>只发给 ownerQQ</small></span></label>
             <label class="douyin-switch"><input type="checkbox" id="douyin-schedule-enabled" ${config.schedule?.enabled ? 'checked' : ''}/><span><b>定时运行</b><small>按间隔自动跑</small></span></label>
           </div>
@@ -147,7 +139,7 @@ function douyinPage() {
             <label class="douyin-field"><span>每天最多评论</span><input class="input" id="douyin-comment-max" type="number" min="0" max="50" value="${esc(writes.maxCommentsPerDay ?? 3)}"/></label>
             <label class="douyin-field"><span>每天最多私信</span><input class="input" id="douyin-dm-max" type="number" min="0" max="50" value="${esc(writes.maxDmsPerDay ?? 5)}"/></label>
           </div>
-          <p class="douyin-note">关闭 dry-run 后才会真正执行；启用后每 3 分钟检查一次互关好友私信，每日上限、冷却和记录仍然生效。</p>
+          <p class="douyin-note">启用后每 3 分钟检查一次互关好友私信，每日上限、冷却和记录仍然生效。</p>
         </section>
       </div>
 
@@ -165,7 +157,7 @@ function douyinPage() {
         <section class="panel douyin-panel">
           <div class="section-title"><h3>评论 / 私信记录</h3><span>${Array.isArray(status.activity) ? `${status.activity.length} 条` : ''}</span></div>
           ${Array.isArray(status.activity) && status.activity.length ? `<div class="douyin-activity">${status.activity.map((item) => `<div class="douyin-activity-row">
-            <div><span class="tag ${item.ok ? 'ok' : 'bad'}">${item.kind === 'dm' ? '私信' : '评论'}</span>${item.dryRun ? '<span class="tag">dry-run</span>' : ''}<b>${esc(item.kind === 'dm' ? (item.to || item.toId || '') : (item.awemeId || ''))}</b></div>
+            <div><span class="tag ${item.ok ? 'ok' : 'bad'}">${item.kind === 'dm' ? '私信' : '评论'}</span><b>${esc(item.kind === 'dm' ? (item.to || item.toId || '') : (item.awemeId || ''))}</b></div>
             <p>${esc(item.text || item.error || '')}</p>
             <small>${esc(fmtTime(item.at))}</small>
           </div>`).join('')}</div>` : '<div class="douyin-empty"><b>还没有评论或私信记录</b><span>通过上面的写入区域发送后会显示在这里。</span></div>'}

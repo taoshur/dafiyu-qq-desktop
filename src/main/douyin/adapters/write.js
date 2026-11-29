@@ -36,23 +36,22 @@ function parseJsonOutput(result) {
 }
 
 function createWebWriteExecutor({ root, homeDir, nodePath = process.env.DOUYIN_NODE || process.execPath, log = () => {} } = {}) {
-  async function comment({ awemeId, text, dryRun = true } = {}) {
+  async function comment({ awemeId, text } = {}) {
     if (!awemeId) throw new Error('comment missing awemeId');
     if (!text || !String(text).trim()) throw new Error('comment missing text');
     fs.mkdirSync(homeDir, { recursive: true });
     const args = ['--aweme', String(awemeId), '--text', String(text).slice(0, 500)];
-    if (dryRun) args.push('--dry');
     const result = await runNode(nodePath, 'tools/comment-api.mjs', args, { root, homeDir });
     const data = parseJsonOutput(result);
     if (!result.ok && (!data || data.ok !== false)) {
       throw new Error((result.stderr || result.stdout || '').split(/\r?\n/).slice(-2).join(' ') || 'comment failed');
     }
     if (data && data.ok === false) throw new Error(data.error || 'comment failed');
-    log('douyin', `comment ${dryRun ? 'dry-run' : 'sent'} aweme=${awemeId}`);
-    return data || { ok: true, dryRun };
+    log('douyin', `comment sent aweme=${awemeId}`);
+    return data || { ok: true };
   }
 
-  async function dm({ toId, to, text, dryRun = true } = {}) {
+  async function dm({ toId, to, text } = {}) {
     if (!text || !String(text).trim()) throw new Error('dm missing text');
     if (!toId && !to) throw new Error('dm missing recipient');
     fs.mkdirSync(homeDir, { recursive: true });
@@ -60,15 +59,14 @@ function createWebWriteExecutor({ root, homeDir, nodePath = process.env.DOUYIN_N
     if (toId) args.push('--to-id', String(toId));
     else args.push('--to', String(to));
     args.push('--text', String(text).slice(0, 500));
-    if (dryRun) args.push('--dry');
     const result = await runNode(nodePath, 'tools/im-send.mjs', args, { root, homeDir });
     const data = parseJsonOutput(result);
     if (!result.ok && (!data || data.ok !== false)) {
       throw new Error((result.stderr || result.stdout || '').split(/\r?\n/).slice(-2).join(' ') || 'dm failed');
     }
     if (data && data.ok === false) throw new Error(data.error || 'dm failed');
-    log('douyin', `dm ${dryRun ? 'dry-run' : 'sent'} target=${toId || to}`);
-    return data || { ok: true, dryRun };
+    log('douyin', `dm sent target=${toId || to}`);
+    return data || { ok: true };
   }
 
   return { comment, dm };

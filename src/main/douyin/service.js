@@ -38,13 +38,12 @@ function createDouyinService({
   function status() {
     return {
       enabled: config.enabled,
-      dryRun: config.dryRun,
       running,
       lastRunAt,
       lastError: lastError ? String(lastError).slice(0, 300) : null,
       lastSummary,
       scheduler: Boolean(timer),
-      writes: { comments: config.writes.comments, dm: config.writes.dm, dryRun: config.dryRun }
+      writes: { comments: config.writes.autoComment, dm: config.writes.autoDm }
     };
   }
 
@@ -67,7 +66,6 @@ function createDouyinService({
     const summary = {
       trigger,
       at: now,
-      dryRun: config.dryRun,
       collected: 0,
       kept: 0,
       judged: 0,
@@ -83,7 +81,7 @@ function createDouyinService({
     };
     try {
       if (trigger !== 'manual') runLimiter.take('run', maxRuns, now);
-      if (!config.dryRun && shareQueue && config.share.enabled && config.share.ownerQQ) {
+      if (shareQueue && config.share.enabled && config.share.ownerQQ) {
         try {
           const drained = await shareQueue.drain(share);
           summary.shared += drained.sent;
@@ -132,20 +130,16 @@ function createDouyinService({
 
         const payload = buildCandidate(finding, decision, { ownerTitle });
         if (config.memory.writeCandidates) {
-          if (config.dryRun) {
-            summary.remembered += 0;
-          } else {
-            try {
-              await memory.writeCandidate(payload);
-              summary.remembered += 1;
-              item.remembered = true;
-            } catch (error) {
-              summary.errors.push(`memory:${String(error?.message || error).slice(0, 120)}`);
-            }
+          try {
+            await memory.writeCandidate(payload);
+            summary.remembered += 1;
+            item.remembered = true;
+          } catch (error) {
+            summary.errors.push(`memory:${String(error?.message || error).slice(0, 120)}`);
           }
         }
 
-        if (config.share.enabled && config.share.ownerQQ && !config.dryRun && !isQuietNow(new Date(now), config.share.quietHours)) {
+        if (config.share.enabled && config.share.ownerQQ && !isQuietNow(new Date(now), config.share.quietHours)) {
           const canShare = shareLimiter.canTake('share', config.share.maxPerDay, now);
           const cooldownMs = Math.max(0, Number(config.share.cooldownMinutes) || 0) * 60000;
           const cooldownKey = `share:${config.share.ownerQQ}`;
@@ -176,21 +170,21 @@ function createDouyinService({
         }
 
         // 大肥鱼自主评论：只对已经判为值得、且模型给出了评论的内容执行。
-        if (executor && config.writes.autoComment && config.writes.comments && !config.dryRun && decision.comment) {
+        if (executor && config.writes.autoComment && config.writes.comments && decision.comment) {
           const guard = writeGuard.authorize('comment', { confirm: true, key: finding.awemeId });
           if (guard.ok) {
             try {
-              const result = await executor.comment({ awemeId: finding.awemeId, text: decision.comment, dryRun: false });
+              const result = await executor.comment({ awemeId: finding.awemeId, text: decision.comment });
               if (result?.ok !== false) {
                 writeGuard.consume('comment', finding.awemeId);
                 summary.comments += 1;
                 item.commented = true;
                 item.commentText = decision.comment;
-                activityLog?.append({ kind: 'comment', auto: true, awemeId: finding.awemeId, text: decision.comment, ok: true, dryRun: false });
+                activityLog?.append({ kind: 'comment', auto: true, awemeId: finding.awemeId, text: decision.comment, ok: true });
               }
             } catch (error) {
               summary.errors.push(`comment:${String(error?.message || error).slice(0, 120)}`);
-              activityLog?.append({ kind: 'comment', auto: true, awemeId: finding.awemeId, text: decision.comment, ok: false, dryRun: false, error: String(error?.message || error) });
+              activityLog?.append({ kind: 'comment', auto: true, awemeId: finding.awemeId, text: decision.comment, ok: false, error: String(error?.message || error) });
             }
           } else {
             summary.skipped[`comment:${guard.reason}`] = (summary.skipped[`comment:${guard.reason}`] || 0) + 1;

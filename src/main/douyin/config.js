@@ -3,7 +3,6 @@
 const DEFAULT_CONFIG = Object.freeze({
   schemaVersion: 1,
   enabled: false,
-  dryRun: true,
   schedule: {
     enabled: false,
     intervalMinutes: 60,
@@ -88,7 +87,6 @@ function normalizeConfig(input = {}) {
   return {
     schemaVersion: 1,
     enabled: asBoolean(raw.enabled, DEFAULT_CONFIG.enabled),
-    dryRun: asBoolean(raw.dryRun, DEFAULT_CONFIG.dryRun),
     schedule: {
       enabled: asBoolean(schedule.enabled, DEFAULT_CONFIG.schedule.enabled),
       intervalMinutes: asNumber(schedule.intervalMinutes, DEFAULT_CONFIG.schedule.intervalMinutes, { min: 5, max: 1440, integer: true }),

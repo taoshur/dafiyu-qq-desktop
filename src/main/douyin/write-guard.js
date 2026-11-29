@@ -14,7 +14,6 @@ function createWriteGuard({ config, clock = () => Date.now(), log = () => {} } =
   function authorize(action, { confirm = false, key = '', cooldownMs = 0 } = {}) {
     const rule = ACTIONS[action];
     if (!rule) return { ok: false, reason: 'unknown-action' };
-    if (config.dryRun) return { ok: false, reason: 'dry-run' };
     if (!rule.enabled(config)) return { ok: false, reason: 'disabled' };
     if (config.writes.requireConfirm && confirm !== true) return { ok: false, reason: 'confirm-required' };
     const limit = Number(rule.limit(config)) || 0;
@@ -22,7 +21,7 @@ function createWriteGuard({ config, clock = () => Date.now(), log = () => {} } =
     if (cooldownMs > 0 && key && !cooldown.canUse(`${action}:${key}`, cooldownMs)) {
       return { ok: false, reason: 'cooldown' };
     }
-    return { ok: true, dryRun: false };
+    return { ok: true };
   }
 
   function consume(action, key = '') {
