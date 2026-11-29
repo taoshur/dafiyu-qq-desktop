@@ -1,0 +1,181 @@
+'use strict';
+
+const { normalizeConfig } = require('./config');
+const { normalizeFinding, hardFilter, scoreFinding, evidencePackage } = require('./filters');
+const { dedupeFindings, findingKey, MemorySeenStore } = require('./dedupe');
+const { DailyLimiter, Cooldown, isQuietNow } = require('./rate-limit');
+const { buildCandidate } = require('./memory-payload');
+const { composeShareText } = require('./compose');
+const { createWriteGuard } = require('./write-guard');
+
+function createDouyinService({
+  config: inputConfig,
+  collector,
+  judge,
+  memory,
+  share,
+  seen = new MemorySeenStore(),
+  ownerTitle = '爸爸',
+  clock = () => Date.now(),
+  timeZone = undefined,
+  log = () => {}
+} = {}) {
+  let config = normalizeConfig(inputConfig);
+  let timer = null;
+  let running = false;
+  let lastError = null;
+  let lastRunAt = 0;
+  let lastSummary = null;
+  const runLimiter = new DailyLimiter({ clock, timeZone });
+  const shareLimiter = new DailyLimiter({ clock, timeZone });
+  let writeGuard = createWriteGuard({ config, clock, log });
+  const shareCooldown = new Cooldown({ clock });
+
+  function status() {
+    return {
+      enabled: config.enabled,
+      dryRun: config.dryRun,
+      running,
+      lastRunAt,
+      lastError: lastError ? String(lastError).slice(0, 300) : null,
+      lastSummary,
+      scheduler: Boolean(timer),
+      writes: { comments: config.writes.comments, dm: config.writes.dm, dryRun: config.dryRun }
+    };
+  }
+
+  function updateConfig(next) {
+    config = normalizeConfig(next);
+    writeGuard = createWriteGuard({ config, clock, log });
+    return config;
+  }
+
+  async function runOnce({ trigger = 'manual', confirmWrites = false } = {}) {
+    if (running) return { ok: false, reason: 'busy' };
+    if (!config.enabled && trigger !== 'manual') return { ok: false, reason: 'disabled' };
+    const now = clock();
+    const maxRuns = config.schedule.maxRunsPerDay;
+    if (trigger !== 'manual' && !runLimiter.canTake('run', maxRuns, now)) {
+      return { ok: false, reason: 'daily-run-limit' };
+    }
+    running = true;
+    lastError = null;
+    const summary = {
+      trigger,
+      at: now,
+      dryRun: config.dryRun,
+      collected: 0,
+      kept: 0,
+      judged: 0,
+      worth: 0,
+      remembered: 0,
+      shared: 0,
+      skipped: {},
+      errors: []
+    };
+    try {
+      if (trigger !== 'manual') runLimiter.take('run', maxRuns, now);
+      const raw = await collector.collect({ limit: config.collector.maxCandidates });
+      summary.collected = Array.isArray(raw) ? raw.length : 0;
+      const normalized = (Array.isArray(raw) ? raw : []).map(normalizeFinding);
+      const kept = [];
+      for (const finding of normalized) {
+        const filter = hardFilter(finding, config.filters);
+        if (!filter.keep) {
+          summary.skipped[filter.reason] = (summary.skipped[filter.reason] || 0) + 1;
+          continue;
+        }
+        kept.push({ ...finding, score: scoreFinding(finding) });
+      }
+      const fresh = dedupeFindings(kept, seen);
+      fresh.sort((a, b) => b.score - a.score);
+      summary.kept = fresh.length;
+      for (const finding of fresh) {
+        let decision;
+        try {
+          decision = await judge.judge(finding, evidencePackage(finding));
+        } catch (error) {
+          summary.errors.push(`judge:${String(error?.message || error).slice(0, 120)}`);
+          continue;
+        }
+        summary.judged += 1;
+        if (!decision || decision.worth !== true) continue;
+        if (Number(decision.confidence) < config.judge.minConfidence) continue;
+        summary.worth += 1;
+
+        const payload = buildCandidate(finding, decision, { ownerTitle });
+        if (config.memory.writeCandidates) {
+          if (config.dryRun) {
+            summary.remembered += 0;
+          } else {
+            try {
+              await memory.writeCandidate(payload);
+              summary.remembered += 1;
+            } catch (error) {
+              summary.errors.push(`memory:${String(error?.message || error).slice(0, 120)}`);
+            }
+          }
+        }
+
+        if (config.share.enabled && config.share.ownerQQ && !config.dryRun && !isQuietNow(new Date(now), config.share.quietHours)) {
+          const canShare = shareLimiter.canTake('share', config.share.maxPerDay, now);
+          const cooldownMs = Math.max(0, Number(config.share.cooldownMinutes) || 0) * 60000;
+          const cooldownKey = `share:${config.share.ownerQQ}`;
+          if (canShare && shareCooldown.canUse(cooldownKey, cooldownMs, now)) {
+            try {
+              const text = composeShareText(finding, decision);
+              await share.send({ ownerQQ: config.share.ownerQQ, text, finding, decision });
+              shareLimiter.take('share', config.share.maxPerDay, now);
+              shareCooldown.use(cooldownKey, now);
+              summary.shared += 1;
+            } catch (error) {
+              summary.errors.push(`share:${String(error?.message || error).slice(0, 120)}`);
+            }
+          } else {
+            summary.skipped.shareLimit = (summary.skipped.shareLimit || 0) + 1;
+          }
+        }
+
+        // Writes are deliberately not auto-executed by the scheduler. A future
+        // executor can call writeGuard.authorize(action, { confirm: true, key })
+        // after an explicit owner confirmation.
+        void writeGuard;
+        void confirmWrites;
+        seen.add(findingKey(finding), now);
+      }
+      seen.save?.();
+      lastRunAt = now;
+      lastSummary = summary;
+      return { ok: true, summary };
+    } catch (error) {
+      lastError = error;
+      summary.errors.push(String(error?.message || error).slice(0, 200));
+      lastSummary = summary;
+      return { ok: false, reason: 'run-failed', summary, error: lastError.message };
+    } finally {
+      running = false;
+    }
+  }
+
+  function start() {
+    if (timer) return { ok: true, action: 'already' };
+    if (!config.enabled || !config.schedule.enabled) return { ok: false, reason: 'disabled' };
+    const intervalMs = Math.max(5, Number(config.schedule.intervalMinutes) || 60) * 60 * 1000;
+    timer = setInterval(() => {
+      runOnce({ trigger: 'schedule' }).catch((error) => log('douyin', `schedule failed: ${error?.message || error}`));
+    }, intervalMs);
+    if (timer.unref) timer.unref();
+    log('douyin', `scheduler started interval=${intervalMs}ms`);
+    return { ok: true, action: 'started', intervalMs };
+  }
+
+  function stop() {
+    if (timer) clearInterval(timer);
+    timer = null;
+    return { ok: true };
+  }
+
+  return { runOnce, start, stop, status, updateConfig, getConfig: () => config, writeGuard };
+}
+
+module.exports = { createDouyinService };
