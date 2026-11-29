@@ -34,7 +34,9 @@ function runNodeScript({ root, homeDir, script, args = [], timeoutMs = 45000 } =
     }, (error, stdout, stderr) => {
       const text = String(stdout || '').trim();
       let data = null;
-      try { data = JSON.parse(text.split(/\r?\n/).filter(Boolean).pop() || 'null'); } catch { /* no json */ }
+      try { data = JSON.parse(text); } catch {
+        try { data = JSON.parse(text.split(/\r?\n/).filter(Boolean).pop() || 'null'); } catch { data = null; }
+      }
       resolve({ ok: !error, data, stdout: text, stderr: String(stderr || '') });
     });
   });

@@ -21,6 +21,10 @@ function runNode(nodePath, script, args, { root, homeDir, timeoutMs = 180000 } =
 }
 
 function parseJsonOutput(result) {
+  const whole = String(result.stdout || '').trim();
+  if (whole) {
+    try { return JSON.parse(whole); } catch { /* try line mode */ }
+  }
   const lines = String(result.stdout || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     try { return JSON.parse(lines[i]); } catch { /* continue */ }

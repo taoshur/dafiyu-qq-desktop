@@ -125,8 +125,11 @@ function douyinPage() {
         </section>
 
         <section class="panel douyin-panel">
-          <details class="douyin-details">
-            <summary><span>评论 / 私信</span><small>默认关闭，需要确认</small></summary>
+          <div class="douyin-write-head">
+            <button class="douyin-write-toggle" id="douyin-toggle-writes" type="button">${s.showWrites ? '收起' : '展开'}评论 / 私信</button>
+            <small>默认关闭，需要确认；记录会保存在下方</small>
+          </div>
+          ${s.showWrites ? `<div class="douyin-write-body">
             <p class="douyin-note">需要先用 Chrome 登录抖音网页。评论是公开发布；私信会直接发给对方。两者都会经过每日上限和确认闸门。</p>
             <div class="btn-row">
               <button class="btn" id="douyin-dm-list" type="button" ${s.busy ? 'disabled' : ''}>读取互关好友 / 最近会话</button>
@@ -146,7 +149,7 @@ function douyinPage() {
             </div>
             <label class="douyin-switch compact"><input type="checkbox" id="douyin-dm-confirm"/><span>我确认发送这条私信</span></label>
             <div class="btn-row"><button class="btn" id="douyin-dm-send" type="button" ${s.busy ? 'disabled' : ''}>发私信</button></div>
-          </details>
+          </div>` : ''}
         </section>
       </div>
 
