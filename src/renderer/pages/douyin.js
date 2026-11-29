@@ -142,7 +142,7 @@ function douyinPage() {
             <label class="douyin-field"><span>每天最多评论</span><input class="input" id="douyin-comment-max" type="number" min="0" max="50" value="${esc(writes.maxCommentsPerDay ?? 3)}"/></label>
             <label class="douyin-field"><span>每天最多私信</span><input class="input" id="douyin-dm-max" type="number" min="0" max="50" value="${esc(writes.maxDmsPerDay ?? 5)}"/></label>
           </div>
-          <p class="douyin-note">关闭 dry-run 后才会真正执行；每日上限、冷却和记录仍然生效。</p>
+          <p class="douyin-note">关闭 dry-run 后才会真正执行；启用后每 3 分钟检查一次互关好友私信，每日上限、冷却和记录仍然生效。</p>
         </section>
       </div>
 

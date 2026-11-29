@@ -58,6 +58,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
   let pythonPath = '';
   let shareQueue = null;
   let currentRoot = '';
+  let socialTimer = null;
   let dmState = readJson(dmStateFile, {});
 
   function loadConfig() {
@@ -77,6 +78,8 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     writeJson(configFile, next);
     lastConfig = next;
     if (service) { service.stop(); service = null; cachedAdapters = null; }
+    stopSocialLoop();
+    if (next.enabled && !next.dryRun && next.writes.autoDm) ensureSocialLoop();
     return next;
   }
 
@@ -196,6 +199,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       if (service) { service.stop(); service = null; cachedAdapters = null; }
     }
     ensureService();
+    ensureSocialLoop();
     const hadCookie = materializeCookie();
     try {
       const result = await service.runOnce({ trigger: 'manual' });
@@ -208,6 +212,22 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     }
   }
 
+  function ensureSocialLoop() {
+    if (socialTimer) return;
+    const config = loadConfig();
+    if (!config.enabled || config.dryRun || !config.writes.dm || !config.writes.autoDm) return;
+    socialTimer = setInterval(() => {
+      socialTick().catch((error) => log('douyin', `social loop failed: ${error?.message || error}`));
+    }, 3 * 60 * 1000);
+    if (socialTimer.unref) socialTimer.unref();
+    log('douyin', 'social DM loop started');
+  }
+
+  function stopSocialLoop() {
+    if (socialTimer) clearInterval(socialTimer);
+    socialTimer = null;
+  }
+
   function account() {
     const cookie = decryptCookie();
     if (!cookie) return { loggedIn: false, uid: '', nickname: '' };
@@ -217,7 +237,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
 
   async function socialTick() {
     const { config, adapters } = ensureService();
-    if (!config.writes.dm || !config.writes.autoDm || config.dryRun) return { dms: 0 };
+    if (!config.enabled || !config.writes.dm || !config.writes.autoDm || config.dryRun) return { dms: 0 };
     if (isQuietNow(new Date(), config.share.quietHours)) return { dms: 0 };
     const listed = await dmContacts();
     if (!listed.ok) return { dms: 0, reason: listed.reason };
@@ -272,7 +292,8 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       root: currentRoot || findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') }),
       homeDir,
       queuedShares: shareQueue ? shareQueue.list().length : 0,
-      activity: activityLog ? activityLog.list(30) : []
+      activity: activityLog ? activityLog.list(30) : [],
+      socialRunning: Boolean(socialTimer)
     };
   }
 
@@ -359,6 +380,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
   }
 
   function stop() {
+    stopSocialLoop();
     service?.stop();
     service = null;
   }
