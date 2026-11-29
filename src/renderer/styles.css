@@ -1251,3 +1251,19 @@ html[data-theme="light"] .douyin-hero {
   .douyin-fields.two, .douyin-fields.three { grid-template-columns: minmax(0, 1fr); }
   .douyin-hero-side { justify-content: flex-start; }
 }
+
+/* On this Windows layout the manager content column is narrow; keep all
+   Douyin form groups in one column so no field is clipped on the right. */
+.douyin-switches,
+.douyin-fields.two,
+.douyin-fields.three {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+.douyin-page .douyin-panel,
+.douyin-page .douyin-grid,
+.douyin-page .douyin-col {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box;
+}

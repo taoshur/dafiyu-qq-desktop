@@ -95,6 +95,21 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     return { ok: true };
   }
 
+  function importCookieFile() {
+    try {
+      if (!fs.existsSync(cookieFile)) return false;
+      const raw = String(fs.readFileSync(cookieFile, 'utf8') || '').replace(/^\uFEFF/, '').trim();
+      if (!raw || !/(^|;)\s*(sessionid|sessionid_ss)=/.test(raw)) return false;
+      setCookie(raw);
+      try { fs.rmSync(cookieFile, { force: true }); } catch { /* ignore */ }
+      log('douyin', 'cookie imported from login browser');
+      return true;
+    } catch (error) {
+      log('douyin', `cookie import failed: ${error.message}`);
+      return false;
+    }
+  }
+
   function materializeCookie() {
     const cookie = decryptCookie();
     if (!cookie) return false;
@@ -177,6 +192,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
   }
 
   function status() {
+    importCookieFile();
     const config = loadConfig();
     const cookie = Boolean(decryptCookie());
     return {
@@ -220,16 +236,18 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
     if (!root) return { ok: false, reason: '抖音脚本未安装' };
     const result = await runNodeScript({ root, homeDir, script: 'tools/qr-login.mjs', args: ['check'], timeoutMs: 30000 });
-    if (!result.ok || result.data?.ok !== true) return { ok: false, reason: result.data?.error || result.stderr || '未检测到登录态', data: result.data };
+    // The login browser may already be closed after a successful scan. The
+    // exported cookie file is the authoritative result; do not require CDP.
     try {
-      const raw = fs.readFileSync(cookieFile, 'utf8').trim();
-      if (!raw) return { ok: false, reason: '登录脚本未导出 Cookie' };
-      setCookie(raw);
-      removeMaterializedCookie();
-      return { ok: true, data: result.data };
-    } catch (error) {
-      return { ok: false, reason: error.message };
-    }
+      const raw = fs.readFileSync(cookieFile, 'utf8').replace(/^\uFEFF/, '').trim();
+      if (raw && /(^|;)\s*(sessionid|sessionid_ss)=/.test(raw)) {
+        setCookie(raw);
+        removeMaterializedCookie();
+        return { ok: true, data: result.data || { ok: true, cookie: 'imported' } };
+      }
+    } catch { /* fall through to the browser check */ }
+    if (!result.ok || result.data?.ok !== true) return { ok: false, reason: result.data?.error || result.stderr || '未检测到登录态', data: result.data };
+    return { ok: true, data: result.data };
   }
 
   async function loginClose() {
