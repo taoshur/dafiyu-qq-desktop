@@ -372,7 +372,12 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       return { ok: false, reason: guard.reason };
     }
     try {
-      const result = await adapters.executor.comment({ awemeId, text });
+      const mention = config.writes.commentMention;
+      const mentionPayload = mention?.enabled && mention.nick && mention.uid
+        ? { nick: mention.nick, uid: mention.uid, secUid: mention.secUid || '' }
+        : null;
+      if (typeof adapters.executor.commentDirect !== 'function') throw new Error('direct comment executor unavailable');
+      const result = await adapters.executor.commentDirect({ awemeId, text, mention: mentionPayload });
       if (result?.ok !== false) service.writeGuard.consume('comment', awemeId);
       activityLog.append({ kind: 'comment', awemeId: String(awemeId || ''), text: String(text || '').slice(0, 300), ok: result?.ok !== false, result });
       return result;

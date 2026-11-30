@@ -209,14 +209,8 @@ function createDouyinService({
               const mention = config.writes.commentMention;
               const useMention = mention?.enabled && mention.nick && mention.uid;
               const mentionPayload = useMention ? { nick: mention.nick, uid: mention.uid, secUid: mention.secUid || '' } : null;
-              let result;
-              if (typeof executor.commentDirect === 'function') {
-                result = await executor.commentDirect({ awemeId: finding.awemeId, text: decision.comment, mention: mentionPayload });
-              } else if (useMention && typeof executor.commentMention === 'function') {
-                result = await executor.commentMention({ awemeId: finding.awemeId, text: decision.comment, toNick: mention.nick });
-              } else {
-                result = await executor.comment({ awemeId: finding.awemeId, text: decision.comment });
-              }
+              if (typeof executor.commentDirect !== 'function') throw new Error('direct comment executor unavailable');
+              const result = await executor.commentDirect({ awemeId: finding.awemeId, text: decision.comment, mention: mentionPayload });
               if (result?.ok !== false) {
                 commentFailures = 0;
                 writeGuard.consume('comment', finding.awemeId);
