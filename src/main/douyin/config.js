@@ -3,6 +3,11 @@
 const DEFAULT_CONFIG = Object.freeze({
   schemaVersion: 1,
   enabled: false,
+  owner: {
+    qq: '',
+    douyinSecUid: '',
+    douyinNick: ''
+  },
   schedule: {
     enabled: false,
     intervalMinutes: 60,
@@ -99,6 +104,11 @@ function normalizeConfig(input = {}) {
   return {
     schemaVersion: 1,
     enabled: asBoolean(raw.enabled, DEFAULT_CONFIG.enabled),
+    owner: {
+      qq: asString(raw.owner?.qq).trim(),
+      douyinSecUid: asString(raw.owner?.douyinSecUid).trim(),
+      douyinNick: asString(raw.owner?.douyinNick).trim()
+    },
     schedule: {
       enabled: asBoolean(schedule.enabled, DEFAULT_CONFIG.schedule.enabled),
       intervalMinutes: asNumber(schedule.intervalMinutes, DEFAULT_CONFIG.schedule.intervalMinutes, { min: 5, max: 1440, integer: true }),

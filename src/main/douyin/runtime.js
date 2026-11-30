@@ -15,6 +15,7 @@ const { createMockJudge, createMockCollector, createMockMemory, createMockShare 
 const { ShareQueue } = require('./share-queue');
 const { createActivityLog } = require('./activity-log');
 const { isQuietNow } = require('./rate-limit');
+const { createOwnerMemory } = require('./owner-memory');
 
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
@@ -271,8 +272,26 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       const stateKey = friend.sec_uid;
       const signature = String(last.text || last.content || '').slice(0, 120);
       if (dmState[stateKey] === signature) continue;
+      const owner = config.owner || {};
+      const isOwner = Boolean(
+        (owner.douyinSecUid && friend.sec_uid === owner.douyinSecUid)
+        || (owner.douyinNick && String(friend.nick || '').trim() === String(owner.douyinNick).trim())
+      );
+      let memory = null;
+      if (isOwner) {
+        const settings = getSettings() || {};
+        const bridgeConfig = readJson(path.join(settings.repoRoot || '', 'config.json'), {});
+        const ownerQQ = String(owner.qq || bridgeConfig.ownerQQ || '');
+        memory = createOwnerMemory({
+          dbFile: path.join(settings.repoRoot || '', 'state', 'memory.db'),
+          ownerQQ,
+          ownerName: settings.ownerTitle || '主人',
+          log
+        }).get();
+        log('douyin', `owner memory injected facts=${memory.facts} events=${memory.events}`);
+      }
       let reply = '';
-      try { reply = await adapters.judge.reply({ friend, messages }); } catch (error) { log('douyin', `social reply failed for ${friend.nick || friend.sec_uid}: ${error.message}`); continue; }
+      try { reply = await adapters.judge.reply({ friend, messages, memory }); } catch (error) { log('douyin', `social reply failed for ${friend.nick || friend.sec_uid}: ${error.message}`); continue; }
       if (!reply) continue;
       const guard = service.writeGuard.authorize('dm', { confirm: true, key: friend.sec_uid, cooldownMs: 5 * 60 * 1000 });
       if (!guard.ok) { log('douyin', `social dm blocked: ${guard.reason}`); continue; }

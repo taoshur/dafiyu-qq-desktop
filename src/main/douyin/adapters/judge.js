@@ -81,7 +81,7 @@ function createOpenAIJudge({ baseUrl = 'https://api.deepseek.com', apiKey = '', 
       comment: String(parsed.comment || '').slice(0, 220)
     };
   }
-  async function reply({ friend = {}, messages = [] } = {}) {
+  async function reply({ friend = {}, messages = [], memory = null } = {}) {
     if (!apiKey) throw new Error('douyin judge apiKey 未配置');
     const recent = (Array.isArray(messages) ? messages : []).slice(-8).map((m) => ({
       from: m.from === 'me' ? '我' : '对方',
@@ -101,10 +101,11 @@ function createOpenAIJudge({ baseUrl = 'https://api.deepseek.com', apiKey = '', 
               '你是大肥鱼，一个中文聊天搭子。',
               '根据对方最近的私信，写一条自然、简短、像真人的回复。',
               '不要暴露机器人身份，不要说教，不要连续追问，不要使用列表。',
+              '如果给了你记得的主人信息，要自然认出来，不要说自己没记忆、不要重新自我介绍。',
               '只输出回复正文，不要加引号或解释。'
             ].join('\n')
           },
-          { role: 'user', content: JSON.stringify({ friend: { nick: friend.nick || '' }, messages: recent }) }
+          { role: 'user', content: JSON.stringify({ friend: { nick: friend.nick || '' }, messages: recent, memory: memory?.text || '' }) }
         ]
       }),
       signal: AbortSignal.timeout(Number(timeoutMs) || 30000)

@@ -1732,6 +1732,9 @@ function douyinConfigFromForm() {
   const schedule = { ...(current.schedule || {}) };
   const writes = { ...(current.writes || {}) };
   const judge = { ...(current.judge || {}) };
+  const owner = { ...(current.owner || {}) };
+  owner.douyinNick = String($('douyin-owner-nick')?.value || '').trim();
+  owner.douyinSecUid = String($('douyin-owner-secuid')?.value || '').trim();
   share.ownerQQ = String($('douyin-ownerqq')?.value || '').trim();
   share.maxPerDay = Number($('douyin-share-max')?.value) || 0;
   share.cooldownMinutes = Number($('douyin-share-cooldown')?.value) || 0;
@@ -1767,6 +1770,7 @@ function douyinConfigFromForm() {
     share,
     schedule,
     judge,
+    owner,
     writes
   };
 }

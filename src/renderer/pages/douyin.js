@@ -140,6 +140,10 @@ function douyinPage() {
             <span>${status.account?.loggedIn ? '登录态有效 · Cookie 已加密' : '还没有可用登录态'}</span>
           </div>
           <p class="douyin-note">推荐扫码登录；登录成功后会加密保存 Cookie。也可以粘贴已登录网页的 Cookie。</p>
+          <div class="douyin-fields two">
+            <label class="douyin-field"><span>主人的抖音昵称</span><input class="input" id="douyin-owner-nick" value="${esc(config.owner?.douyinNick || '')}" placeholder="用于认出主人，例如 雪糕不要糖"/></label>
+            <label class="douyin-field"><span>主人的 sec_uid（可选）</span><input class="input" id="douyin-owner-secuid" value="${esc(config.owner?.douyinSecUid || '')}" placeholder="更稳，防止同名"/></label>
+          </div>
           <textarea class="input douyin-cookie" id="douyin-cookie" rows="3" placeholder="粘贴抖音 Cookie（保存后不回显）"></textarea>
           <div class="btn-row">
             <button class="btn primary" id="douyin-login-start" type="button" ${s.busy ? 'disabled' : ''}>打开扫码登录</button>
