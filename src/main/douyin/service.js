@@ -82,6 +82,7 @@ function createDouyinService({
       items: [],
       errors: []
     };
+    let commentFailures = 0;
     try {
       if (trigger !== 'manual') runLimiter.take('run', maxRuns, now);
       if (shareQueue && config.share.enabled && config.share.ownerQQ) {
@@ -201,7 +202,7 @@ function createDouyinService({
         }
 
         // 大肥鱼自主评论：只对已经判为值得、且模型给出了评论的内容执行。
-        if (executor && config.writes.autoComment && config.writes.comments && decision.comment) {
+        if (executor && config.writes.autoComment && config.writes.comments && decision.comment && commentFailures < 2) {
           const guard = writeGuard.authorize('comment', { confirm: true, key: finding.awemeId });
           if (guard.ok) {
             try {
@@ -211,6 +212,7 @@ function createDouyinService({
                 ? await executor.commentMention({ awemeId: finding.awemeId, text: decision.comment, toNick: mention.nick })
                 : await executor.comment({ awemeId: finding.awemeId, text: decision.comment });
               if (result?.ok !== false) {
+                commentFailures = 0;
                 writeGuard.consume('comment', finding.awemeId);
                 summary.comments += 1;
                 item.commented = true;
@@ -219,6 +221,7 @@ function createDouyinService({
                 activityLog?.append({ kind: 'comment', auto: true, awemeId: finding.awemeId, text: decision.comment, to: useMention ? mention.nick : '', ok: true });
               }
             } catch (error) {
+              commentFailures += 1;
               summary.errors.push(`comment:${String(error?.message || error).slice(0, 120)}`);
               activityLog?.append({ kind: 'comment', auto: true, awemeId: finding.awemeId, text: decision.comment, ok: false, error: String(error?.message || error) });
             }

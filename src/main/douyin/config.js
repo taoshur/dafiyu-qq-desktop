@@ -52,7 +52,7 @@ const DEFAULT_CONFIG = Object.freeze({
     requireConfirm: true,
     maxCommentsPerDay: 0,
     maxDmsPerDay: 0,
-    dmPollSeconds: 15,
+    dmPollSeconds: 10,
     commentMention: {
       enabled: false,
       nick: '',

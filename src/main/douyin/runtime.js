@@ -309,7 +309,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       try { reply = await adapters.judge.reply({ friend, messages, memory, previousReply: previousState.reply || '' }); } catch (error) { log('douyin', `social reply failed for ${friend.nick || friend.sec_uid}: ${error.message}`); continue; }
       if (!reply) continue;
       if (previousState.reply && reply.trim() === String(previousState.reply).trim()) { log('douyin', 'social reply duplicated; skipped'); continue; }
-      const guard = service.writeGuard.authorize('dm', { confirm: true, key: friend.sec_uid, cooldownMs: 5 * 60 * 1000 });
+      const guard = service.writeGuard.authorize('dm', { confirm: true, key: friend.sec_uid, cooldownMs: 0 });
       if (!guard.ok) { log('douyin', `social dm blocked: ${guard.reason}`); continue; }
       try {
         const result = await adapters.executor.dm({ toId: friend.sec_uid, to: friend.nick, text: reply });

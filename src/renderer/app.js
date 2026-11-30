@@ -1757,7 +1757,7 @@ function douyinConfigFromForm() {
   writes.dm = writes.autoDm;
   writes.maxCommentsPerDay = Number($('douyin-comment-max')?.value) || 0;
   writes.maxDmsPerDay = Number($('douyin-dm-max')?.value) || 0;
-  writes.dmPollSeconds = Number($('douyin-dm-poll')?.value) || 15;
+  writes.dmPollSeconds = Number($('douyin-dm-poll')?.value) || 10;
   writes.commentMention = {
     enabled: Boolean($('douyin-mention-enabled')?.checked),
     nick: String($('douyin-mention-nick')?.value || '').trim(),
