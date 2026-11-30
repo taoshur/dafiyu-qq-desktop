@@ -16,6 +16,7 @@ const { ShareQueue } = require('./share-queue');
 const { createActivityLog } = require('./activity-log');
 const { isQuietNow } = require('./rate-limit');
 const { createOwnerMemory } = require('./owner-memory');
+const { createDouyinChatMemory } = require('./chat-memory');
 
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
@@ -266,6 +267,18 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
         continue;
       }
       const messages = Array.isArray(read.data.messages) ? read.data.messages : [];
+      try {
+        const settings = getSettings() || {};
+        const owner = config.owner || {};
+        createDouyinChatMemory({
+          dbFile: path.join(settings.repoRoot || '', 'state', 'memory.db'),
+          ownerQQ: String(owner.qq || ''),
+          ownerSecUid: String(owner.douyinSecUid || ''),
+          log
+        }).record({ friend, messages });
+      } catch (error) {
+        log('douyin', `chat memory record failed: ${error.message}`);
+      }
       const incoming = messages.filter((m) => m && m.from === 'them' && String(m.text || m.content || '').trim());
       const last = incoming[incoming.length - 1];
       if (!last) continue;
@@ -306,6 +319,16 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
         try { writeJson(dmStateFile, dmState); } catch { /* ignore */ }
         activityLog = activityLog || createActivityLog({ file: activityFile });
         activityLog.append({ kind: 'dm', auto: true, toId: friend.sec_uid, to: friend.nick, text: reply, ok: true });
+        try {
+          const settingsOut = getSettings() || {};
+          const ownerOut = config.owner || {};
+          createDouyinChatMemory({
+            dbFile: path.join(settingsOut.repoRoot || '', 'state', 'memory.db'),
+            ownerQQ: String(ownerOut.qq || ''),
+            ownerSecUid: String(ownerOut.douyinSecUid || ''),
+            log
+          }).record({ friend, messages: [{ from: 'me', text: reply, at: Date.now() }] });
+        } catch { /* memory write must not block reply */ }
         log('douyin', `social dm sent to ${friend.nick || friend.sec_uid}`);
         return { dms: 1 };
       } catch (error) {
