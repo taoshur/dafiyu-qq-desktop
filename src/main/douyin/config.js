@@ -31,7 +31,14 @@ const DEFAULT_CONFIG = Object.freeze({
     ownerQQ: '',
     maxPerDay: 1,
     cooldownMinutes: 60,
-    quietHours: ['23:00-08:00']
+    quietHours: ['23:00-08:00'],
+    douyin: {
+      enabled: false,
+      toId: '',
+      toNick: '',
+      maxPerDay: 1,
+      cooldownMinutes: 120
+    }
   },
   writes: {
     comments: false,
@@ -117,7 +124,14 @@ function normalizeConfig(input = {}) {
       cooldownMinutes: asNumber(share.cooldownMinutes, DEFAULT_CONFIG.share.cooldownMinutes, { min: 0, max: 1440, integer: true }),
       quietHours: Array.isArray(share.quietHours)
         ? share.quietHours.map((item) => asString(item).trim()).filter(Boolean).slice(0, 12)
-        : [...DEFAULT_CONFIG.share.quietHours]
+        : [...DEFAULT_CONFIG.share.quietHours],
+      douyin: {
+        enabled: asBoolean(share.douyin?.enabled, DEFAULT_CONFIG.share.douyin.enabled),
+        toId: asString(share.douyin?.toId).trim(),
+        toNick: asString(share.douyin?.toNick).trim(),
+        maxPerDay: asNumber(share.douyin?.maxPerDay, DEFAULT_CONFIG.share.douyin.maxPerDay, { min: 0, max: 20, integer: true }),
+        cooldownMinutes: asNumber(share.douyin?.cooldownMinutes, DEFAULT_CONFIG.share.douyin.cooldownMinutes, { min: 0, max: 1440, integer: true })
+      }
     },
     writes: {
       comments: asBoolean(writes.comments, DEFAULT_CONFIG.writes.comments),

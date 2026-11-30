@@ -1734,6 +1734,15 @@ function douyinConfigFromForm() {
   share.maxPerDay = Number($('douyin-share-max')?.value) || 0;
   share.cooldownMinutes = Number($('douyin-share-cooldown')?.value) || 0;
   share.enabled = Boolean($('douyin-share-enabled')?.checked);
+  const shareFriend = $('douyin-share-friend');
+  const shareFriendOption = shareFriend?.selectedOptions?.[0];
+  const douyinShare = { ...(share.douyin || {}) };
+  douyinShare.enabled = Boolean($('douyin-douyin-share-enabled')?.checked);
+  douyinShare.toId = String(shareFriend?.value || $('douyin-share-to')?.value || douyinShare.toId || '').trim();
+  douyinShare.toNick = String(shareFriendOption?.dataset?.nick || $('douyin-share-nick')?.value || douyinShare.toNick || '').trim();
+  douyinShare.maxPerDay = Number($('douyin-douyin-share-max')?.value) || 0;
+  douyinShare.cooldownMinutes = Number($('douyin-douyin-share-cooldown')?.value) || 0;
+  share.douyin = douyinShare;
   schedule.enabled = Boolean($('douyin-schedule-enabled')?.checked);
   judge.provider = String($('douyin-judge-provider')?.value || current.judge?.provider || 'openai-compatible');
   judge.model = String($('douyin-judge-model')?.value || '').trim();

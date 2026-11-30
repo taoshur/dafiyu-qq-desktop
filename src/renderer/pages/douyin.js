@@ -22,6 +22,7 @@ function douyinSummary(summary) {
     <div class="douyin-kpi"><b>${esc(summary.shared ?? 0)}</b><span>已分享</span></div>
     <div class="douyin-kpi"><b>${esc(summary.comments ?? 0)}</b><span>自己评论</span></div>
     <div class="douyin-kpi"><b>${esc(summary.dms ?? 0)}</b><span>自己回私信</span></div>
+    <div class="douyin-kpi"><b>${esc(summary.douyinShared ?? 0)}</b><span>抖音卡片</span></div>
   </div>
   <p class="douyin-note">跳过：${skipped}</p>
   ${Array.isArray(summary.errors) && summary.errors.length ? `<div class="notice danger douyin-errors">${summary.errors.map(esc).join('<br>')}</div>` : ''}`;
@@ -41,6 +42,7 @@ function douyinFindings(items) {
       ${item.remembered ? '<span class="tag ok">已写记忆</span>' : ''}
       ${item.shared ? '<span class="tag ok">已分享</span>' : ''}
       ${item.commented ? '<span class="tag ok">已评论</span>' : ''}
+      ${item.douyinShared ? '<span class="tag ok">抖音卡片</span>' : ''}
     </div>
     ${item.reason ? `<p>${esc(item.reason)}</p>` : ''}
   </article>`).join('')}</div>`;
@@ -50,7 +52,7 @@ function douyinActivityList(items) {
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return '<div class="douyin-empty"><b>还没有评论或私信记录</b><span>大肥鱼执行后会自动出现在这里。</span></div>';
   return `<div class="douyin-activity">${list.map((item) => `<div class="douyin-activity-row">
-    <div><span class="tag ${item.ok ? 'ok' : 'bad'}">${item.kind === 'dm' ? '私信' : '评论'}</span><b>${esc(item.kind === 'dm' ? (item.to || item.toId || '') : (item.awemeId || ''))}</b><small>${esc(fmtTime(item.at))}</small></div>
+    <div><span class="tag ${item.ok ? 'ok' : 'bad'}">${item.kind === 'dm' ? '私信' : item.kind === 'share' ? '抖音分享' : '评论'}</span><b>${esc(item.kind === 'dm' || item.kind === 'share' ? (item.to || item.toId || '') : (item.awemeId || ''))}</b><small>${esc(fmtTime(item.at))}</small></div>
     <p>${esc(item.text || item.error || '')}</p>
   </div>`).join('')}</div>`;
 }
@@ -103,6 +105,12 @@ function douyinPage() {
             <label class="douyin-field"><span>每次候选上限</span><input class="input" id="douyin-max-candidates" type="number" min="1" max="100" value="${esc(config.collector?.maxCandidates ?? 20)}"/></label>
             <label class="douyin-field"><span>每天最多分享</span><input class="input" id="douyin-share-max" type="number" min="0" max="20" value="${esc(share.maxPerDay ?? 1)}"/></label>
             <label class="douyin-field"><span>分享冷却（分钟）</span><input class="input" id="douyin-share-cooldown" type="number" min="0" max="1440" value="${esc(share.cooldownMinutes ?? 60)}"/></label>
+            <label class="douyin-field"><span>分享给抖音好友</span><select class="input" id="douyin-share-friend"><option value="">— 选择互关好友 —</option>${(s.contacts || []).map((c) => `<option value="${esc(c.secUid || '')}" data-nick="${esc(c.nickname || c.remark || '')}" ${share.douyin?.toId === c.secUid ? 'selected' : ''}>${esc(c.nickname || c.remark || c.secUid)}</option>`).join('')}</select></label>
+            <label class="douyin-field"><span>好友 sec_uid</span><input class="input" id="douyin-share-to" value="${esc(share.douyin?.toId || '')}" placeholder="从上方选择，或手填"/></label>
+            <label class="douyin-field"><span>好友昵称</span><input class="input" id="douyin-share-nick" value="${esc(share.douyin?.toNick || '')}" placeholder="显示用"/></label>
+            <label class="douyin-field"><span>抖音卡片每天最多</span><input class="input" id="douyin-douyin-share-max" type="number" min="0" max="20" value="${esc(share.douyin?.maxPerDay ?? 1)}"/></label>
+            <label class="douyin-field"><span>抖音卡片冷却（分钟）</span><input class="input" id="douyin-douyin-share-cooldown" type="number" min="0" max="1440" value="${esc(share.douyin?.cooldownMinutes ?? 120)}"/></label>
+            <label class="douyin-switch compact"><input type="checkbox" id="douyin-douyin-share-enabled" ${share.douyin?.enabled ? 'checked' : ''}/><span>同时把视频卡片分享给这个抖音好友</span></label>
             <label class="douyin-field"><span>判断方式</span><select class="input" id="douyin-judge-provider"><option value="openai-compatible" ${judgeConfig.provider !== 'local' ? 'selected' : ''}>DeepSeek / OpenAI 兼容</option><option value="local" ${judgeConfig.provider === 'local' ? 'selected' : ''}>本地规则</option></select></label>
             <label class="douyin-field"><span>模型</span><input class="input" id="douyin-judge-model" value="${esc(judgeConfig.model || '')}" placeholder="deepseek-chat"/></label>
           </div>

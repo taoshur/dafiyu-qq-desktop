@@ -69,7 +69,22 @@ function createWebWriteExecutor({ root, homeDir, nodePath = process.env.DOUYIN_N
     return data || { ok: true };
   }
 
-  return { comment, dm };
+  async function shareCard({ awemeId, toId, toNick } = {}) {
+    if (!awemeId) throw new Error('shareCard missing awemeId');
+    if (!toId || !toNick) throw new Error('shareCard missing friend');
+    fs.mkdirSync(homeDir, { recursive: true });
+    const args = [String(awemeId), String(toNick), '--to-id', String(toId)];
+    const result = await runNode(nodePath, 'tools/card-share.mjs', args, { root, homeDir, timeoutMs: 180000 });
+    const data = parseJsonOutput(result);
+    if (!result.ok && (!data || data.ok !== true)) {
+      throw new Error((result.stderr || result.stdout || '').split(/\r?\n/).slice(-2).join(' ') || 'card share failed');
+    }
+    if (data && data.ok === false) throw new Error(data.error || 'card share failed');
+    log('douyin', `card shared aweme=${awemeId} to=${toNick}`);
+    return data || { ok: true };
+  }
+
+  return { comment, dm, shareCard };
 }
 
 module.exports = { createWebWriteExecutor, parseJsonOutput };
