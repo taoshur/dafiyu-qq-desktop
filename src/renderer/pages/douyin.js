@@ -27,10 +27,10 @@ function douyinSummary(summary) {
   ${Array.isArray(summary.errors) && summary.errors.length ? `<div class="notice danger douyin-errors">${summary.errors.map(esc).join('<br>')}</div>` : ''}`;
 }
 
-function douyinFindings(summary) {
-  const items = Array.isArray(summary?.items) ? summary.items : [];
-  if (!items.length) return '<div class="douyin-empty"><b>这一轮没有值得看的</b><span>可以降低判断阈值，或稍后再跑一轮。</span></div>';
-  return `<div class="douyin-findings">${items.map((item) => `<article class="douyin-finding">
+function douyinFindings(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return '<div class="douyin-empty"><b>这一轮没有值得看的</b><span>可以降低判断阈值，或稍后再跑一轮。</span></div>';
+  return `<div class="douyin-findings">${list.map((item) => `<article class="douyin-finding">
     <div class="douyin-finding-main">
       <a href="${esc(item.url || '#')}" data-open-external="${esc(item.url || '')}">${esc(item.title || item.awemeId || '未命名视频')}</a>
       <span>${esc(item.author || '')}${item.score != null ? ` · 匹配度 ${esc(item.score)}` : ''}</span>
@@ -44,6 +44,15 @@ function douyinFindings(summary) {
     </div>
     ${item.reason ? `<p>${esc(item.reason)}</p>` : ''}
   </article>`).join('')}</div>`;
+}
+
+function douyinActivityList(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return '<div class="douyin-empty"><b>还没有评论或私信记录</b><span>大肥鱼执行后会自动出现在这里。</span></div>';
+  return `<div class="douyin-activity">${list.map((item) => `<div class="douyin-activity-row">
+    <div><span class="tag ${item.ok ? 'ok' : 'bad'}">${item.kind === 'dm' ? '私信' : '评论'}</span><b>${esc(item.kind === 'dm' ? (item.to || item.toId || '') : (item.awemeId || ''))}</b><small>${esc(fmtTime(item.at))}</small></div>
+    <p>${esc(item.text || item.error || '')}</p>
+  </div>`).join('')}</div>`;
 }
 
 function douyinPage() {
@@ -149,18 +158,22 @@ function douyinPage() {
           ${douyinSummary(status.lastSummary)}
         </section>
 
-        <section class="panel douyin-panel">
+        <section class="panel douyin-panel douyin-feed-panel">
           <div class="section-title"><h3>发现</h3><span>${Array.isArray(status.lastSummary?.items) ? `${status.lastSummary.items.length} 条` : ''}</span></div>
-          ${douyinFindings(status.lastSummary)}
-        </section>
-
-        <section class="panel douyin-panel">
-          <div class="section-title"><h3>评论 / 私信记录</h3><span>${Array.isArray(status.activity) ? `${status.activity.length} 条` : ''}</span></div>
-          ${Array.isArray(status.activity) && status.activity.length ? `<div class="douyin-activity">${status.activity.map((item) => `<div class="douyin-activity-row">
-            <div><span class="tag ${item.ok ? 'ok' : 'bad'}">${item.kind === 'dm' ? '私信' : '评论'}</span><b>${esc(item.kind === 'dm' ? (item.to || item.toId || '') : (item.awemeId || ''))}</b></div>
-            <p>${esc(item.text || item.error || '')}</p>
-            <small>${esc(fmtTime(item.at))}</small>
-          </div>`).join('')}</div>` : '<div class="douyin-empty"><b>还没有评论或私信记录</b><span>通过上面的写入区域发送后会显示在这里。</span></div>'}
+          <div class="douyin-tabs">
+            <button class="douyin-tab ${s.activityTab !== 'activity' ? 'active' : ''}" id="douyin-tab-findings" type="button">发现</button>
+            <button class="douyin-tab ${s.activityTab === 'activity' ? 'active' : ''}" id="douyin-tab-activity" type="button">评论 / 私信记录${s.activityTotal ? ` · ${esc(s.activityTotal)}` : ''}</button>
+          </div>
+          <div class="douyin-feed-scroll">
+            ${s.activityTab === 'activity'
+              ? douyinActivityList(s.activityItems)
+              : douyinFindings((status.lastSummary?.items || []).slice((s.findingsPage || 0) * 5, (s.findingsPage || 0) * 5 + 5))}
+          </div>
+          <div class="douyin-pager">
+            ${s.activityTab === 'activity'
+              ? `<button class="btn ghost" id="douyin-activity-prev" type="button" ${s.activityPageIndex > 0 ? '' : 'disabled'}>上一页</button><span>第 ${(s.activityPageIndex || 0) + 1} 页 / 共 ${Math.max(1, Math.ceil((s.activityTotal || 0) / 8))} 页</span><button class="btn ghost" id="douyin-activity-next" type="button" ${((s.activityPageIndex || 0) + 1) * 8 < (s.activityTotal || 0) ? '' : 'disabled'}>下一页</button>`
+              : `<button class="btn ghost" id="douyin-findings-prev" type="button" ${s.findingsPage > 0 ? '' : 'disabled'}>上一页</button><span>第 ${(s.findingsPage || 0) + 1} 页 / 共 ${Math.max(1, Math.ceil((status.lastSummary?.items?.length || 0) / 5))} 页</span><button class="btn ghost" id="douyin-findings-next" type="button" ${((s.findingsPage || 0) + 1) * 5 < (status.lastSummary?.items?.length || 0) ? '' : 'disabled'}>下一页</button>`}
+          </div>
         </section>
       </div>
     </div>

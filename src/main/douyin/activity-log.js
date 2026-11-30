@@ -30,10 +30,15 @@ function createActivityLog({ file, maxEntries = 200 } = {}) {
     } catch { /* logging must never break a write */ }
     return item;
   }
-  function list(n = 20) {
-    return read(file, n).reverse();
+  function list(n = 20, offset = 0) {
+    const all = read(file, limit);
+    const start = Math.max(0, Number(offset) || 0);
+    return all.slice(Math.max(0, all.length - start - Math.max(1, Number(n) || 20)), all.length - start).reverse();
   }
-  return { append, list };
+  function count() {
+    try { return fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).length; } catch { return 0; }
+  }
+  return { append, list, count };
 }
 
 module.exports = { createActivityLog };

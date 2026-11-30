@@ -1300,3 +1300,11 @@ html[data-theme="light"] .douyin-hero {
 .douyin-contact-bar span { color: var(--text-faint); font-size: 10.5px; }
 .douyin-contact-list { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 12px; max-height: 110px; overflow: auto; }
 .douyin-contact-list span { padding: 3px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); color: var(--text-dim); font-size: 10.5px; }
+
+.douyin-tabs { display: flex; gap: 6px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+.douyin-tab { border: 0; background: transparent; color: var(--text-faint); padding: 6px 8px 8px; font: 600 12px/1 inherit; cursor: pointer; border-bottom: 2px solid transparent; }
+.douyin-tab.active { color: var(--teal); border-bottom-color: var(--teal); }
+.douyin-feed-scroll { max-height: 440px; overflow-y: auto; overflow-x: hidden; padding-right: 4px; }
+.douyin-pager { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 10px; color: var(--text-faint); font-size: 10.5px; }
+.douyin-pager .btn { padding: 5px 9px; font-size: 11px; }
+.douyin-feed-panel .douyin-activity-row > div small { margin-left: auto; }

@@ -340,15 +340,38 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     }
   }
 
+  async function activityPage({ page = 0, pageSize = 10 } = {}) {
+    activityLog = activityLog || createActivityLog({ file: activityFile });
+    const size = Math.max(1, Math.min(50, Number(pageSize) || 10));
+    const index = Math.max(0, Number(page) || 0);
+    return {
+      ok: true,
+      page: index,
+      pageSize: size,
+      total: activityLog.count(),
+      items: activityLog.list(size, index * size)
+    };
+  }
+
   async function contacts() {
     const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
     if (!root) return { ok: false, reason: '抖音脚本未安装' };
-    const result = await runNodeScript({ root, homeDir, script: 'tools/contacts.mjs', args: [], timeoutMs: 90000 });
-    if (!result.ok || result.data?.ok !== true) {
-      return { ok: false, reason: result.data?.error || result.stderr || '读取互关好友失败', data: result.data };
+    const hadCookie = materializeCookie();
+    try {
+      const httpResult = await runNodeScript({ root, homeDir, script: 'tools/contacts-http.mjs', args: [], timeoutMs: 30000 });
+      if (httpResult.ok && httpResult.data?.ok === true) {
+        lastContacts = Array.isArray(httpResult.data.contacts) ? httpResult.data.contacts : [];
+        return { ok: true, total: Number(httpResult.data.total) || lastContacts.length, contacts: lastContacts, data: httpResult.data };
+      }
+      const result = await runNodeScript({ root, homeDir, script: 'tools/contacts.mjs', args: [], timeoutMs: 45000 });
+      if (!result.ok || result.data?.ok !== true) {
+        return { ok: false, reason: result.data?.error || httpResult.data?.error || result.stderr || '读取互关好友失败', data: result.data };
+      }
+      lastContacts = Array.isArray(result.data.contacts) ? result.data.contacts : [];
+      return { ok: true, total: Number(result.data.total) || lastContacts.length, contacts: lastContacts, data: result.data };
+    } finally {
+      if (hadCookie) removeMaterializedCookie();
     }
-    lastContacts = Array.isArray(result.data.contacts) ? result.data.contacts : [];
-    return { ok: true, total: Number(result.data.total) || lastContacts.length, contacts: lastContacts, data: result.data };
   }
 
   async function dmContacts() {
@@ -422,7 +445,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     service = null;
   }
 
-  return { status, runOnce, saveConfig, loadConfig, setCookie, clearCookie, loginStart, loginCheck, loginClose, contacts, dmContacts, comment, dm, stop, homeDir };
+  return { status, runOnce, saveConfig, loadConfig, setCookie, clearCookie, loginStart, loginCheck, loginClose, contacts, dmContacts, activityPage, comment, dm, stop, homeDir };
 }
 
 module.exports = { createDouyinRuntime };

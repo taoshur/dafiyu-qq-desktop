@@ -48,7 +48,7 @@ const state = {
   diary: { enabled: null, entries: [], date: '', detail: null, busy: false, error: null },
   memoryOverview: null,
   bili: { status: null, busy: false, error: null, timer: null, lastToastAt: 0 },
-  douyin: { status: null, busy: false, error: null, dirty: false, dmPeople: [], contacts: [] },
+  douyin: { status: null, busy: false, error: null, dirty: false, dmPeople: [], contacts: [], activityTab: 'findings', findingsPage: 0, activityPageIndex: 0, activityItems: [], activityTotal: 0 },
   update: { check: null, busy: false, error: null, task: null, timer: null, notifiedVersion: null },
   component: { check: null, busy: false, error: null },
   chatSettings: null,
@@ -1708,6 +1708,7 @@ async function refreshDouyin({ silent = false, force = false } = {}) {
   try {
     state.douyin.status = await api.douyinStatus();
     state.douyin.dirty = false;
+    if (state.page === 'douyin') void loadDouyinActivity(state.douyin.activityPageIndex || 0, { silent: true });
     if (state.page === 'douyin' && !silent) render();
   } catch (error) {
     state.douyin.error = error.message;
@@ -1719,6 +1720,8 @@ async function refreshDouyin({ silent = false, force = false } = {}) {
 
 async function openDouyinPage() {
   await refreshDouyin({ force: true });
+  await loadDouyinActivity(0, { silent: true });
+  render();
 }
 
 function douyinConfigFromForm() {
@@ -1776,6 +1779,7 @@ async function runDouyin() {
     if (!result?.ok) toast(`抖音运行失败：${result?.reason || '未知原因'}`);
     else toast(`抖音运行完成：值得 ${result.summary?.worth || 0} 条，分享 ${result.summary?.shared || 0} 条`);
     await refreshDouyin({ force: true });
+    await loadDouyinActivity(0, { silent: true });
   } catch (error) {
     state.douyin.error = error.message;
     toast(`抖音运行失败：${error.message}`);
@@ -1907,10 +1911,25 @@ async function douyinLoginClose() {
   }
 }
 
+async function loadDouyinActivity(page = 0, { silent = false } = {}) {
+  try {
+    const result = await api.douyinActivity({ page, pageSize: 8 });
+    if (!result?.ok) return;
+    state.douyin.activityPageIndex = Number(result.page) || 0;
+    state.douyin.activityItems = Array.isArray(result.items) ? result.items : [];
+    state.douyin.activityTotal = Number(result.total) || 0;
+    if (!silent && state.page === 'douyin') render();
+  } catch { /* keep previous page */ }
+}
+
 async function loadDouyinContacts() {
   state.douyin.busy = true;
+  toast('正在读取互关好友…');
   try {
-    const result = await api.douyinContacts();
+    const result = await Promise.race([
+      api.douyinContacts(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('读取超时，请关闭登录浏览器后重试')), 25000))
+    ]);
     if (!result?.ok) throw new Error(result?.reason || '读取失败');
     state.douyin.contacts = Array.isArray(result.contacts) ? result.contacts : [];
     toast(`已读取 ${state.douyin.contacts.length} 位互关好友`);
