@@ -1914,12 +1914,12 @@ async function douyinLoginClose() {
 async function loadDouyinActivity(page = 0, { silent = false } = {}) {
   try {
     const result = await api.douyinActivity({ page, pageSize: 8 });
-    if (!result?.ok) return;
+    if (!result?.ok) throw new Error(result?.reason || '读取记录失败');
     state.douyin.activityPageIndex = Number(result.page) || 0;
     state.douyin.activityItems = Array.isArray(result.items) ? result.items : [];
     state.douyin.activityTotal = Number(result.total) || 0;
     if (!silent && state.page === 'douyin') render();
-  } catch { /* keep previous page */ }
+  } catch (error) { toast(`读取记录失败：${error.message}`); }
 }
 
 async function loadDouyinContacts() {
@@ -2369,6 +2369,13 @@ function bind() {
     if (event.target.closest('#douyin-login-start')) { douyinLoginStart(); return; }
     if (event.target.closest('#douyin-login-check')) { douyinLoginCheck(); return; }
     if (event.target.closest('#douyin-login-close')) { douyinLoginClose(); return; }
+    if (event.target.closest('#douyin-contacts-refresh')) { loadDouyinContacts(); return; }
+    if (event.target.closest('#douyin-tab-findings')) { state.douyin.activityTab = 'findings'; render(); return; }
+    if (event.target.closest('#douyin-tab-activity')) { state.douyin.activityTab = 'activity'; render(); loadDouyinActivity(0); return; }
+    if (event.target.closest('#douyin-findings-prev')) { state.douyin.findingsPage = Math.max(0, (state.douyin.findingsPage || 0) - 1); render(); return; }
+    if (event.target.closest('#douyin-findings-next')) { state.douyin.findingsPage = (state.douyin.findingsPage || 0) + 1; render(); return; }
+    if (event.target.closest('#douyin-activity-prev')) { loadDouyinActivity(Math.max(0, (state.douyin.activityPageIndex || 0) - 1)); return; }
+    if (event.target.closest('#douyin-activity-next')) { loadDouyinActivity((state.douyin.activityPageIndex || 0) + 1); return; }
     if (event.target.closest('#bili-copy-prompt')) { copyBiliPrompt(); return; }
     if (event.target.closest('#update-check')) { refreshUpdate(); return; }
     if (event.target.closest('#component-check-qqbridge')) { refreshComponent(); return; }
