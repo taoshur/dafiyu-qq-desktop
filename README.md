@@ -14,10 +14,10 @@ Windows 11 上的 QQ 机器人桌面控制台，用于管理 **SnowLuma + qq-bri
 - **最新 Release**：https://github.com/taoshur/dafiyu-qq-desktop/releases/latest
 - **v1.2.3 直接下载**：
   https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v1.2.3/Dafiyu-Control-Center-Setup.exe
-- 大小：154,005,590 字节
+- 大小：153,655,234 字节
 - SHA256：
   ```text
-  4E63D4ED06B92AE9E6B17890AFD02A43B1B9E83899ACDD5C9427DEDB8B5E174B
+  363CB8F42B863F04DD74CAF137E1033B6F0C285034643ADE796DC2843B682352
   ```
 
 > 安装包未签名，Windows SmartScreen 可能提示；安装包内置 SnowLuma 运行包，首次运行会复制到 `~/SnowLuma`（已存在则跳过）。DSH 仍需单独安装并配置。
