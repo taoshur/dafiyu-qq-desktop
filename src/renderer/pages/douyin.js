@@ -173,8 +173,9 @@ function douyinPage() {
             <label class="douyin-field"><span>每天最多评论</span><input class="input" id="douyin-comment-max" type="number" min="0" max="50" value="${esc(writes.maxCommentsPerDay ?? 3)}"/></label>
             <label class="douyin-field"><span>每天最多私信</span><input class="input" id="douyin-dm-max" type="number" min="0" max="50" value="${esc(writes.maxDmsPerDay ?? 5)}"/></label>
             <label class="douyin-field"><span>私信检查间隔（秒）</span><input class="input" id="douyin-dm-poll" type="number" min="5" max="300" value="${esc(writes.dmPollSeconds ?? 10)}"/></label>
-            <label class="douyin-field"><span>评论时 @ 好友</span><input class="input" id="douyin-mention-nick" list="douyin-contact-options" value="${esc(writes.commentMention?.nick || '')}" placeholder="互关好友昵称，留空不@"/><datalist id="douyin-contact-options">${(s.contacts || []).map((c) => `<option value="${esc(c.nickname || c.remark || '')}"></option>`).join()}</datalist></label>
-            <label class="douyin-switch compact"><input type="checkbox" id="douyin-mention-enabled" ${writes.commentMention?.enabled ? 'checked' : ''}/><span>评论时真的 @ 这个好友</span></label>
+            <label class="douyin-field"><span>选择 @ 互关好友</span><select class="input" id="douyin-mention-friend"><option value="">— 不选 / 手填 —</option>${(s.contacts || []).map((c) => `<option value="${esc(c.secUid || '')}" data-uid="${esc(c.uid || '')}" data-nick="${esc(c.nickname || c.remark || '')}" ${writes.commentMention?.secUid === c.secUid ? 'selected' : ''}>${esc(c.nickname || c.remark || c.secUid)}</option>`).join('')}</select></label>
+            <label class="douyin-field"><span>@昵称</span><input class="input" id="douyin-mention-nick" value="${esc(writes.commentMention?.nick || '')}" placeholder="留空不@"/></label>
+            <label class="douyin-field"><span>@数字 uid</span><input class="input" id="douyin-mention-uid" value="${esc(writes.commentMention?.uid || '')}" placeholder="真实 @ 必需"/></label>
           </div>
           <p class="douyin-note">启用后每 3 分钟检查一次互关好友私信，每日上限、冷却和记录仍然生效。</p>
         </section>

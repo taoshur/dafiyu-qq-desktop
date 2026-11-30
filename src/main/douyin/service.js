@@ -207,18 +207,24 @@ function createDouyinService({
           if (guard.ok) {
             try {
               const mention = config.writes.commentMention;
-              const useMention = mention?.enabled && mention.nick && typeof executor.commentMention === 'function';
-              const result = useMention
-                ? await executor.commentMention({ awemeId: finding.awemeId, text: decision.comment, toNick: mention.nick })
-                : await executor.comment({ awemeId: finding.awemeId, text: decision.comment });
+              const useMention = mention?.enabled && mention.nick && mention.uid;
+              const mentionPayload = useMention ? { nick: mention.nick, uid: mention.uid, secUid: mention.secUid || '' } : null;
+              let result;
+              if (typeof executor.commentDirect === 'function') {
+                result = await executor.commentDirect({ awemeId: finding.awemeId, text: decision.comment, mention: mentionPayload });
+              } else if (useMention && typeof executor.commentMention === 'function') {
+                result = await executor.commentMention({ awemeId: finding.awemeId, text: decision.comment, toNick: mention.nick });
+              } else {
+                result = await executor.comment({ awemeId: finding.awemeId, text: decision.comment });
+              }
               if (result?.ok !== false) {
                 commentFailures = 0;
                 writeGuard.consume('comment', finding.awemeId);
                 summary.comments += 1;
                 item.commented = true;
                 item.commentText = decision.comment;
-                item.commentMention = useMention ? mention.nick : '';
-                activityLog?.append({ kind: 'comment', auto: true, awemeId: finding.awemeId, text: decision.comment, to: useMention ? mention.nick : '', ok: true });
+                item.commentMention = mentionPayload ? mentionPayload.nick : '';
+                activityLog?.append({ kind: 'comment', auto: true, awemeId: finding.awemeId, text: decision.comment, to: mentionPayload ? mentionPayload.nick : '', ok: true });
               }
             } catch (error) {
               commentFailures += 1;

@@ -56,7 +56,8 @@ const DEFAULT_CONFIG = Object.freeze({
     commentMention: {
       enabled: false,
       nick: '',
-      toId: ''
+      uid: '',
+      secUid: ''
     }
   }
 });
@@ -169,7 +170,8 @@ function normalizeConfig(input = {}) {
       commentMention: {
         enabled: asBoolean(writes.commentMention?.enabled, DEFAULT_CONFIG.writes.commentMention.enabled),
         nick: asString(writes.commentMention?.nick).trim(),
-        toId: asString(writes.commentMention?.toId).trim()
+        uid: asString(writes.commentMention?.uid).trim(),
+        secUid: asString(writes.commentMention?.secUid).trim()
       }
     }
   };

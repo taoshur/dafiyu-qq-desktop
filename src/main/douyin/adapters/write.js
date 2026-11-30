@@ -51,6 +51,25 @@ function createWebWriteExecutor({ root, homeDir, nodePath = process.env.DOUYIN_N
     return data || { ok: true };
   }
 
+  async function commentDirect({ awemeId, text, mention = null } = {}) {
+    if (!awemeId) throw new Error('commentDirect missing awemeId');
+    if (!text || !String(text).trim()) throw new Error('commentDirect missing text');
+    fs.mkdirSync(homeDir, { recursive: true });
+    const args = ['--aweme', String(awemeId), '--text', String(text).slice(0, 500)];
+    if (mention?.nick && mention?.uid) {
+      args.push('--name', String(mention.nick), '--uid', String(mention.uid));
+      if (mention.secUid) args.push('--sec-uid', String(mention.secUid));
+    }
+    const result = await runNode(nodePath, 'tools/comment-direct.mjs', args, { root, homeDir, timeoutMs: 120000 });
+    const data = parseJsonOutput(result);
+    if (!result.ok && (!data || data.ok !== true)) {
+      throw new Error((result.stderr || result.stdout || '').split(/\r?\n/).slice(-2).join(' ') || 'direct comment failed');
+    }
+    if (data && data.ok === false) throw new Error(data.error || data.status_msg || 'direct comment failed');
+    log('douyin', `direct comment sent aweme=${awemeId}`);
+    return data || { ok: true };
+  }
+
   async function commentMention({ awemeId, text, toNick } = {}) {
     if (!awemeId) throw new Error('commentMention missing awemeId');
     if (!toNick) throw new Error('commentMention missing friend nickname');
@@ -100,7 +119,7 @@ function createWebWriteExecutor({ root, homeDir, nodePath = process.env.DOUYIN_N
     return data || { ok: true };
   }
 
-  return { comment, commentMention, dm, shareCard };
+  return { comment, commentDirect, commentMention, dm, shareCard };
 }
 
 module.exports = { createWebWriteExecutor, parseJsonOutput };

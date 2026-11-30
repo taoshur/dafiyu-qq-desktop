@@ -1758,10 +1758,13 @@ function douyinConfigFromForm() {
   writes.maxCommentsPerDay = Number($('douyin-comment-max')?.value) || 0;
   writes.maxDmsPerDay = Number($('douyin-dm-max')?.value) || 0;
   writes.dmPollSeconds = Number($('douyin-dm-poll')?.value) || 10;
+  const mentionFriend = $('douyin-mention-friend');
+  const mentionOption = mentionFriend?.selectedOptions?.[0];
   writes.commentMention = {
     enabled: Boolean($('douyin-mention-enabled')?.checked),
-    nick: String($('douyin-mention-nick')?.value || '').trim(),
-    toId: ''
+    nick: String(mentionOption?.dataset?.nick || $('douyin-mention-nick')?.value || '').trim(),
+    uid: String(mentionOption?.dataset?.uid || $('douyin-mention-uid')?.value || '').trim(),
+    secUid: String(mentionFriend?.value || '').trim()
   };
   return {
     ...current,
