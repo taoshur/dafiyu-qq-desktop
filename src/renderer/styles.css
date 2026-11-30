@@ -1308,3 +1308,15 @@ html[data-theme="light"] .douyin-hero {
 .douyin-pager { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 10px; color: var(--text-faint); font-size: 10.5px; }
 .douyin-pager .btn { padding: 5px 9px; font-size: 11px; }
 .douyin-feed-panel .douyin-activity-row > div small { margin-left: auto; }
+
+.douyin-wide { grid-column: 1 / -1; min-width: 0; }
+.douyin-target-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 10px; max-height: 140px; overflow: auto; }
+.douyin-target { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); cursor: pointer; color: var(--text-dim); font-size: 10.5px; }
+.douyin-target:has(input:checked) { border-color: var(--teal); background: var(--teal-soft); color: var(--teal); }
+.douyin-target input { accent-color: var(--teal); }
+
+.douyin-chat-list { display: flex; flex-direction: column; gap: 5px; margin: 6px 0 10px; max-height: 180px; overflow: auto; }
+.douyin-chat-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 8px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); font-size: 11px; }
+.douyin-chat-row b { overflow-wrap: anywhere; }
+.douyin-chat-row span { grid-column: 1 / -1; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.douyin-chat-row em { font-style: normal; color: var(--pink); font-size: 10px; }

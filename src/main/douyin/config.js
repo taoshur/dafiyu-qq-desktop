@@ -34,8 +34,7 @@ const DEFAULT_CONFIG = Object.freeze({
     quietHours: ['23:00-08:00'],
     douyin: {
       enabled: false,
-      toId: '',
-      toNick: '',
+      targets: [],
       maxPerDay: 1,
       cooldownMinutes: 120
     }
@@ -132,8 +131,17 @@ function normalizeConfig(input = {}) {
         : [...DEFAULT_CONFIG.share.quietHours],
       douyin: {
         enabled: asBoolean(share.douyin?.enabled, DEFAULT_CONFIG.share.douyin.enabled),
-        toId: asString(share.douyin?.toId).trim(),
-        toNick: asString(share.douyin?.toNick).trim(),
+        targets: (() => {
+          const source = Array.isArray(share.douyin?.targets) ? share.douyin.targets : [];
+          const legacy = share.douyin?.toId
+            ? [{ toId: share.douyin.toId, toNick: share.douyin.toNick }]
+            : [];
+          const seen = new Set();
+          return [...source, ...legacy]
+            .map((item) => ({ toId: asString(item?.toId).trim(), toNick: asString(item?.toNick).trim() }))
+            .filter((item) => item.toId && item.toNick && !seen.has(item.toId) && seen.add(item.toId))
+            .slice(0, 10);
+        })(),
         maxPerDay: asNumber(share.douyin?.maxPerDay, DEFAULT_CONFIG.share.douyin.maxPerDay, { min: 0, max: 20, integer: true }),
         cooldownMinutes: asNumber(share.douyin?.cooldownMinutes, DEFAULT_CONFIG.share.douyin.cooldownMinutes, { min: 0, max: 1440, integer: true })
       }

@@ -172,27 +172,31 @@ function createDouyinService({
           }
         }
 
-        // 指定互关好友的抖音分享卡片。
+        // 指定互关好友的抖音分享卡片，可多选。
         const ds = config.share.douyin;
-        if (executor?.shareCard && ds?.enabled && ds.toId && ds.toNick && !isQuietNow(new Date(now), config.share.quietHours)) {
-          const cooldownKey = `douyin-share:${ds.toId}`;
-          const cooldownMs = Math.max(0, Number(ds.cooldownMinutes) || 0) * 60000;
-          if (douyinShareLimiter.canTake('douyin-share', ds.maxPerDay, now) && douyinShareCooldown.canUse(cooldownKey, cooldownMs, now)) {
+        if (executor?.shareCard && ds?.enabled && Array.isArray(ds.targets) && ds.targets.length && !isQuietNow(new Date(now), config.share.quietHours)) {
+          for (const target of ds.targets) {
+            const limiterKey = `douyin-share:${target.toId}`;
+            const cooldownKey = `douyin-share:${target.toId}`;
+            const cooldownMs = Math.max(0, Number(ds.cooldownMinutes) || 0) * 60000;
+            if (!douyinShareLimiter.canTake(limiterKey, ds.maxPerDay, now) || !douyinShareCooldown.canUse(cooldownKey, cooldownMs, now)) {
+              summary.skipped.douyinShareLimit = (summary.skipped.douyinShareLimit || 0) + 1;
+              continue;
+            }
             try {
-              const result = await executor.shareCard({ awemeId: finding.awemeId, toId: ds.toId, toNick: ds.toNick });
+              const result = await executor.shareCard({ awemeId: finding.awemeId, toId: target.toId, toNick: target.toNick });
               if (result?.ok !== false) {
-                douyinShareLimiter.take('douyin-share', ds.maxPerDay, now);
+                douyinShareLimiter.take(limiterKey, ds.maxPerDay, now);
                 douyinShareCooldown.use(cooldownKey, now);
                 summary.douyinShared += 1;
                 item.douyinShared = true;
-                activityLog?.append({ kind: 'share', auto: true, awemeId: finding.awemeId, toId: ds.toId, to: ds.toNick, text: finding.title, ok: true });
+                item.douyinSharedTo = [...(item.douyinSharedTo || []), target.toNick];
+                activityLog?.append({ kind: 'share', auto: true, awemeId: finding.awemeId, toId: target.toId, to: target.toNick, text: finding.title, ok: true });
               }
             } catch (error) {
               summary.errors.push(`douyin-share:${String(error?.message || error).slice(0, 120)}`);
-              activityLog?.append({ kind: 'share', auto: true, awemeId: finding.awemeId, toId: ds.toId, to: ds.toNick, text: finding.title, ok: false, error: String(error?.message || error) });
+              activityLog?.append({ kind: 'share', auto: true, awemeId: finding.awemeId, toId: target.toId, to: target.toNick, text: finding.title, ok: false, error: String(error?.message || error) });
             }
-          } else {
-            summary.skipped.douyinShareLimit = (summary.skipped.douyinShareLimit || 0) + 1;
           }
         }
 

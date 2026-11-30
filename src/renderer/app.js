@@ -48,7 +48,7 @@ const state = {
   diary: { enabled: null, entries: [], date: '', detail: null, busy: false, error: null },
   memoryOverview: null,
   bili: { status: null, busy: false, error: null, timer: null, lastToastAt: 0 },
-  douyin: { status: null, busy: false, error: null, dirty: false, dmPeople: [], contacts: [], activityTab: 'findings', findingsPage: 0, activityPageIndex: 0, activityItems: [], activityTotal: 0 },
+  douyin: { status: null, busy: false, error: null, dirty: false, dmPeople: [], contacts: [], chatPeople: [], activityTab: 'findings', findingsPage: 0, activityPageIndex: 0, activityItems: [], activityTotal: 0 },
   update: { check: null, busy: false, error: null, task: null, timer: null, notifiedVersion: null },
   component: { check: null, busy: false, error: null },
   chatSettings: null,
@@ -1734,12 +1734,12 @@ function douyinConfigFromForm() {
   share.maxPerDay = Number($('douyin-share-max')?.value) || 0;
   share.cooldownMinutes = Number($('douyin-share-cooldown')?.value) || 0;
   share.enabled = Boolean($('douyin-share-enabled')?.checked);
-  const shareFriend = $('douyin-share-friend');
-  const shareFriendOption = shareFriend?.selectedOptions?.[0];
   const douyinShare = { ...(share.douyin || {}) };
   douyinShare.enabled = Boolean($('douyin-douyin-share-enabled')?.checked);
-  douyinShare.toId = String(shareFriend?.value || $('douyin-share-to')?.value || douyinShare.toId || '').trim();
-  douyinShare.toNick = String(shareFriendOption?.dataset?.nick || $('douyin-share-nick')?.value || douyinShare.toNick || '').trim();
+  douyinShare.targets = [...document.querySelectorAll('[data-douyin-share-target]:checked')].map((input) => ({
+    toId: String(input.getAttribute('data-id') || '').trim(),
+    toNick: String(input.getAttribute('data-nick') || '').trim()
+  })).filter((target) => target.toId && target.toNick);
   douyinShare.maxPerDay = Number($('douyin-douyin-share-max')?.value) || 0;
   douyinShare.cooldownMinutes = Number($('douyin-douyin-share-cooldown')?.value) || 0;
   share.douyin = douyinShare;
@@ -1919,6 +1919,23 @@ async function douyinLoginClose() {
     toast('登录浏览器已关闭');
   } catch (error) {
     toast(`关闭失败：${error.message}`);
+  } finally {
+    state.douyin.busy = false;
+    if (state.page === 'douyin') render();
+  }
+}
+
+async function loadDouyinChat() {
+  state.douyin.busy = true;
+  toast('正在读取抖音聊天会话…');
+  try {
+    const result = await api.douyinDmList();
+    if (!result?.ok) throw new Error(result?.reason || '读取失败');
+    state.douyin.chatPeople = Array.isArray(result.people) ? result.people : [];
+    toast(`已读取 ${state.douyin.chatPeople.length} 个会话`);
+  } catch (error) {
+    state.douyin.error = error.message;
+    toast(`读取聊天失败：${error.message}`);
   } finally {
     state.douyin.busy = false;
     if (state.page === 'douyin') render();
@@ -2384,6 +2401,7 @@ function bind() {
     if (event.target.closest('#douyin-login-check')) { douyinLoginCheck(); return; }
     if (event.target.closest('#douyin-login-close')) { douyinLoginClose(); return; }
     if (event.target.closest('#douyin-contacts-refresh')) { loadDouyinContacts(); return; }
+    if (event.target.closest('#douyin-chat-refresh')) { loadDouyinChat(); return; }
     if (event.target.closest('#douyin-tab-findings')) { state.douyin.activityTab = 'findings'; render(); return; }
     if (event.target.closest('#douyin-tab-activity')) { state.douyin.activityTab = 'activity'; render(); loadDouyinActivity(0); return; }
     if (event.target.closest('#douyin-findings-prev')) { state.douyin.findingsPage = Math.max(0, (state.douyin.findingsPage || 0) - 1); render(); return; }

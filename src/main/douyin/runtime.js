@@ -281,6 +281,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
 
   function status() {
     importCookieFile();
+    ensureSocialLoop();
     activityLog = activityLog || createActivityLog({ file: activityFile });
     const config = loadConfig();
     const cookie = Boolean(decryptCookie());
