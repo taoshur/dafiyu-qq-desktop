@@ -192,16 +192,17 @@ function douyinPage() {
             <button class="douyin-tab ${s.activityTab !== 'activity' ? 'active' : ''}" id="douyin-tab-findings" type="button">发现</button>
             <button class="douyin-tab ${s.activityTab === 'activity' ? 'active' : ''}" id="douyin-tab-activity" type="button">评论 / 私信记录${s.activityTotal ? ` · ${esc(s.activityTotal)}` : ''}</button>
           </div>
-          <div class="douyin-feed-scroll">
-            ${s.activityTab === 'activity'
-              ? douyinActivityList(s.activityItems)
-              : douyinFindings((status.lastSummary?.items || []).slice((s.findingsPage || 0) * 5, (s.findingsPage || 0) * 5 + 5))}
-          </div>
           <div class="douyin-pager">
             ${s.activityTab === 'activity'
               ? `<button class="btn ghost" id="douyin-activity-prev" type="button" ${s.activityPageIndex > 0 ? '' : 'disabled'}>上一页</button><span>第 ${(s.activityPageIndex || 0) + 1} 页 / 共 ${Math.max(1, Math.ceil((s.activityTotal || 0) / 8))} 页</span><button class="btn ghost" id="douyin-activity-next" type="button" ${((s.activityPageIndex || 0) + 1) * 8 < (s.activityTotal || 0) ? '' : 'disabled'}>下一页</button>`
               : `<button class="btn ghost" id="douyin-findings-prev" type="button" ${s.findingsPage > 0 ? '' : 'disabled'}>上一页</button><span>第 ${(s.findingsPage || 0) + 1} 页 / 共 ${Math.max(1, Math.ceil((status.lastSummary?.items?.length || 0) / 5))} 页</span><button class="btn ghost" id="douyin-findings-next" type="button" ${((s.findingsPage || 0) + 1) * 5 < (status.lastSummary?.items?.length || 0) ? '' : 'disabled'}>下一页</button>`}
           </div>
+          <div class="douyin-feed-scroll">
+            ${s.activityTab === 'activity'
+              ? douyinActivityList(s.activityItems)
+              : douyinFindings((status.lastSummary?.items || []).slice((s.findingsPage || 0) * 5, (s.findingsPage || 0) * 5 + 5))}
+          </div>
+
         </section>
       </div>
     </div>

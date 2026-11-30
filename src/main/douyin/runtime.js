@@ -271,7 +271,9 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       if (!last) continue;
       const stateKey = friend.sec_uid;
       const signature = String(last.text || last.content || '').slice(0, 120);
-      if (dmState[stateKey] === signature) continue;
+      const previous = dmState[stateKey];
+      const previousState = typeof previous === 'string' ? { signature: previous, reply: '' } : (previous || {});
+      if (previousState.signature === signature) continue;
       const owner = config.owner || {};
       const isOwner = Boolean(
         (owner.douyinSecUid && friend.sec_uid === owner.douyinSecUid)
@@ -291,15 +293,16 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
         log('douyin', `owner memory injected facts=${memory.facts} events=${memory.events}`);
       }
       let reply = '';
-      try { reply = await adapters.judge.reply({ friend, messages, memory }); } catch (error) { log('douyin', `social reply failed for ${friend.nick || friend.sec_uid}: ${error.message}`); continue; }
+      try { reply = await adapters.judge.reply({ friend, messages, memory, previousReply: previousState.reply || '' }); } catch (error) { log('douyin', `social reply failed for ${friend.nick || friend.sec_uid}: ${error.message}`); continue; }
       if (!reply) continue;
+      if (previousState.reply && reply.trim() === String(previousState.reply).trim()) { log('douyin', 'social reply duplicated; skipped'); continue; }
       const guard = service.writeGuard.authorize('dm', { confirm: true, key: friend.sec_uid, cooldownMs: 5 * 60 * 1000 });
       if (!guard.ok) { log('douyin', `social dm blocked: ${guard.reason}`); continue; }
       try {
         const result = await adapters.executor.dm({ toId: friend.sec_uid, to: friend.nick, text: reply });
         if (result?.ok === false) continue;
         service.writeGuard.consume('dm', friend.sec_uid);
-        dmState[stateKey] = signature;
+        dmState[stateKey] = { signature, reply: reply.trim(), at: Date.now() };
         try { writeJson(dmStateFile, dmState); } catch { /* ignore */ }
         activityLog = activityLog || createActivityLog({ file: activityFile });
         activityLog.append({ kind: 'dm', auto: true, toId: friend.sec_uid, to: friend.nick, text: reply, ok: true });
