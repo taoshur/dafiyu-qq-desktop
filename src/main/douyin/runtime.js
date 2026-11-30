@@ -59,6 +59,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
   let shareQueue = null;
   let currentRoot = '';
   let socialTimer = null;
+  let socialBusy = false;
   let dmState = readJson(dmStateFile, {});
   let lastContacts = [];
 
@@ -220,14 +221,15 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     if (socialTimer) return;
     const config = loadConfig();
     if (!config.enabled || !config.writes.dm || !config.writes.autoDm) return;
+    const pollMs = Math.max(5, Number(config.writes.dmPollSeconds) || 20) * 1000;
     socialTimer = setInterval(() => {
       socialTick().catch((error) => log('douyin', `social loop failed: ${error?.message || error}`));
-    }, 3 * 60 * 1000);
+    }, pollMs);
     setTimeout(() => {
       socialTick().catch((error) => log('douyin', `social initial check failed: ${error?.message || error}`));
-    }, 1200).unref?.();
+    }, 800).unref?.();
     if (socialTimer.unref) socialTimer.unref();
-    log('douyin', 'social DM loop started');
+    log('douyin', `social DM loop started poll=${pollMs}ms`);
   }
 
   function stopSocialLoop() {
@@ -243,10 +245,16 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
   }
 
   async function socialTick() {
+    if (socialBusy) return { dms: 0, reason: 'busy' };
+    socialBusy = true;
+    try { return await socialTickInner(); } finally { socialBusy = false; }
+  }
+
+  async function socialTickInner() {
     const { config, adapters } = ensureService();
     if (!config.enabled || !config.writes.dm || !config.writes.autoDm) return { dms: 0 };
     if (isQuietNow(new Date(), config.share.quietHours)) return { dms: 0 };
-    const listed = await dmContacts();
+    const listed = await dmContacts({ includeContacts: false });
     if (!listed.ok) return { dms: 0, reason: listed.reason };
     const candidates = (listed.people || []).filter((p) => p && p.sec_uid && Number(p.unread) > 0);
     if (!candidates.length) return { dms: 0 };
@@ -382,7 +390,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     }
   }
 
-  async function dmContacts() {
+  async function dmContacts({ includeContacts = true } = {}) {
     const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
     if (!root) return { ok: false, reason: '抖音脚本未安装' };
     const listed = await runNodeScript({ root, homeDir, script: 'tools/im-send.mjs', args: ['--list'], timeoutMs: 60000 });
@@ -390,6 +398,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       return { ok: false, reason: listed.data?.error || listed.stderr || '读取抖音会话列表失败', data: listed.data };
     }
     const conversations = Array.isArray(listed.data.people) ? listed.data.people : [];
+    if (!includeContacts) return { ok: true, people: conversations, contactsTotal: 0, data: listed.data };
     const contactResult = await contacts();
     if (!contactResult.ok) {
       return { ok: true, people: conversations, contactsTotal: 0, data: listed.data };

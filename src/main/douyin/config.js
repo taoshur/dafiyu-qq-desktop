@@ -47,6 +47,7 @@ const DEFAULT_CONFIG = Object.freeze({
     requireConfirm: true,
     maxCommentsPerDay: 0,
     maxDmsPerDay: 0,
+    dmPollSeconds: 15,
     commentMention: {
       enabled: false,
       nick: '',
@@ -154,6 +155,7 @@ function normalizeConfig(input = {}) {
       requireConfirm: asBoolean(writes.requireConfirm, DEFAULT_CONFIG.writes.requireConfirm),
       maxCommentsPerDay: asNumber(writes.maxCommentsPerDay, DEFAULT_CONFIG.writes.maxCommentsPerDay, { min: 0, max: 100, integer: true }),
       maxDmsPerDay: asNumber(writes.maxDmsPerDay, DEFAULT_CONFIG.writes.maxDmsPerDay, { min: 0, max: 100, integer: true }),
+      dmPollSeconds: asNumber(writes.dmPollSeconds, DEFAULT_CONFIG.writes.dmPollSeconds, { min: 5, max: 300, integer: true }),
       commentMention: {
         enabled: asBoolean(writes.commentMention?.enabled, DEFAULT_CONFIG.writes.commentMention.enabled),
         nick: asString(writes.commentMention?.nick).trim(),
