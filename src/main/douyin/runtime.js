@@ -267,6 +267,8 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
         continue;
       }
       const messages = Array.isArray(read.data.messages) ? read.data.messages : [];
+      const nonEmpty = messages.filter((m) => m && String(m.text || m.content || '').trim());
+      if (!nonEmpty.length) continue;
       try {
         const settings = getSettings() || {};
         const owner = config.owner || {};
@@ -279,14 +281,18 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       } catch (error) {
         log('douyin', `chat memory record failed: ${error.message}`);
       }
-      const incoming = messages.filter((m) => m && m.from === 'them' && String(m.text || m.content || '').trim());
-      const last = incoming[incoming.length - 1];
-      if (!last) continue;
+      // 最新一条必须由对方发出才回复。之前只看最后一条 “them”，
+      // 新消息偶尔被头像归属判成 unknown，就会一直回到上一条旧问题。
+      const lastAny = nonEmpty[nonEmpty.length - 1];
+      if (lastAny.from === 'me') continue;
+      if (lastAny.from !== 'them' && lastAny.from !== 'unknown') continue;
+      const last = lastAny;
       const stateKey = friend.sec_uid;
       const signature = String(last.text || last.content || '').slice(0, 120);
       const previous = dmState[stateKey];
       const previousState = typeof previous === 'string' ? { signature: previous, reply: '' } : (previous || {});
       if (previousState.signature === signature) continue;
+      if (previousState.reply && signature.trim() === String(previousState.reply).trim()) continue;
       const owner = config.owner || {};
       const isOwner = Boolean(
         (owner.douyinSecUid && friend.sec_uid === owner.douyinSecUid)
@@ -306,9 +312,17 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
         log('douyin', `owner memory injected facts=${memory.facts} events=${memory.events}`);
       }
       let reply = '';
-      try { reply = await adapters.judge.reply({ friend, messages, memory, previousReply: previousState.reply || '' }); } catch (error) { log('douyin', `social reply failed for ${friend.nick || friend.sec_uid}: ${error.message}`); continue; }
+      try { reply = await adapters.judge.reply({ friend, messages, memory, latestText: signature, previousReply: previousState.reply || '' }); } catch (error) { log('douyin', `social reply failed for ${friend.nick || friend.sec_uid}: ${error.message}`); continue; }
       if (!reply) continue;
-      if (previousState.reply && reply.trim() === String(previousState.reply).trim()) { log('douyin', 'social reply duplicated; skipped'); continue; }
+      if (previousState.reply && reply.trim() === String(previousState.reply).trim()) {
+        try {
+          reply = await adapters.judge.reply({ friend, messages, memory, latestText: signature, previousReply: reply });
+        } catch { /* keep duplicate and skip */ }
+      }
+      if (!reply || (previousState.reply && reply.trim() === String(previousState.reply).trim())) {
+        log('douyin', 'social reply duplicated after retry; skipped');
+        continue;
+      }
       const guard = service.writeGuard.authorize('dm', { confirm: true, key: friend.sec_uid, cooldownMs: 0 });
       if (!guard.ok) { log('douyin', `social dm blocked: ${guard.reason}`); continue; }
       try {

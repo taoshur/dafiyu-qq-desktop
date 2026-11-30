@@ -81,7 +81,7 @@ function createOpenAIJudge({ baseUrl = 'https://api.deepseek.com', apiKey = '', 
       comment: String(parsed.comment || '').slice(0, 220)
     };
   }
-  async function reply({ friend = {}, messages = [], memory = null, previousReply = '' } = {}) {
+  async function reply({ friend = {}, messages = [], memory = null, latestText = '', previousReply = '' } = {}) {
     if (!apiKey) throw new Error('douyin judge apiKey 未配置');
     const recent = (Array.isArray(messages) ? messages : []).slice(-8).map((m) => ({
       from: m.from === 'me' ? '我' : '对方',
@@ -104,10 +104,11 @@ function createOpenAIJudge({ baseUrl = 'https://api.deepseek.com', apiKey = '', 
               '如果给了你记得的主人信息，要自然认出来，不要说自己没记忆、不要重新自我介绍。',
               '只使用记忆里明确写出的事实。记忆里没有写的内容不要编造；不知道就说不记得，让对方提示。',
               previousReply ? `不要重复你上一句回复：${previousReply}` : '',
+              '只回答 latestText 这一条；messages 只是上下文，不要复述旧回答，也不要把旧问题当成当前问题。',
               '只输出回复正文，不要加引号或解释。'
             ].join('\n')
           },
-          { role: 'user', content: JSON.stringify({ friend: { nick: friend.nick || '' }, messages: recent, memory: memory?.text || '', previousReply: previousReply || '' }) }
+          { role: 'user', content: JSON.stringify({ friend: { nick: friend.nick || '' }, messages: recent, latestText: latestText || '', memory: memory?.text || '', previousReply: previousReply || '' }) }
         ]
       }),
       signal: AbortSignal.timeout(Number(timeoutMs) || 30000)
