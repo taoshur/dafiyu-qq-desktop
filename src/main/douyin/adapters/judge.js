@@ -10,6 +10,30 @@ function stripJson(text) {
   try { return JSON.parse(candidate.slice(start, end + 1)); } catch { return null; }
 }
 
+
+function createLocalJudge({ minScore = 0.18 } = {}) {
+  return {
+    async judge(finding) {
+      const score = Math.max(0, Number(finding.score) || 0);
+      const worth = score >= minScore;
+      const tags = Array.isArray(finding.tags) ? finding.tags.join(' ') : '';
+      const category = /猫|狗|萌|宠/.test(tags + finding.title) ? '萌'
+        : /笑|搞笑|沙雕/.test(tags + finding.title) ? '好笑'
+          : /学|教程|知识|英语/.test(tags + finding.title) ? '涨知识'
+            : '共鸣';
+      return {
+        worth,
+        category,
+        confidence: worth ? Math.min(0.9, 0.55 + score) : 0.2,
+        reason: `本地规则：匹配度 ${score.toFixed(2)}，互动结构${worth ? '达标' : '不足'}`,
+        shareText: '',
+        comment: ''
+      };
+    },
+    async reply() { return ''; }
+  };
+}
+
 function createOpenAIJudge({ baseUrl = 'https://api.deepseek.com', apiKey = '', model = 'deepseek-chat', timeoutMs = 30000, log = () => {} } = {}) {
   async function judge(finding, evidence) {
     if (!apiKey) throw new Error('douyin judge apiKey 未配置');
@@ -93,4 +117,4 @@ function createOpenAIJudge({ baseUrl = 'https://api.deepseek.com', apiKey = '', 
   return { judge, reply };
 }
 
-module.exports = { createOpenAIJudge, stripJson };
+module.exports = { createOpenAIJudge, createLocalJudge, stripJson };

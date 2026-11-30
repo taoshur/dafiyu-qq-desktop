@@ -10,7 +10,7 @@ const { ensureDouyinPython } = require('./adapters/python');
 const { createMemoryBridge } = require('./adapters/memory');
 const { createQqbridgeShare } = require('./adapters/share');
 const { createWebWriteExecutor } = require('./adapters/write');
-const { createOpenAIJudge } = require('./adapters/judge');
+const { createOpenAIJudge, createLocalJudge } = require('./adapters/judge');
 const { createMockJudge, createMockCollector, createMockMemory, createMockShare } = require('./adapters/mock');
 const { ShareQueue } = require('./share-queue');
 const { createActivityLog } = require('./activity-log');
@@ -71,6 +71,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       ...(saved && typeof saved === 'object' ? saved : {}),
       share: { ...(saved?.share || {}), ownerQQ: saved?.share?.ownerQQ || ownerQQ }
     });
+    if (merged.judge.provider === 'mock') merged.judge.provider = 'local';
     return merged;
   }
 
@@ -139,26 +140,28 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     const settings = getSettings() || {};
     currentRoot = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
     if (!currentRoot) throw new Error('安装包未包含抖音脚本目录');
-    const useMock = config.judge.provider === 'mock';
-    const collector = useMock
-      ? createMockCollector()
-      : createDouyinWebCollector({
-        root: currentRoot,
-        homeDir,
-        cookieFile,
-        config: { ...config, pythonPath: pythonPath || process.env.DAFIYU_DOUYIN_PYTHON || path.join(settings.repoRoot || '', 'tools', 'bili-venv', 'Scripts', 'python.exe'), collectorTimeoutMs: 120000 },
+    const collector = createDouyinWebCollector({
+      root: currentRoot,
+      homeDir,
+      cookieFile,
+      config: { ...config, pythonPath: pythonPath || process.env.DAFIYU_DOUYIN_PYTHON || path.join(settings.repoRoot || '', 'tools', 'bili-venv', 'Scripts', 'python.exe'), collectorTimeoutMs: 120000 },
+      log
+    });
+    const bridgeConfig = readJson(path.join(settings.repoRoot || '', 'config.json'), {});
+    const fastPath = bridgeConfig?.socialV2?.fastPath || {};
+    const apiKey = judgeOptions.apiKey || process.env.DAFIYU_DOUYIN_API_KEY || process.env.DEEPSEEK_API_KEY || fastPath.apiKey || '';
+    const judge = config.judge.provider === 'openai-compatible' && apiKey
+      ? createOpenAIJudge({
+        baseUrl: judgeOptions.baseUrl || process.env.DAFIYU_DOUYIN_API_BASE || fastPath.baseUrl || 'https://api.deepseek.com',
+        apiKey,
+        model: judgeOptions.model || config.judge.model || fastPath.model || 'deepseek-chat',
         log
-      });
-    const judge = useMock
-      ? createMockJudge()
-      : createOpenAIJudge({
-        baseUrl: judgeOptions.baseUrl || process.env.DAFIYU_DOUYIN_API_BASE || 'https://api.deepseek.com',
-        apiKey: judgeOptions.apiKey || process.env.DAFIYU_DOUYIN_API_KEY || process.env.DEEPSEEK_API_KEY || '',
-        model: judgeOptions.model || config.judge.model || 'deepseek-chat',
-        log
-      });
-    const memory = useMock ? createMockMemory() : createMemoryBridge({ dbFile: path.join(settings.repoRoot || '', 'state', 'memory.db'), log });
-    const share = useMock ? createMockShare() : createQqbridgeShare({ repoRoot: settings.repoRoot, log });
+      })
+      : config.judge.provider === 'mock'
+        ? createMockJudge()
+        : createLocalJudge({ minScore: Math.max(0.5, Number(config.judge.minConfidence)) });
+    const memory = createMemoryBridge({ dbFile: path.join(settings.repoRoot || '', 'state', 'memory.db'), log });
+    const share = createQqbridgeShare({ repoRoot: settings.repoRoot, log });
     const executor = createWebWriteExecutor({ root: currentRoot, homeDir, nodePath: process.execPath, log });
     return { collector, judge, memory, share, executor };
   }

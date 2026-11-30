@@ -1732,7 +1732,7 @@ function douyinConfigFromForm() {
   share.cooldownMinutes = Number($('douyin-share-cooldown')?.value) || 0;
   share.enabled = Boolean($('douyin-share-enabled')?.checked);
   schedule.enabled = Boolean($('douyin-schedule-enabled')?.checked);
-  judge.provider = String($('douyin-judge-provider')?.value || current.judge?.provider || 'mock');
+  judge.provider = String($('douyin-judge-provider')?.value || current.judge?.provider || 'openai-compatible');
   judge.model = String($('douyin-judge-model')?.value || '').trim();
   writes.autoComment = Boolean($('douyin-auto-comment')?.checked);
   writes.autoDm = Boolean($('douyin-auto-dm')?.checked);

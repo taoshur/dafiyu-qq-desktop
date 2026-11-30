@@ -17,7 +17,7 @@ const DEFAULT_CONFIG = Object.freeze({
     lowCommentCount: 3
   },
   judge: {
-    provider: 'mock',
+    provider: 'openai-compatible',
     model: '',
     minConfidence: 0.6
   },
@@ -101,14 +101,14 @@ function normalizeConfig(input = {}) {
       lowCommentCount: asNumber(filters.lowCommentCount, DEFAULT_CONFIG.filters.lowCommentCount, { min: 0, max: 100000, integer: true })
     },
     judge: {
-      provider: ['mock', 'openai-compatible'].includes(judge.provider) ? judge.provider : 'mock',
+      provider: ['local', 'mock', 'openai-compatible'].includes(judge.provider) ? judge.provider : 'local',
       model: asString(judge.model),
       minConfidence: asNumber(judge.minConfidence, DEFAULT_CONFIG.judge.minConfidence, { min: 0, max: 1 })
     },
     memory: {
       writeCandidates: asBoolean(memory.writeCandidates, DEFAULT_CONFIG.memory.writeCandidates),
       autoApply: asBoolean(memory.autoApply, DEFAULT_CONFIG.memory.autoApply),
-      visibility: memory.visibility === 'private' ? 'private' : 'owner'
+      visibility: 'private'
     },
     share: {
       enabled: asBoolean(share.enabled, DEFAULT_CONFIG.share.enabled),

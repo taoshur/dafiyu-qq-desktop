@@ -94,12 +94,12 @@ function douyinPage() {
             <label class="douyin-field"><span>每次候选上限</span><input class="input" id="douyin-max-candidates" type="number" min="1" max="100" value="${esc(config.collector?.maxCandidates ?? 20)}"/></label>
             <label class="douyin-field"><span>每天最多分享</span><input class="input" id="douyin-share-max" type="number" min="0" max="20" value="${esc(share.maxPerDay ?? 1)}"/></label>
             <label class="douyin-field"><span>分享冷却（分钟）</span><input class="input" id="douyin-share-cooldown" type="number" min="0" max="1440" value="${esc(share.cooldownMinutes ?? 60)}"/></label>
-            <label class="douyin-field"><span>判断方式</span><select class="input" id="douyin-judge-provider"><option value="mock" ${judgeConfig.provider !== 'openai-compatible' ? 'selected' : ''}>mock</option><option value="openai-compatible" ${judgeConfig.provider === 'openai-compatible' ? 'selected' : ''}>OpenAI 兼容</option></select></label>
+            <label class="douyin-field"><span>判断方式</span><select class="input" id="douyin-judge-provider"><option value="openai-compatible" ${judgeConfig.provider !== 'local' ? 'selected' : ''}>DeepSeek / OpenAI 兼容</option><option value="local" ${judgeConfig.provider === 'local' ? 'selected' : ''}>本地规则</option></select></label>
             <label class="douyin-field"><span>模型</span><input class="input" id="douyin-judge-model" value="${esc(judgeConfig.model || '')}" placeholder="deepseek-chat"/></label>
           </div>
           <div class="btn-row">
             <button class="btn primary" id="douyin-save-config" type="button" ${s.busy ? 'disabled' : ''}>保存设置</button>
-            <span class="douyin-note">真实判断需要启动时设置 DAFIYU_DOUYIN_API_KEY。</span>
+            <span class="douyin-note">自动复用 qqbridge 的 DeepSeek 配置；也可用 DAFIYU_DOUYIN_API_KEY 覆盖。</span>
           </div>
         </section>
 
@@ -107,7 +107,7 @@ function douyinPage() {
           <div class="section-title"><h3>登录</h3><span>Cookie 只在本机</span></div>
           <div class="douyin-account ${status.account?.loggedIn ? 'ok' : 'bad'}">
             <b>${status.account?.loggedIn ? '已登录' : '未登录'}</b>
-            <span>${status.account?.loggedIn ? `UID ${esc(status.account.uid || '已识别')} · Cookie 已加密` : '还没有可用登录态'}</span>
+            <span>${status.account?.loggedIn ? '登录态有效 · Cookie 已加密' : '还没有可用登录态'}</span>
           </div>
           <p class="douyin-note">推荐扫码登录；登录成功后会加密保存 Cookie。也可以粘贴已登录网页的 Cookie。</p>
           <textarea class="input douyin-cookie" id="douyin-cookie" rows="3" placeholder="粘贴抖音 Cookie（保存后不回显）"></textarea>

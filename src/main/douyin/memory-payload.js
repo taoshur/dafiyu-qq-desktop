@@ -24,7 +24,7 @@ function buildCandidate(finding, decision, options = {}) {
     participants: ['大肥鱼', ownerTitle],
     confidence,
     scope: 'private',
-    visibility: 'owner',
+    visibility: 'private',
     source_type: 'douyin',
     source_key: `douyin:${finding?.awemeId || finding?.key || ''}`,
     conv_key: 'douyin:feed',

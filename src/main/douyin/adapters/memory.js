@@ -32,7 +32,7 @@ function createMemoryBridge({ dbFile, log = () => {} } = {}) {
           JSON.stringify(Array.isArray(payload.participants) ? payload.participants : []),
           Math.max(0, Math.min(1, Number(payload.confidence) || 0.5)),
           String(payload.scope || 'private'),
-          String(payload.visibility || 'owner'),
+          String(payload.visibility || 'private'),
           String(payload.dedupe_key),
           String(payload.conv_key || 'douyin:feed'),
           now,
