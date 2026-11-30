@@ -47,7 +47,12 @@ const DEFAULT_CONFIG = Object.freeze({
     autoDm: false,
     requireConfirm: true,
     maxCommentsPerDay: 0,
-    maxDmsPerDay: 0
+    maxDmsPerDay: 0,
+    commentMention: {
+      enabled: false,
+      nick: '',
+      toId: ''
+    }
   }
 });
 
@@ -140,7 +145,12 @@ function normalizeConfig(input = {}) {
       autoDm: asBoolean(writes.autoDm, DEFAULT_CONFIG.writes.autoDm),
       requireConfirm: asBoolean(writes.requireConfirm, DEFAULT_CONFIG.writes.requireConfirm),
       maxCommentsPerDay: asNumber(writes.maxCommentsPerDay, DEFAULT_CONFIG.writes.maxCommentsPerDay, { min: 0, max: 100, integer: true }),
-      maxDmsPerDay: asNumber(writes.maxDmsPerDay, DEFAULT_CONFIG.writes.maxDmsPerDay, { min: 0, max: 100, integer: true })
+      maxDmsPerDay: asNumber(writes.maxDmsPerDay, DEFAULT_CONFIG.writes.maxDmsPerDay, { min: 0, max: 100, integer: true }),
+      commentMention: {
+        enabled: asBoolean(writes.commentMention?.enabled, DEFAULT_CONFIG.writes.commentMention.enabled),
+        nick: asString(writes.commentMention?.nick).trim(),
+        toId: asString(writes.commentMention?.toId).trim()
+      }
     }
   };
 }

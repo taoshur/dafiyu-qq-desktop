@@ -201,13 +201,18 @@ function createDouyinService({
           const guard = writeGuard.authorize('comment', { confirm: true, key: finding.awemeId });
           if (guard.ok) {
             try {
-              const result = await executor.comment({ awemeId: finding.awemeId, text: decision.comment });
+              const mention = config.writes.commentMention;
+              const useMention = mention?.enabled && mention.nick && typeof executor.commentMention === 'function';
+              const result = useMention
+                ? await executor.commentMention({ awemeId: finding.awemeId, text: decision.comment, toNick: mention.nick })
+                : await executor.comment({ awemeId: finding.awemeId, text: decision.comment });
               if (result?.ok !== false) {
                 writeGuard.consume('comment', finding.awemeId);
                 summary.comments += 1;
                 item.commented = true;
                 item.commentText = decision.comment;
-                activityLog?.append({ kind: 'comment', auto: true, awemeId: finding.awemeId, text: decision.comment, ok: true });
+                item.commentMention = useMention ? mention.nick : '';
+                activityLog?.append({ kind: 'comment', auto: true, awemeId: finding.awemeId, text: decision.comment, to: useMention ? mention.nick : '', ok: true });
               }
             } catch (error) {
               summary.errors.push(`comment:${String(error?.message || error).slice(0, 120)}`);
