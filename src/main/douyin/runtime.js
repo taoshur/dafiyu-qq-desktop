@@ -163,7 +163,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       : config.judge.provider === 'mock'
         ? createMockJudge()
         : createLocalJudge({ minScore: Math.max(0.5, Number(config.judge.minConfidence)) });
-    const memory = createMemoryBridge({ dbFile: path.join(settings.repoRoot || '', 'state', 'memory.db'), log });
+    const memory = createMemoryBridge({ dbFile: path.join(settings.repoRoot || '', 'state', 'memory.db'), ownerQQ: String(bridgeConfig.ownerQQ || config.owner?.qq || ''), log });
     const share = createQqbridgeShare({ repoRoot: settings.repoRoot, log });
     const executor = createWebWriteExecutor({ root: currentRoot, homeDir, nodePath: process.execPath, log });
     return { collector, judge, memory, share, executor };

@@ -135,7 +135,11 @@ function createDouyinService({
         const payload = buildCandidate(finding, decision, { ownerTitle });
         if (config.memory.writeCandidates) {
           try {
-            await memory.writeCandidate(payload);
+            if (config.memory.writeDirect && typeof memory.writeEvent === 'function') {
+              await memory.writeEvent(payload);
+            } else {
+              await memory.writeCandidate(payload);
+            }
             summary.remembered += 1;
             item.remembered = true;
           } catch (error) {

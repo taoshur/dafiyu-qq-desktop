@@ -28,6 +28,7 @@ const DEFAULT_CONFIG = Object.freeze({
   },
   memory: {
     writeCandidates: true,
+    writeDirect: true,
     autoApply: false,
     visibility: 'owner'
   },
@@ -130,6 +131,7 @@ function normalizeConfig(input = {}) {
     },
     memory: {
       writeCandidates: asBoolean(memory.writeCandidates, DEFAULT_CONFIG.memory.writeCandidates),
+      writeDirect: asBoolean(memory.writeDirect, DEFAULT_CONFIG.memory.writeDirect),
       autoApply: asBoolean(memory.autoApply, DEFAULT_CONFIG.memory.autoApply),
       visibility: 'private'
     },
