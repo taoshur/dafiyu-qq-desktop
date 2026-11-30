@@ -13,12 +13,12 @@ Windows 11 上的 QQ 机器人桌面控制台，用于管理 **SnowLuma + qq-bri
 ## 下载安装包
 
 - **最新 Release**：https://github.com/taoshur/dafiyu-qq-desktop/releases/latest
-- **v1.2.1 直接下载**：
-  https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v1.2.1/Dafiyu-Control-Center-Setup.exe
-- 大小：153,091,291 字节
+- **v1.2.3 直接下载**：
+  https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v1.2.3/Dafiyu-Control-Center-Setup.exe
+- 大小：154,005,590 字节
 - SHA256：
   ```text
-  DBDFC32B7D37242212BFAF0A6A034A3060784DEBF0BD660C2E8D8D78E592BEDA
+  4E63D4ED06B92AE9E6B17890AFD02A43B1B9E83899ACDD5C9427DEDB8B5E174B
   ```
 
 > 安装包未签名，Windows SmartScreen 可能提示；安装包内置 SnowLuma 运行包，首次运行会复制到 `~/SnowLuma`（已存在则跳过）。DSH 仍需单独安装并配置。
@@ -45,6 +45,7 @@ Windows 11 上的 QQ 机器人桌面控制台，用于管理 **SnowLuma + qq-bri
 
 ## 最近更新
 
+- **1.2.3**：管理器原生抖音值班；真实推荐流、Memory V4 直接事件、QQ/抖音分享、联系人、自动回私信、页面接口评论
 - **1.2.1**：安装包内置 SnowLuma 运行包；移除已闭源的 SnowLuma 在线更新
 - **1.1.11**：安装包内置 SnowLuma 运行包；首次运行自动部署
 - **1.1.4**：兼容新版 DSH 图片字段，同时保留旧版 DSH 回退
@@ -92,6 +93,7 @@ Windows 11 上的 QQ 机器人桌面控制台，用于管理 **SnowLuma + qq-bri
 - **聊天设置**：快速通道开关、Base URL、API Key、模型下拉框和 `/models` 检测；写入 `socialV2.fastPath`
 - **好友与白名单**：可选择自动通过带正常验证消息、无风险词的好友申请；通过后立即加入私聊白名单，支持每日上限
 - **B站活动**：记录搜索、热榜、排行、视频详情、字幕、评论，以及回复、动态、专栏、私信等写操作；区分“累计动作”和“按 BV 去重的视频数”；侧边栏未读提示
+- **抖音值班**：管理器原生刷抖音，不依赖 DSH 插件；真实推荐流、DeepSeek 判断、Memory V4 直接写事件、QQ 摘要、多好友视频卡片、互关联系人、自动回私信、页面接口评论与真实 @；活动记录分页
 - **更新检查**：从 GitHub Releases 检查新版本，显示下载进度，SHA256 校验后打开安装包，不静默升级；不再自动弹出更新公告
 - **数据备份**：SQLite `VACUUM INTO` 一致性快照 + manifest/SHA256 校验 + 恢复演练
 - **服务网页**：内嵌 SnowLuma WebUI（5099）和 qq-bridge 控制台（3100）
@@ -112,6 +114,22 @@ Windows 11 上的 QQ 机器人桌面控制台，用于管理 **SnowLuma + qq-bri
 
 ## 功能详解
 
+### 抖音值班
+
+管理器内置原生抖音 worker，不依赖 `dsh-douyin-scroll` 插件；上游 MIT 浏览器脚本放在 `vendor/douyin`。
+
+- 使用已登录的 Chrome profile 读取推荐流，Cookie 用 Electron `safeStorage` 加密，只在运行时临时落盘
+- 首次运行自动创建 Python venv，安装 `curl_cffi` / `httpx`
+- 复用 qqbridge 的 DeepSeek 配置做内容判断，也可用 `DAFIYU_DOUYIN_API_KEY` 覆盖
+- 发现内容直接写入 Memory V4 `events`（owner 范围，按 `aweme_id` 去重），不再进入待审核队列
+- 通过 QQ 给 owner 发摘要；视频卡片可多选互关好友
+- 通过 HTTP 接口读取互关联系人（`imdesktop.douyin.com/aweme/v1/web/familiar/list/`）
+- 自动回复互关好友私信，注入主人记忆，抑制重复/答旧问题
+- 评论走页面上下文 `/comment/publish/`，真实 @ 使用 `text_extra`（数字 uid + sec_uid）
+- 评论/私信/卡片记录分页展示
+
+边界：抖音自动化不是官方接口，可能触发风控；只对配置的主人和选定互关好友发内容，保留每日上限与静音时段。评论/私信自动化默认关闭，建议使用专用账号。
+
 ### 桌面端页面
 
 | 页面 | 能做什么 | 边界 |
@@ -127,6 +145,7 @@ Windows 11 上的 QQ 机器人桌面控制台，用于管理 **SnowLuma + qq-bri
 | 配置 | 路径、称呼、控制开关、恢复开关；只显示非机密字段 | 令牌、Cookie、API Key 不返回界面 |
 | 长期记忆 | facts/events/candidates 浏览搜索；证据、置信度、时间精度、质量；生产审核；MaiBot 记忆导入 | 生产默认只读；审核需显式解锁；导入只写待审核候选 |
 | B站活动 | 搜索/热榜/排行/视频/字幕/评论/弹幕等动作；未读提示；按 BV 去重 | 只读本地 JSONL 台账，不上传 |
+| 抖音 | 真实推荐流、判断、Memory V4 直接事件、QQ 摘要、多好友视频卡片、互关联系人、自动回私信、页面接口评论和真实 @、分页活动记录 | 非官方浏览器自动化；默认只发主人和选定互关好友；有每日上限；评论/私信有风控风险 |
 | 数据备份 | SQLite `VACUUM INTO` 快照、manifest/SHA256、恢复演练、保留策略 | 只删除本软件创建的 `desktop-*` 备份 |
 | 关于 | 版本、架构、许可、数据路径、更新入口 | 不包含账号凭据 |
 

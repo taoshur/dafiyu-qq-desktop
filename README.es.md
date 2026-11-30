@@ -55,12 +55,12 @@ La interfaz está actualmente en chino. Este README es para usuarios y revisores
 
 ## Descarga
 
-Versión actual: **v1.2.1**
+Versión actual: **v1.2.3**
 
 ```text
 Installer: Dafiyu-Control-Center-Setup.exe
-Size:      153,091,291 bytes
-SHA256:    DBDFC32B7D37242212BFAF0A6A034A3060784DEBF0BD660C2E8D8D78E592BEDA
+Size:      154,005,590 bytes
+SHA256:    4E63D4ED06B92AE9E6B17890AFD02A43B1B9E83899ACDD5C9427DEDB8B5E174B
 ```
 
 El instalador no está firmado. Windows SmartScreen puede mostrar una advertencia.

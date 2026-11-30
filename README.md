@@ -64,12 +64,12 @@ The UI is in Chinese. This English README is provided for international users an
   </a>
 </p>
 
-Current release: **v1.2.1**
+Current release: **v1.2.3**
 
 ```text
 Installer: Dafiyu-Control-Center-Setup.exe
-Size:      153,091,291 bytes
-SHA256:    DBDFC32B7D37242212BFAF0A6A034A3060784DEBF0BD660C2E8D8D78E592BEDA
+Size:      154,005,590 bytes
+SHA256:    4E63D4ED06B92AE9E6B17890AFD02A43B1B9E83899ACDD5C9427DEDB8B5E174B
 ```
 
 The installer is currently unsigned. Windows SmartScreen may show a warning.
@@ -82,7 +82,8 @@ The Windows installer contains:
 
 - Dafiyu Control Center
 - qq-bridge source
-- SnowLuma 2.4.0 runtime (`index.mjs`, `client`, `native`, `node.exe`, EULA/PRIVACY)
+- SnowLuma 2.4.0 runtime
+- Vendored MIT Douyin browser scripts (`vendor/douyin`), not installed as a DSH plugin (`index.mjs`, `client`, `native`, `node.exe`, EULA/PRIVACY)
 
 It does **not** contain:
 
@@ -104,6 +105,7 @@ The SnowLuma runtime is bundled under a separate permission from SnowLumaDevs. S
 - A QQ account for SnowLuma login
 - Node.js 22+ when initializing qq-bridge dependencies from source
 - Local ports 5099, 3000, 3001, 3100 and 3080 available
+- Chrome or Edge installed for the optional Douyin worker; Python 3.10+ is detected automatically for its first-run venv
 
 The installer includes the SnowLuma runtime and qq-bridge source, but not DSH, QQ credentials or user configuration.
 
@@ -192,6 +194,22 @@ Check the service page and logs until all required ports are ready.
 - Sticker, voice and singing integrations
 - Android emulator control tools (optional)
 
+### Douyin worker (manager-native)
+
+Dafiyu Control Center includes a manager-native Douyin worker. It does **not** require installing the `dsh-douyin-scroll` DSH plugin; the upstream MIT browser scripts are vendored under `vendor/douyin`.
+
+- Reads recommendations through the logged-in Chrome profile; encrypted cookie only materialized for a run
+- First run creates its own Python venv for `curl_cffi` / `httpx`
+- Judges findings with DeepSeek (reusing qq-bridge `socialV2.fastPath`, or `DAFIYU_DOUYIN_API_KEY`)
+- Writes Douyin discoveries directly into Memory V4 `events` (owner-scoped, deduped by `aweme_id`) instead of a review queue
+- Sends owner summaries to QQ and video cards to one or more selected mutual friends
+- Reads mutual contacts through `imdesktop.douyin.com/aweme/v1/web/familiar/list/` over HTTP
+- Auto-replies to mutual-friend DMs, with owner memory injected and duplicate/stale replies suppressed
+- Posts comments through the page-context `/comment/publish/` API; real `@` uses `text_extra` with numeric uid + sec_uid
+- Keeps a paged activity ledger for comments, DMs, and Douyin card shares
+
+Boundaries: Douyin automation is unofficial and can trigger risk controls. The worker only targets the configured owner and selected mutual friends; daily limits and quiet hours remain in effect. Comment/DM automation is disabled by default and should be enabled only for a dedicated account.
+
 ### Desktop experience
 
 - Dark / light / follow-system themes
@@ -205,6 +223,7 @@ Check the service page and logs until all required ports are ready.
 
 ## Recent updates
 
+- **1.2.3** — Manager-native Douyin worker: real recommendations, Memory V4 direct events, QQ/Douyin sharing, contacts, autonomous DM replies and direct page-API comments
 - **1.2.1** — Bundled SnowLuma runtime; removed the closed-source SnowLuma online updater
 - **1.1.11** — Installer bundles SnowLuma; first-run deployment
 - **1.1.4** — New/old DSH image-field compatibility
@@ -228,6 +247,7 @@ Check the service page and logs until all required ports are ready.
 | Environment check | Node, directories, config, dependencies, writable state and port preflight | Read-only; no automatic repair |
 | Configuration | Paths, owner title, control and recovery switches; non-secret fields only | Tokens, cookies and API keys are never returned to the UI |
 | Long-term memory | Browse/search facts, events and candidates; evidence, confidence, time precision, quality; production review; MaiBot import | Production is read-only by default; review requires explicit unlock; import only creates pending candidates |
+| Douyin | Recommendations, judge, Memory V4 direct events, QQ share, Douyin card share, mutual contacts, DM auto-reply, direct page-API comments with @, paged activity ledger | Unofficial browser automation; owner-only sharing by default; daily limits; comment/DM risk |
 | Bilibili activity | Search, hot list, rankings, video details, subtitles, comments, danmaku, plus replies/dynamics/opus/private messages; unread hint; dedupe by BV | Reads local JSONL only; never uploads |
 | Data backup | SQLite `VACUUM INTO` snapshots, manifest/SHA256, restore drill, retention | Only deletes `desktop-*` backups created by this app |
 | About | Version, architecture, licenses, data paths and update entry | No account credentials |
@@ -241,6 +261,7 @@ Check the service page and logs until all required ports are ready.
 - **Stickers** — auto-fill, library sync, collect, annotate and send by context
 - **Memory V3/V4** — ingest, batched extraction, quality filters, concept expansion, multi-signal recall and reversible archiving
 - **Memory evaluation** — `npm run eval:memory`; sanitized baseline across accuracy, ambiguity, time, cross-person, multi-turn and absent-event cases
+- **Douyin** — manager-native recommendations, Memory V4 direct events, QQ owner share, multi-friend video card share, mutual contacts, autonomous DM replies, direct page-API comments and real @ mentions
 - **Bilibili** — search, hot list, rankings, details, subtitles, comments, danmaku, uploaders, favorites, and locally logged replies/dynamics/opus/private messages
 - **QQ Space** — feeds, likes, comments, replies, posting and signature changes
 - **Voice / singing** — voice library, TTS and RVC covers; disabled by default and requires local models/audio
@@ -390,6 +411,9 @@ The installer is unsigned. Windows SmartScreen may warn.
 ---
 
 ## Limitations
+
+- The Douyin worker is not an official Douyin API. It drives a real logged-in browser profile and may hit rate limits, verification, or temporary restrictions. Use a dedicated account and keep limits conservative.
+- Douyin comment publication can return success (`cid`) while the comment is filtered or not immediately visible; this is platform-side behaviour.
 
 - DSH must be installed and configured separately.
 - QQ login requires the SnowLuma WebUI and a QR-code login.
