@@ -1956,8 +1956,17 @@ async function loadDouyinActivity(page = 0, { silent = false } = {}) {
     state.douyin.activityPageIndex = Number(result.page) || 0;
     state.douyin.activityItems = Array.isArray(result.items) ? result.items : [];
     state.douyin.activityTotal = Number(result.total) || 0;
+  } catch (error) {
+    // Fallback to the records already delivered by the status call. This keeps
+    // the pager usable if an older preload/main pair misses the activity IPC.
+    const all = Array.isArray(state.douyin.status?.activity) ? state.douyin.status.activity : [];
+    state.douyin.activityPageIndex = Math.max(0, Number(page) || 0);
+    state.douyin.activityItems = all.slice(state.douyin.activityPageIndex * 8, state.douyin.activityPageIndex * 8 + 8);
+    state.douyin.activityTotal = all.length;
+    if (!silent) toast(`读取记录失败，已用缓存：${error.message}`);
+  } finally {
     if (!silent && state.page === 'douyin') render();
-  } catch (error) { toast(`读取记录失败：${error.message}`); }
+  }
 }
 
 async function loadDouyinContacts({ silent = false } = {}) {
