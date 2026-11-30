@@ -223,6 +223,9 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     socialTimer = setInterval(() => {
       socialTick().catch((error) => log('douyin', `social loop failed: ${error?.message || error}`));
     }, 3 * 60 * 1000);
+    setTimeout(() => {
+      socialTick().catch((error) => log('douyin', `social initial check failed: ${error?.message || error}`));
+    }, 1200).unref?.();
     if (socialTimer.unref) socialTimer.unref();
     log('douyin', 'social DM loop started');
   }
@@ -247,36 +250,40 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     if (!listed.ok) return { dms: 0, reason: listed.reason };
     const candidates = (listed.people || []).filter((p) => p && p.sec_uid && Number(p.unread) > 0);
     if (!candidates.length) return { dms: 0 };
-    const friend = candidates[0];
-    const read = await runNodeScript({ root: currentRoot, homeDir, script: 'tools/im-send.mjs', args: ['--to-id', friend.sec_uid, '--read'], timeoutMs: 90000 });
-    if (!read.ok || read.data?.ok !== true) return { dms: 0, reason: 'read-failed' };
-    const messages = Array.isArray(read.data.messages) ? read.data.messages : [];
-    const incoming = messages.filter((m) => m && m.from === 'them' && String(m.text || m.content || '').trim());
-    const last = incoming[incoming.length - 1];
-    if (!last) return { dms: 0 };
-    const stateKey = friend.sec_uid;
-    const signature = String(last.text || last.content || '').slice(0, 120);
-    if (dmState[stateKey] === signature) return { dms: 0 };
-    let reply = '';
-    try { reply = await adapters.judge.reply({ friend, messages }); } catch (error) { log('douyin', `social reply failed: ${error.message}`); return { dms: 0 }; }
-    if (!reply) return { dms: 0 };
-    const guard = service.writeGuard.authorize('dm', { confirm: true, key: friend.sec_uid, cooldownMs: 5 * 60 * 1000 });
-    if (!guard.ok) return { dms: 0, reason: guard.reason };
-    try {
-      const result = await adapters.executor.dm({ toId: friend.sec_uid, to: friend.nick, text: reply });
-      if (result?.ok === false) return { dms: 0, reason: result.reason || 'send-failed' };
-      service.writeGuard.consume('dm', friend.sec_uid);
-      dmState[stateKey] = signature;
-      try { writeJson(dmStateFile, dmState); } catch { /* ignore */ }
-      activityLog = activityLog || createActivityLog({ file: activityFile });
-      activityLog.append({ kind: 'dm', auto: true, toId: friend.sec_uid, to: friend.nick, text: reply, ok: true });
-      log('douyin', `social dm sent to ${friend.nick || friend.sec_uid}`);
-      return { dms: 1 };
-    } catch (error) {
-      activityLog = activityLog || createActivityLog({ file: activityFile });
-      activityLog.append({ kind: 'dm', auto: true, toId: friend.sec_uid, to: friend.nick, text: reply, ok: false, error: error.message });
-      return { dms: 0, reason: error.message };
+    for (const friend of candidates) {
+      const read = await runNodeScript({ root: currentRoot, homeDir, script: 'tools/im-send.mjs', args: ['--to-id', friend.sec_uid, '--read'], timeoutMs: 90000 });
+      if (!read.ok || read.data?.ok !== true) {
+        log('douyin', `social read failed for ${friend.nick || friend.sec_uid}: ${read.data?.error || read.stderr || ''}`.slice(0, 240));
+        continue;
+      }
+      const messages = Array.isArray(read.data.messages) ? read.data.messages : [];
+      const incoming = messages.filter((m) => m && m.from === 'them' && String(m.text || m.content || '').trim());
+      const last = incoming[incoming.length - 1];
+      if (!last) continue;
+      const stateKey = friend.sec_uid;
+      const signature = String(last.text || last.content || '').slice(0, 120);
+      if (dmState[stateKey] === signature) continue;
+      let reply = '';
+      try { reply = await adapters.judge.reply({ friend, messages }); } catch (error) { log('douyin', `social reply failed for ${friend.nick || friend.sec_uid}: ${error.message}`); continue; }
+      if (!reply) continue;
+      const guard = service.writeGuard.authorize('dm', { confirm: true, key: friend.sec_uid, cooldownMs: 5 * 60 * 1000 });
+      if (!guard.ok) { log('douyin', `social dm blocked: ${guard.reason}`); continue; }
+      try {
+        const result = await adapters.executor.dm({ toId: friend.sec_uid, to: friend.nick, text: reply });
+        if (result?.ok === false) continue;
+        service.writeGuard.consume('dm', friend.sec_uid);
+        dmState[stateKey] = signature;
+        try { writeJson(dmStateFile, dmState); } catch { /* ignore */ }
+        activityLog = activityLog || createActivityLog({ file: activityFile });
+        activityLog.append({ kind: 'dm', auto: true, toId: friend.sec_uid, to: friend.nick, text: reply, ok: true });
+        log('douyin', `social dm sent to ${friend.nick || friend.sec_uid}`);
+        return { dms: 1 };
+      } catch (error) {
+        activityLog = activityLog || createActivityLog({ file: activityFile });
+        activityLog.append({ kind: 'dm', auto: true, toId: friend.sec_uid, to: friend.nick, text: reply, ok: false, error: error.message });
+      }
     }
+    return { dms: 0 };
   }
 
   function status() {
@@ -446,6 +453,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     service = null;
   }
 
+  ensureSocialLoop();
   return { status, runOnce, saveConfig, loadConfig, setCookie, clearCookie, loginStart, loginCheck, loginClose, contacts, dmContacts, activityPage, comment, dm, stop, homeDir };
 }
 

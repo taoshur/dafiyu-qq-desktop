@@ -1721,6 +1721,8 @@ async function refreshDouyin({ silent = false, force = false } = {}) {
 async function openDouyinPage() {
   await refreshDouyin({ force: true });
   await loadDouyinActivity(0, { silent: true });
+  await loadDouyinChat({ silent: true });
+  await loadDouyinContacts({ silent: true });
   render();
 }
 
@@ -1925,20 +1927,20 @@ async function douyinLoginClose() {
   }
 }
 
-async function loadDouyinChat() {
+async function loadDouyinChat({ silent = false } = {}) {
   state.douyin.busy = true;
-  toast('正在读取抖音聊天会话…');
+  if (!silent) toast('正在读取抖音聊天会话…');
   try {
     const result = await api.douyinDmList();
     if (!result?.ok) throw new Error(result?.reason || '读取失败');
     state.douyin.chatPeople = Array.isArray(result.people) ? result.people : [];
-    toast(`已读取 ${state.douyin.chatPeople.length} 个会话`);
+    if (!silent) toast(`已读取 ${state.douyin.chatPeople.length} 个会话`);
   } catch (error) {
     state.douyin.error = error.message;
     toast(`读取聊天失败：${error.message}`);
   } finally {
     state.douyin.busy = false;
-    if (state.page === 'douyin') render();
+    if (!silent && state.page === 'douyin') render();
   }
 }
 
@@ -1953,9 +1955,9 @@ async function loadDouyinActivity(page = 0, { silent = false } = {}) {
   } catch (error) { toast(`读取记录失败：${error.message}`); }
 }
 
-async function loadDouyinContacts() {
+async function loadDouyinContacts({ silent = false } = {}) {
   state.douyin.busy = true;
-  toast('正在读取互关好友…');
+  if (!silent) toast('正在读取互关好友…');
   try {
     const result = await Promise.race([
       api.douyinContacts(),
@@ -1963,7 +1965,7 @@ async function loadDouyinContacts() {
     ]);
     if (!result?.ok) throw new Error(result?.reason || '读取失败');
     state.douyin.contacts = Array.isArray(result.contacts) ? result.contacts : [];
-    toast(`已读取 ${state.douyin.contacts.length} 位互关好友`);
+    if (!silent) toast(`已读取 ${state.douyin.contacts.length} 位互关好友`);
   } catch (error) {
     state.douyin.error = error.message;
     toast(`读取互关好友失败：${error.message}`);
@@ -2361,6 +2363,19 @@ function bind() {
     api.onHiddenToTray?.(() => toast('已隐藏到托盘；机器人仍在运行。要完全退出，请右键托盘图标。'));
   } catch { /* optional bridge event */ }
   window.addEventListener('resize', () => { placeEmbed(); renderGuide(state); });
+  document.addEventListener('focusin', (event) => {
+    if (event.target.closest?.('.douyin-page')) state.douyin.editing = true;
+  });
+  document.addEventListener('focusout', (event) => {
+    if (event.target.closest?.('.douyin-page')) state.douyin.editing = false;
+  });
+  setInterval(() => {
+    if (state.page !== 'douyin' || state.douyin.busy || state.douyin.editing) return;
+    refreshDouyin({ silent: true, force: true })
+      .then(() => loadDouyinChat({ silent: true }))
+      .then(() => { if (state.page === 'douyin') render(); })
+      .catch(() => {});
+  }, 15000);
   window.addEventListener('scroll', () => {
     if (state.page === 'embed') placeEmbed();
     if (state.guide.open) renderGuide(state);
