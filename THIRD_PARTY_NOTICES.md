@@ -1,5 +1,18 @@
 # Third-Party Notices
 
+## Scope of the project license
+
+The root [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) applies only to
+original Dafiyu material for which the project has the right to grant that
+license. It does not relicense upstream QQ Bridge code, third-party software,
+runtimes, models, recordings or artwork. Their existing notices and terms
+continue to apply. A grant for the project's own code does not authorize
+commercial distribution of the bundled SnowLuma runtime.
+
+The license text comes from [the-shop/mitnc](https://github.com/the-shop/mitnc/blob/c60939f0d38bcd3368c16680de33d2cf96adb87a/LICENSE)
+with the project's copyright notice. The published [v1.3.0 snapshot](https://github.com/taoshur/dafiyu-qq-desktop/blob/v1.3.0/LICENSE)
+retains its original license.
+
 ## qq-bridge
 
 This project is a derivative work /二次创作 based on:

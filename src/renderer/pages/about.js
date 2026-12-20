@@ -7,7 +7,7 @@ function aboutPage() {
         <h3>大肥鱼 · 桌面控制台</h3>
         <p>版本 ${esc(info.version || '0.1.0')} · 阶段 ${esc(info.phase || 'phase-2-mock')}<br/>
         Electron ${esc(info.electron || '—')} · Chromium ${esc(info.chrome || '—')} · Node ${esc(info.node || '—')}</p>
-        <p style="margin-top:10px">一个只负责「看着家」的桌面外壳：启动管理、状态监控、日志、体检与备份。机器人核心仍是 SnowLuma + qq-bridge + DSH，本软件不改写它们。</p>
+        <p style="margin-top:10px">控制中心管理 SnowLuma、QQ Bridge 和 DSH，提供服务监控、记忆管理、翻唱和备份。接入已有机器人时可以保留原版，也可以预览文件差异后升级 QQ Bridge。</p>
       </div>
       <button class="btn primary" id="guide-start" type="button" style="align-self:flex-start">重新观看新手教程</button>
     </section>
@@ -29,9 +29,9 @@ function aboutPage() {
     </div>
     <section class="card panel" style="margin-top:16px">
       <div class="section-title"><h3>署名与许可</h3></div>
-      <p class="embed-hint">SnowLuma 由 SnowLumaDevs 开发；本项目已获其书面授权，在非商业开源范围内启动/停止用户自行安装的官方 SnowLuma、并内嵌访问本机 WebUI。</p>
+      <p class="embed-hint">SnowLuma 由 SnowLumaDevs 开发。其运行包、WebUI 和分发许可单独适用，详见 THIRD_PARTY_NOTICES.md。</p>
       <p class="embed-hint">官方项目：https://github.com/SnowLuma/SnowLuma · LICENSE：https://github.com/SnowLuma/SnowLuma/blob/main/LICENSE · EULA：https://github.com/SnowLuma/SnowLuma/blob/main/EULA.md</p>
-      <p class="embed-hint">本项目代码使用 PolyForm Noncommercial 1.0.0，仅允许非商业用途；SnowLuma 仍受其自身许可约束。</p>
+      <p class="embed-hint">本项目有权授权的自有部分采用 MIT + NO CLAUDE（MITNC-1.0），排除对象和再分发条件见 LICENSE。上游 QQ Bridge 保留 MIT 许可，第三方组件和素材各自适用原有条款。</p>
     </section>
     <section class="card panel" style="margin-top:16px">
       <div class="section-title"><h3>本机路径</h3><span>可在设置中修改</span></div>

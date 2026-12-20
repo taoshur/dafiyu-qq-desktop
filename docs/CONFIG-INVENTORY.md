@@ -1,6 +1,11 @@
 # 大肥鱼桌面端配置文件清单（Agent 修改指南）
 
-> 本文档面向“让其他 Agent 帮用户修改配置”的场景。  
+适用于 v1.3.0 的桌面功能和内置 QQ Bridge `0.2.0-r4-custom.9`。接入旧版或定制版时，先核对运行目录下的 `package.json` 和实际配置。旧版可能不认识新字段。
+
+[接入与备份](#setup-and-backup) · [抖音](#douyin) · [翻唱](#singing) · [绘图](#drawing) · [记忆与自动操作](#memory-controls) · [配置示例](../vendor/qq-bridge/config.example.json)
+
+> 先从「设置 → 常用设置」核对当前目录。只修改用户指定的配置项，保留其他字段。
+>
 > 路径中的 `<用户>` 需要替换为实际 Windows 用户名。  
 > 不要复制、打印或提交任何 token、key、cookie、密码、ownerQQ 明文。
 
@@ -41,7 +46,7 @@ QQ / SnowLuma 的登录凭据、cookie、accessToken
 ```text
 1. 备份 config.json
 2. 备份 roles/
-3. 备份 state/（只备份，不编辑）
+3. 核对实际数据库路径，按下文选择一致性快照或停服备份
 4. 确认目标服务已停止，或修改后明确重启
 5. 修改后做 JSON 解析检查和端口健康检查
 ```
@@ -69,10 +74,10 @@ QQ / SnowLuma 的登录凭据、cookie、accessToken
 | qqbridge 示例 | `<QQ_BRIDGE>\config.example.json` | 字段结构参考，不含用户密钥 |
 | qqbridge 角色 | `<QQ_BRIDGE>\roles\*.md` | 角色卡 |
 | qqbridge 状态 | `<QQ_BRIDGE>\state` | 数据库、日志、token，不要编辑 |
-| SnowLuma | `C:\SnowLuma` | QQ 运行时；确认全新安装后部署，已有完整运行文件时复用 |
-| SnowLuma 配置 | `C:\SnowLuma\config\*.json` | WebUI、OneBot、外观 |
-| SnowLuma 数据 | `C:\SnowLuma\data` | 消息/身份数据库，不要手工编辑 |
-| SnowLuma 日志 | `C:\SnowLuma\logs` | 排障用 |
+| SnowLuma | `%USERPROFILE%\SnowLuma` | QQ 运行时；确认全新安装后部署，已有完整运行文件时复用 |
+| SnowLuma 配置 | `<SNOWLUMA>\config\*.json` | WebUI、OneBot、外观 |
+| SnowLuma 数据 | `<SNOWLUMA>\data` | 消息/身份数据库，不要手工编辑 |
+| SnowLuma 日志 | `<SNOWLUMA>\logs` | 排障用 |
 | DSH 配置 | `%USERPROFILE%\.dsh\profiles\desktop` | 不建议手工改 |
 | DSH 凭据 | `%USERPROFILE%\.dsh\.credentials.yaml` | 绝对不能读给外部 |
 
@@ -80,12 +85,41 @@ QQ / SnowLuma 的登录凭据、cookie、accessToken
 
 ```text
 QQ_BRIDGE = C:\Users\<用户>\qq-bridge
-SNOWLUMA  = C:\SnowLuma
+SNOWLUMA  = %USERPROFILE%\SnowLuma
 MANAGER   = %APPDATA%\dafiyu-desktop
 DSH_PROFILE = %USERPROFILE%\.dsh\profiles\desktop
 ```
 
-### 1.1 安装包内置 SnowLuma 运行包
+<a id="setup-and-backup"></a>
+
+### 1.1 接入与备份
+
+安装目录中的 `resources` 保存随包文件。正在运行的 QQ Bridge 读取 `repoRoot` 下的 `config.json`，SnowLuma 使用 `snowlumaRoot` 下的配置与数据。组件可以分布在不同盘。开发环境还应检查 `DAFIYU_REPO_ROOT` 和 `DAFIYU_SNOWLUMA_ROOT` 是否改变了默认路径。
+
+**换管理器，保留原机器人**
+
+1. 打开「设置 → 首次设置 → 打开安装与迁移向导」，选「接入已有机器人」。自动查找会参考已保存路径、运行中的进程和常见目录。搜索有范围限制，找不到时可指定文件夹查找。
+2. 核对 SnowLuma 与 QQ Bridge 所属的同一套环境。可稍后配置 DSH。若要更换托管服务的目录，先在「服务」停止对应的旧实例。
+3. 点「核对数据」，检查数据库路径和已识别表的记录数。选择「保留原版接入」只保存桌面路径。再到「记忆 → 长期记忆 → 真实记忆（只读）」核对内容。原登录数据存在不代表 QQ 会话仍然有效。
+
+**选对备份方式**
+
+| 操作 | 实际范围 | 恢复前要确认 |
+| --- | --- | --- |
+| 向导「备份并升级」 | `<QQ_BRIDGE>\state\component-backup-*` 中的被替换旧代码，`.migration\personal` 中的配置与角色文件，`.migration\memory.db` 中的已识别记忆库快照 | `.migration\manifest.json` 记录文件变更与原数据库位置。配置、角色、数据库仅在原来存在时才有相应备份。 |
+| 桌面「数据备份」 | 默认写到 `<QQ_BRIDGE>\backups\desktop-*`。记忆快照读取 `state\memory.db`。翻唱备份可含主参考音和曲库索引。 | **自定义记忆库需要另外备份**。检查清单和校验结果，模型、整套曲库、辅助音色、独立成长库和 SnowLuma 数据要另存。 |
+| 「导入旧 qqbridge 记忆库」 | 对所选旧库创建快照，已有非空目标库会先备份，再用源快照替换目标。 | **覆盖恢复，不合并记录**。正常接入旧目录时无须导入。恢复前先停止写入并单独留存当前数据。 |
+
+**更新和回退**
+
+- 「升级已有大肥鱼」使用内置 QQ Bridge。相同版本、较新版本、无法比较的定制版或缺少新版依赖时，向导会保留原版。预览后若文件变动，请重新核对清单。
+- 确认升级会覆盖清单内的本地代码修改。外部启动的桥接须先正常停止。托管且在运行的桥接会短暂停机，原本停止的保持停止。此步骤不升级 SnowLuma 和 DSH。
+- 失败时管理器会尝试恢复代码和原运行状态。个人数据不会自动回写。先查失败原因，必要时停服，核对清单里的新增和原有文件，再恢复相应备份。不要用旧快照覆盖升级后新增的消息。
+- 处理 SQLite 时优先使用一致性快照。运行中的 `-wal` 可能含尚未合入主库的提交。勿单独复制正在写入的 `.db` 作为完整备份。备份目录可能包含账号、密钥、私聊内容和私人音色，禁止公开分享。
+
+实现见 [迁移向导](../src/main/migration.js)、[升级快照](../src/main/bridge-safety.js)、[常规备份](../src/main/backup.js) 和 [旧库导入](../src/main/qqbridge-memory-import.js)。
+
+### 1.2 安装包内置 SnowLuma 运行包
 
 安装包带有：
 
@@ -93,7 +127,7 @@ DSH_PROFILE = %USERPROFILE%\.dsh\profiles\desktop
 <安装目录>\resources\SnowLuma
 ```
 
-用户确认全新安装后，如果 `snowlumaRoot` 为空目录或目录尚未创建，内置运行包会复制到下列位置。
+确认「全新安装」后，仅在 `snowlumaRoot` 为空目录或尚未创建时复制内置运行包。默认目标如下，已保存的路径优先。
 
 ```text
 C:\Users\<用户>\SnowLuma
@@ -103,7 +137,7 @@ C:\Users\<用户>\SnowLuma
 
 - 只复制运行文件：`index.mjs`、`client/`、`native/`、`node.exe`、EULA/PRIVACY 等
 - 不复制 `config/`、`data/`、`logs/`
-- 目标已存在时跳过，不覆盖用户 QQ 登录态和配置
+- 同时找到 `node.exe` 和 `index.mjs` 时复用原目录。非空且运行文件不全时停止复制，先核实该目录的用途。
 - 上游仓库已闭源，管理器不再提供 SnowLuma 在线组件更新
 - SnowLuma 需要升级时，停止服务后手动替换运行目录，保留 `config/` 和 `data/`
 - 源码构建安装包前，需要把官方 SnowLuma Windows 运行包放到 `vendor/SnowLuma`；该目录不提交到 Git
@@ -132,10 +166,11 @@ package.json -> build.extraResources vendor/SnowLuma
 | `schemaVersion` | number | 是 | 当前为 `1`，不要随意改 |
 | `repoRoot` | string | 是 | qqbridge 绝对路径 |
 | `snowlumaRoot` | string | 是 | SnowLuma 绝对路径 |
-| `dshExe` | string | 是 | DSH 可执行文件绝对路径 |
+| `dshExe` | string | 可后配 | DSH 可执行文件绝对路径。接入向导中留空时保留原设置。 |
 | `ownerTitle` | string | 否 | 管理器显示的用户称呼 |
 | `theme` | string | 否 | `dark` / `light` / `auto` |
-| `controlEnabled` | boolean | 是 | 是否允许真实启动/停止服务 |
+| `onboardingDismissed` | boolean | 否 | 已关闭首次向导。再次打开请用「设置 → 首次设置」，无须清缓存。 |
+| `controlEnabled` | boolean | 否 | 真实启停开关，默认关闭。启停操作前核对目标服务。 |
 | `managerAutostart` | boolean | 否 | 管理器是否登录自启 |
 | `botAutostart` | boolean | 否 | 管理器启动时是否拉起 SnowLuma/qqbridge |
 | `autoRecovery` | boolean | 否 | 异常自动恢复开关 |
@@ -143,7 +178,7 @@ package.json -> build.extraResources vendor/SnowLuma
 ### 修改注意
 
 - `repoRoot`、`snowlumaRoot`、`dshExe` 必须是绝对路径。
-- 路径必须存在；目录字段不能指向文件，`dshExe` 必须指向可执行文件。
+- 常用设置中修改组件路径时，两个目录和 DSH 文件都要存在。单独修改称呼或关闭向导时无需重新选路径。
 - `controlEnabled` 为 `false` 时，管理器只检测，不真实启动/停止。
 - 不要根据用户口述的“用户名”猜路径；从管理器配置或实际目录读取。
 - 不要把 `dshExe` 改成旧安装残留路径。
@@ -154,11 +189,12 @@ package.json -> build.extraResources vendor/SnowLuma
 {
   "schemaVersion": 1,
   "repoRoot": "C:\\Users\\<用户>\\qq-bridge",
-  "snowlumaRoot": "C:\\SnowLuma",
+  "snowlumaRoot": "C:\\Users\\<用户>\\SnowLuma",
   "dshExe": "C:\\Users\\<用户>\\AppData\\Local\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe",
   "ownerTitle": "爸爸",
   "theme": "auto",
-  "controlEnabled": true,
+  "onboardingDismissed": false,
+  "controlEnabled": false,
   "managerAutostart": false,
   "botAutostart": false,
   "autoRecovery": false
@@ -166,6 +202,26 @@ package.json -> build.extraResources vendor/SnowLuma
 ```
 
 ---
+
+<a id="douyin"></a>
+
+### 2.1 抖音值班
+
+抖音由桌面端管理。配置在 `<MANAGER>\state\douyin\config.json`，通过「抖音」页修改。该文件与 QQ Bridge 的 `config.json` 独立，修改后先回到页面检查已保存的状态。
+
+| 配置项 | 用途与验证 |
+| --- | --- |
+| `enabled`、`schedule.enabled`、`schedule.intervalMinutes`、`schedule.maxRunsPerDay` | 模块总开关与定时值班。只需要手动查看时保留定时关闭。 |
+| `judge.provider`、`judge.model`、`judge.minConfidence` | 判断服务及阈值。检查模型可用性，勿把密钥写入示例或日志。 |
+| `memory.writeCandidates`、`memory.writeDirect`、`memory.autoApply` | 区分候选、直接写入和自动应用。允许直接写入前确认目标记忆库。 |
+| `share.enabled`、`share.maxPerDay`、`share.cooldownMinutes`、`share.quietHours` | 分享限额和静音时段。静音按电脑本地时间计算，`23:00-08:00` 在 23 点开始、次日 8 点结束。 |
+| `share.douyin.enabled`、`share.douyin.targets` | 互关分享及目标列表。目标包含个人标识，勿外传。 |
+| `writes.comments`、`writes.dm`、`writes.autoComment`、`writes.autoDm`、`writes.requireConfirm` | 评论、私信及自动化权限，可能实际对外发送。 |
+| `writes.commentMention.enabled`、`writes.mentionPollSeconds`、`writes.maxMentionRepliesPerDay` | 提及回复、轮询间隔和每日上限。排查时区分发现通知、生成草稿和提交结果。 |
+
+`cookie.bin`、`douyin_cookie.txt` 属凭据，`activity.jsonl`、`mention-state.json`、`dm-state.json` 和 `share-queue.json` 属活动记录、去重状态和发送队列。勿把这些文件当配置改写。不要通过删除去重状态或试发真实评论来验证设置。
+
+实现见 [抖音设置](../src/main/douyin/config.js) 和 [运行目录](../src/main/douyin/runtime.js)。
 
 # 3. qqbridge 配置
 
@@ -420,6 +476,59 @@ proactive 只是给模型一个主动机会
 | `ffmpegPath` | ffmpeg 路径 |
 | `autoReadback` | 自动回读确认 |
 
+<a id="singing"></a>
+
+### `socialV2.singing` 翻唱
+
+编辑对象是 `<QQ_BRIDGE>\config.json`。下面只展示 `singing` 对象内部的示例值，合并时保留 `socialV2` 下的其他设置和原引擎配置。路径为空表示尚未配置。
+
+```json
+{
+  "enabled": false,
+  "installDir": "",
+  "reference": "voice.wav",
+  "engine": "rvc-v4",
+  "ffmpegDir": "",
+  "delivery": "file",
+  "onlineMusic": false
+}
+```
+
+| 字段 | 含义与修改方式 |
+| --- | --- |
+| `enabled` | 固定音色翻唱开关。私聊点歌还会检查 `socialV2.voice.enabled` 和 `socialV2.tools.sendVoice`，以及会话权限。单独启用翻唱不会放行所有会话。 |
+| `installDir` | 可写的独立引擎目录绝对路径。安装包中的 `resources\singing` 提供源码，使用前复制到独立目录，并按[引擎指南](../engines/singing/README.md)准备模型、分轨程序和依赖。保留旧引擎以便切回。 |
+| `engine` | 公开双遍引擎沿用入口名 `rvc-v4`。其 `engine.json` 中的 `renderer` 为 `seed-svc-dual`，由此识别双遍 Seed-VC。旧引擎的目录结构不同，勿仅凭入口名换模型。 |
+| `reference` | 引擎目录下的主参考音文件名，例如 `voice.wav`。仅使用有权使用的 WAV，勿写绝对路径。主参考与辅助参考均应按私人数据保管。 |
+| `ffmpegDir` | 包含 `ffmpeg.exe` 和 `ffprobe.exe` 的目录。指定时检查两个文件都存在。 |
+| `delivery` | `file` 发送音频文件，`voice` 发送语音。随包配置示例选用 `file`，旧配置未指定时按语音处理。 |
+| `onlineMusic` | 是否允许联网找歌。只使用本地曲库时保持关闭。 |
+| `pitchByTitle`、`maxSeconds` | 可选。前者按歌名设置整数半音，范围为 −12 到 12。后者单独限制翻唱时长。保留已有的曲目设置，普通独唱可先使用自动选调。 |
+
+「翻唱」页的设置表单只写入 `enabled`、`onlineMusic` 和 `delivery`。先在本地检查缺项、试听主参考、生成一首测试曲。QQ 侧设置在下次启动 QQ Bridge 时生效。生成成功与 QQ 发送成功应分别核对。
+
+| 位置 | 用途 |
+| --- | --- |
+| `<QQ_BRIDGE>\tools\rvc-venv\Scripts\python.exe` | 翻唱使用的 Python 解释器 |
+| `<QQ_BRIDGE>\audio` | 共享曲库及共享翻唱成品 |
+| `<QQ_BRIDGE>\state\owner-songs` | 主人私有曲库，成品在其 `covers` 子目录 |
+| `<QQ_BRIDGE>\state\friend-songs` | 好友点歌曲库，成品在其 `covers` 子目录。桌面曲库仅列共享和主人曲库。 |
+
+如需回退，恢复原 `singing` 对象、原引擎和参考音，重启桥接后先做本地试听。不要把曲库和模型放入公开源码。实现见 [桌面翻唱页逻辑](../src/main/singing.js) 和 [桥接翻唱入口](../vendor/qq-bridge/src/dafiyu-cover.js)。
+
+<a id="drawing"></a>
+
+### `socialV2.imageGen` 本地绘图
+
+| 字段 | 用途 |
+| --- | --- |
+| `enabled`、`provider` | 示例配置默认关闭。使用本地程序需显式指定 `provider` 为 `local`，并检查 `socialV2.tools.draw` 是否禁用。 |
+| `installDir` | 本地绘图根目录的绝对路径。程序在 `runtime\sd-cli.exe`，模型在 `models` 下；与翻唱的 `installDir` 相互独立。 |
+| `model` | `sdxs` 或 `z-image-turbo`。自画像、角色重绘、指定画幅与二次元风格需要 `z-image-turbo`。 |
+| `apiKey` | 云端提供方可能使用。使用本地绘图无需填写云端密钥，保留既有敏感字段，勿复制到文档。 |
+
+先核对 [绘图实现](../vendor/qq-bridge/src/local-drawing.js) 中对应模型的文件名。二次元风格额外需要 `models\loras\z-image-anime-v1.safetensors`。模型与程序均需另行准备。验证时区分本地生成、草稿和实际投递。遇到发送超时先确认收件状态，避免重复投递。
+
 ### `socialV2.qzone`
 
 | 字段 | 说明 |
@@ -432,12 +541,14 @@ proactive 只是给模型一个主动机会
 | `watch.comments` | 是否轮询评论 |
 | `watch.commentIntervalMs` | 评论轮询间隔 |
 
+<a id="memory-controls"></a>
+
 ### `socialV2.memory`
 
 | 字段 | 说明 |
 |---|---|
 | `engine` | 记忆引擎 |
-| `dbPath` | 记忆数据库路径 |
+| `dbPath` | 默认 `state\memory.db`。相对路径从 `repoRoot` 解析，绝对路径直接使用。更换路径不会自动搬迁或合并数据。 |
 | `retrieval` | 是否检索注入 |
 | `extract` | 是否抽取 |
 | `ingest` | 是否入库 |
@@ -451,13 +562,18 @@ proactive 只是给模型一个主动机会
 | `recallBoost` / `protectImportance` | 召回/保护参数 |
 | `sweepHours` | 清理周期 |
 
-修改记忆参数前必须：
+**核对原记忆**　以当前桥接 `config.json` 的 `socialV2.memory.dbPath` 为准。`<MANAGER>\state\memory-test.db` 是练习库。若原记录突然为空，先核对所选桥接、实际库路径和「真实记忆」模式，不要立即初始化或覆盖导入。更改前备份实际使用的库，[核对备份范围](#setup-and-backup)。
 
-```text
-备份 state/memory.db
-确认 observeOnly 的当前值
-不要为了“更自动”直接把 observeOnly 改成 false
-```
+**影响自动行为的设置**
+
+| 配置前缀 | 相关字段 | 核对方法 |
+| --- | --- | --- |
+| `socialV2.memory.autoReview` | `enabled`、`minConfidence`、`maxPerDay`、`kinds`（`fact`、`event`） | 在记忆设置检查允许的类型、阈值和每日上限。不要为了开启某一项功能顺带关闭 `observeOnly`。 |
+| `socialV2.friendRequest` | `autoApprove`、`autoApproveMaxPerDay` | 关系到好友自动通过和私聊白名单。核对允许范围，保留原有 `allow`、`deny`。 |
+| `socialV2.diary` | `enabled` | 桌面保存时同步更新 `socialV2.tools.diary`。日记库为 `<QQ_BRIDGE>\state\diary.db`，对记忆库做快照不会包含它。 |
+| `socialV2.fastPath` | `enabled`、`baseUrl`、`model`、`apiKey` | 在常用设置核对模型和连接。密钥仅在本机配置，排查时只报告是否已设置。 |
+
+修改后核对保存的设置。需要加载新配置时，按此前运行状态重启 QQ Bridge。工具清单变化时还需重新加载 DSH 的 MCP 进程。
 
 ### `socialV2.growth`
 
@@ -560,7 +676,7 @@ longGapMinMs / MaxMs
 ## 4.1 `runtime.json`
 
 ```text
-C:\SnowLuma\config\runtime.json
+<SNOWLUMA>\config\runtime.json
 ```
 
 | 字段 | 说明 |
@@ -577,7 +693,7 @@ C:\SnowLuma\config\runtime.json
 ## 4.2 `onebot_<uin>.json`
 
 ```text
-C:\SnowLuma\config\onebot_<QQ号>.json
+<SNOWLUMA>\config\onebot_<QQ号>.json
 ```
 
 | 字段 | 说明 |
@@ -596,7 +712,7 @@ C:\SnowLuma\config\onebot_<QQ号>.json
 ## 4.3 `webui.json`
 
 ```text
-C:\SnowLuma\config\webui.json
+<SNOWLUMA>\config\webui.json
 ```
 
 包含：
@@ -686,15 +802,15 @@ DSH 桌面版可能使用随机端口，必须使用实际发现到的端口，�
 ```text
 你只能修改用户明确指定的配置文件。
 修改前必须：
-1. 读取当前文件和 config.example.json
+1. 核对管理器实际路径，参考对应版本的 config.example.json，只读取本次需要的字段
 2. 只改必要字段，保留未知字段
 3. 备份原文件，扩展名 .bak-<时间>
 4. 检查 JSON 是否合法
 5. 不改 state/、logs/、*.db、*.credentials.yaml
 6. 不输出 token、apiKey、ownerQQ、cookie、passwordHash
-7. 修改后停止对应服务，再启动
-8. 检查 3000 / 3001 / 3100 和日志
-9. 失败立即恢复备份
+7. 仅按用户授权和原运行状态重启需要重新加载配置的服务
+8. 检查实际配置的端口、服务状态和脱敏日志，默认端口示例见下文
+9. 失败时还原本次配置改动，保留新增用户数据
 ```
 
 ## 推荐检查命令
@@ -702,16 +818,19 @@ DSH 桌面版可能使用随机端口，必须使用实际发现到的端口，�
 ### JSON 合法性
 
 ```powershell
-python -c "import json;json.load(open(r'<文件>',encoding='utf-8'));print('ok')"
+Get-Content -LiteralPath '<配置文件路径>' -Raw -Encoding utf8 | ConvertFrom-Json -ErrorAction Stop | Out-Null
 ```
 
 ### 备份
 
 ```powershell
-Copy-Item '<文件>' '<文件>.bak-<时间>'
+$file = '<配置文件路径>'
+Copy-Item -LiteralPath $file -Destination "$file.bak-$(Get-Date -Format yyyyMMdd-HHmmss)" -ErrorAction Stop
 ```
 
 ### 服务健康
+
+以下示例使用默认端口。若改过端口，替换为当前值。端口连通后还需检查「服务」中的 QQ 登录与桥接就绪状态。
 
 ```powershell
 Test-NetConnection 127.0.0.1 -Port 3000
@@ -726,17 +845,17 @@ Test-NetConnection 127.0.0.1 -Port 3100
 如果用户要“从零配置大肥鱼”，至少需要：
 
 ```text
-1. 管理器：repoRoot / snowlumaRoot / dshExe / controlEnabled
+1. 管理器：repoRoot / snowlumaRoot / dshExe，按需启用 controlEnabled
 2. qqbridge：dsh.baseUrl / dsh.authToken / snowluma.* / ownerQQ / allow
 3. SnowLuma：QQ 登录完成，OneBot HTTP 3000 / WS 3001 就绪
 4. DSH：模型凭据、provider/model
-5. roles/小鲸鱼.md 或用户自己的角色卡
+5. roles/ 下当前启用的角色卡
 6. socialV2.enabled = true
 7. socialV2.proactive.enabled = true  （如果允许主动找话题）
 8. socialV2.memory.observeOnly = true（建议先保持）
 ```
 
-没有这些，管理器即使安装成功，也不会自动发 QQ 消息。
+普通聊天不需要开启主动发言、翻唱、绘图或抖音自动回复。
 
 ---
 
@@ -752,7 +871,9 @@ P0 不能错：
 P1 影响安全：
   allowAllWhenEmpty
   socialV2.tools.*
-  socialV2.memory.observeOnly
+  socialV2.memory.observeOnly / autoReview
+  socialV2.friendRequest
+  抖音独立配置中的 writes / share
   socialV2.growth.observeOnly
   consoleToken
 
@@ -761,7 +882,7 @@ P2 影响行为：
   socialV2.wake
   socialV2.send
   socialV2.qzone
-  socialV2.sticker / voice
+  socialV2.sticker / voice / singing / imageGen / diary
 
 P3 只影响外观/体验：
   manager.theme
@@ -783,7 +904,7 @@ SnowLuma config/webui.json 的密码哈希
 
 ---
 
-## 10. 结论
+## 10. 交接前核对
 
 用户需要让其他 Agent 修改配置时，应提供：
 

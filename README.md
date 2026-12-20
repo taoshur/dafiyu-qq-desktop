@@ -6,7 +6,9 @@
 
 > 已经用过 SnowLuma 和 QQ Bridge？安装控制中心后选 **接入已有机器人**。先核对原目录和记忆记录数，再决定是否更新桥接。单独安装控制中心不会替换原来的 QQ Bridge 代码。
 
-本项目基于 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge) 独立开发。上游 QQ Bridge 保留 MIT 许可，控制中心限非商业使用。详见[项目许可](LICENSE)和[第三方声明](THIRD_PARTY_NOTICES.md)。
+本项目基于 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge) 独立开发。当前 `main` 分支中，项目方有权授权的自有部分采用 [MITNC-1.0](LICENSE)。上游 QQ Bridge 保留 MIT 许可，SnowLuma 和其他组件见[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+> **版本区别**　上方的 [v1.3.0 安装包和源码](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v1.3.0) 仍附带 [PolyForm Noncommercial 1.0.0](https://github.com/taoshur/dafiyu-qq-desktop/blob/v1.3.0/LICENSE)。[查看当前分支源码](https://github.com/taoshur/dafiyu-qq-desktop/tree/main)时请以该分支中的许可文件为准。
 
 ## 第一次打开选哪一项
 
@@ -307,10 +309,10 @@ MaiBot 记忆导入：[docs/MAIBOT-IMPORT.md](docs/MAIBOT-IMPORT.md)
 
 ## 开发
 
-建议使用 Windows 11 x64、Node.js 24 和 npm。可解压 v1.3.0 源码包后进入项目根目录，或用 Git 获取对应标签。
+建议使用 Windows 11 x64、Node.js 24 和 npm。以下命令获取当前分支。复现已发布的 v1.3.0 时，另行检出 `v1.3.0` 标签或解压该版源码包，使用随附的许可和文档。
 
 ```powershell
-git clone --branch v1.3.0 https://github.com/taoshur/dafiyu-qq-desktop.git
+git clone https://github.com/taoshur/dafiyu-qq-desktop.git
 Set-Location dafiyu-qq-desktop
 ```
 
@@ -484,38 +486,17 @@ IDLE → CHECKING → DOWNLOADING → INSTALLING → CONFIGURING → VERIFYING �
 
 ## 配置文件清单（Agent 修改指南）
 
-完整字段级清单见：
+**[打开配置文件清单（Agent 修改指南）](docs/CONFIG-INVENTORY.md)**
 
-**[docs/CONFIG-INVENTORY.md](docs/CONFIG-INVENTORY.md)**
+先核对「设置 → 常用设置」中的组件路径。控制中心安装包带有 QQ Bridge 源码和 SnowLuma 运行文件，运行时读取用户选定的目录。直接修改 `resources` 下的副本可能不生效，下次更新也可能丢失改动。
 
-这份文档不是给普通用户“照着改一遍”的模板，而是给用户、维护者和其他 Agent 使用的**配置地图**。它说明每个配置属于哪个组件、控制什么、是否敏感、能不能直接改，以及修改后如何验证和回滚。
-
-### 为什么需要这份清单
-
-大肥鱼桌面端不是单个程序，而是：
-
-```text
-Dafiyu 控制中心
-  + SnowLuma
-  + qqbridge
-  + DeepSeek Harness (DSH)
-```
-
-四者各有配置，而且：
-
-- 管理器只负责控制，不包含 qqbridge 代码
-- qqbridge 的配置里有 QQ 白名单、DSH token、SnowLuma token
-- SnowLuma 有独立 WebUI、OneBot 网络和密码哈希
-- DSH 有模型凭据和插件配置
-- 记忆数据库、日志和凭据不能当普通配置修改
-
-没有清单时，Agent 很容易：
-
-- 猜错路径
-- 把 token 当普通字段输出
-- 覆盖 `state/`
-- 把 qqbridge 的用户配置当成安装包内置文件
-- 为了“更自动”直接把 `observeOnly` 改成 `false`
+| 要做的事 | 先看哪里 |
+| --- | --- |
+| 接回旧机器人、确认原记忆或回退桥接 | [安装、迁移与备份](docs/CONFIG-INVENTORY.md#setup-and-backup) |
+| 调整翻唱音色、曲库与发送方式 | [翻唱配置](docs/CONFIG-INVENTORY.md#singing) |
+| 选择本地绘图模型或检查运行文件 | [本地绘图](docs/CONFIG-INVENTORY.md#drawing) |
+| 调整抖音值班、分享和回复权限 | [抖音数据与设置](docs/CONFIG-INVENTORY.md#douyin) |
+| 检查自动审核、好友申请和日记 | [记忆与其他开关](docs/CONFIG-INVENTORY.md#memory-controls) |
 
 ### 组件与配置文件
 
@@ -619,15 +600,9 @@ socialV2.proactive.enabled = true
 
 ## License
 
-本项目自己的代码以 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：
+[MIT + NO CLAUDE License（MITNC-1.0）](LICENSE) 仅适用于本项目有权按该协议授权的自有部分，标识为 `LicenseRef-MITNC-1.0`。
 
-- **仅允许非商业用途**
-- 允许个人学习、研究、非商业自托管和修改
-- 禁止商业使用、收费托管/部署或把本项目并入商业产品
-- 这不是 OSI 定义的开源许可证，而是 source-available / noncommercial
-
-上游 qq-bridge 的 MIT 许可声明保留在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；
-第三方依赖、角色素材和 SnowLuma 各自的许可证不在此授权范围内。
-
-如果你需要商业授权，需要单独联系项目维护者。
-
+- 第 2 条列出的排除对象包括 Anthropic、其关联方及特定代表和系统。其他符合条件的使用者可以使用、修改、分发和销售适用部分，须保留版权及许可声明并遵守第 2 条的后续分发限制。
+- 该许可对特定主体设限，属于源码可见许可。详见[协议原文来源](https://github.com/the-shop/mitnc)和 [Open Source Definition 第 5 条](https://opensource.org/osd)。
+- 上游 QQ Bridge、SnowLuma 运行包、第三方依赖、模型、录音和角色素材各有适用条款。自有代码的授权不等于整套安装包可商用或可再分发。详见[第三方声明](THIRD_PARTY_NOTICES.md)。
+- 已发布的 [v1.3.0](https://github.com/taoshur/dafiyu-qq-desktop/blob/v1.3.0/LICENSE) 保持原许可和原始下载文件。
