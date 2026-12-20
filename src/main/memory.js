@@ -26,8 +26,14 @@ function dbFileInfo(file) {
 
 function openReadonly(file) {
   const db = new DatabaseSync(file, { readOnly: true });
-  try { db.exec('PRAGMA query_only=ON'); } catch { /* ignore */ }
-  return db;
+  try {
+    // Parallel readers can briefly contend while SQLite opens a WAL database.
+    db.exec('PRAGMA busy_timeout=1500; PRAGMA query_only=ON');
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 function escapeLike(value) {
@@ -35,7 +41,8 @@ function escapeLike(value) {
 }
 
 function tableColumns(db, table) {
-  try { return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name)); } catch { return new Set(); }
+  // Missing columns are supported, but a failed schema read must not hide data.
+  return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
 }
 
 function optional(cols, name, fallback = 'NULL') {

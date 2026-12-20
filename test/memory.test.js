@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { DatabaseSync } = require('node:sqlite');
 const { createPaths } = require('../src/main/paths');
 
 const REPO_ROOT = process.env.DAFIYU_REPO_ROOT || path.resolve(__dirname, '..', 'vendor', 'qq-bridge');
@@ -58,6 +59,28 @@ test('后台查询保留练习库状态与分页结果', { skip }, async () => {
   assert.equal(status.integrity, 'ok');
   assert.deepStrictEqual(status.counts, memoryStatus(options).counts);
   assert.deepStrictEqual(list, structuredClone(listMemory(options)));
+});
+
+test('后台并发读取遇到短暂数据库锁仍保留事件时间和精度', { skip }, async () => {
+  const { settings, paths } = setup();
+  await initTestDb({ settings, paths });
+  const options = { settings, paths, mode: 'test', type: 'candidates', limit: 1, offset: 1 };
+  const expected = structuredClone(listMemory(options));
+  assert.equal(expected.rows[0].time_precision, 'day');
+  assert.ok(expected.rows[0].happened_at > 0);
+  const writer = new DatabaseSync(paths.memoryTestDb);
+  try {
+    writer.exec('PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE');
+    const pages = Promise.allSettled(Array.from({ length: 4 }, () => memoryRepository.list(options)));
+    await new Promise(resolve => setTimeout(resolve, 250));
+    writer.exec('ROLLBACK');
+    for (const result of await pages) {
+      if (result.status === 'rejected') throw result.reason;
+      assert.deepStrictEqual(result.value, expected);
+    }
+  } finally {
+    writer.close();
+  }
 });
 
 test('测试库审核：apply 写入 event，reject 只改状态', { skip }, async () => {
