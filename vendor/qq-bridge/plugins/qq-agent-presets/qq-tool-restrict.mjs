@@ -125,13 +125,29 @@ const LOCAL_EXECUTION_TOOLS = [
   'plugin_manager',
   //   ④ 无人值守的自我调度
   'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete',
+  // DSH 0.2.1/0.2.2 工具面对账：
+  //   dsh-base 默认注入工作目录工具；终端 / 会话历史检索 / 插件市场 / worktree / team 都是新口子
+  'working_directory',
+  'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',
+  'session_search', 'session_trace', 'session_event_read', 'session_event_search', 'session_event_trace',
+  'plugin_market', 'create_worktree', 'wait_agent',
   // 已装但当前未进 bundles 的插件（一旦加回就是新口子）
   'dev_mode_set', 'dev_mode_status', 'dev_mode_subagent',
 ]
 
+/**
+ * DSH 0.2.1 起改为按需安装的可选能力包工具。
+ * 默认安装不存在，但装上后必须被限制；扫描器用这一组区分「可选」和「拼写错误」。
+ */
+export const OPTIONAL_BUNDLE_TOOL_NAMES = Object.freeze([
+  'subagent_codex',
+  'subagent_claude_code',
+])
+
 const KNOWN_DANGEROUS_GLOBAL_TOOLS = [
   // 本地执行面（见上）
   ...LOCAL_EXECUTION_TOOLS,
+  ...OPTIONAL_BUNDLE_TOOL_NAMES,
   // dsh-super-injector / 开发注入器（0.1.7-rc.2 实测注册的全局工具）
   // 说明：这些名字是**运行时**才出现的（注入即注册、卸载即消失），所以只能尽力 restrict；
   // 真正的边界是下面的执行期白名单。

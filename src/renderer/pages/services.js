@@ -1,3 +1,11 @@
+function startAllTargets(snapshot) {
+  const statuses = new Map((snapshot?.services || []).map((item) => [item.id, item.state]));
+  const snowCanStart = ['running', 'stopped'].includes(statuses.get('snowluma'));
+  return (snapshot?.plan || []).filter((item) => !item.detectOnlyByDefault &&
+    statuses.get(item.id) === 'stopped' && (item.id !== 'bridge' || snowCanStart))
+    .sort((a, b) => a.order - b.order);
+}
+
 function servicesPage(snapshot) {
   const plan = snapshot.plan || [];
   const byId = Object.fromEntries((snapshot.services || []).map((item) => [item.id, item]));
@@ -5,14 +13,16 @@ function servicesPage(snapshot) {
   const safeMode = Boolean(state.info?.safeMode);
   const bridgeRunning = byId.bridge?.state === 'running';
   const snowRunning = byId.snowluma?.state === 'running';
-  const owned = (id) => Boolean(state.control?.records?.[id]);
   const steps = plan.map((item, index) => {
-    const state = byId[item.id] || { state: 'stopped', pid: null, ports: item.ports || [] };
-    const running = state.state === 'running';
+    const service = byId[item.id] || { state: 'unknown' };
     const dependencyBlocked = item.id === 'bridge' && !snowRunning;
-    const starting = state.state === 'starting';
-    const canStart = !running && !starting && controlOn && !dependencyBlocked;
-    const canStop = running && owned(item.id) && controlOn;
+    const canStart = service.state === 'stopped' && controlOn && !dependencyBlocked;
+    const canStop = service.owned && controlOn && Boolean(state.control?.records?.[item.id]);
+    const statusClass = service.state === 'running' ? 'state-running' : service.state === 'stopped' ? 'state-stopped' : 'state-degraded';
+    const statusLabel = service.state === 'starting' ? '待就绪' : stateText(service.state);
+    const endpoints = (service.endpoints || []).map(({ label, port, open, pid }) =>
+      `<span class="meta-pill"${pid ? ` title="监听进程 PID ${pid}"` : ''}>${esc(label)} :${port} · ${open ? '监听中' : '未监听'}</span>`
+    ).join('');
     return `
     <div class="flow-step">
       <div class="flow-index">
@@ -20,14 +30,15 @@ function servicesPage(snapshot) {
         ${index < plan.length - 1 ? '<i class="flow-line"></i>' : ''}
       </div>
       <div class="card flow-card">
-        <h4>${esc(item.name)} <span class="meta-pill">${esc(item.role)}</span>${item.detectOnlyByDefault ? '<span class="state-pill state-degraded" style="margin-left:8px">默认仅检测</span>' : ''}${owned(item.id) ? '<span class="meta-pill" style="color:var(--teal)">桌面启动</span>' : running ? '<span class="meta-pill">外部运行</span>' : ''}</h4>
+        <h4>${esc(item.name)} <span class="meta-pill">${esc(item.role)}</span> <span class="state-pill ${statusClass}">${statusLabel}</span>${service.owned ? ' <span class="meta-pill">管理器托管</span>' : service.instanceDetected ? ' <span class="meta-pill">未由管理器托管</span>' : ''}</h4>
         <p>${esc(item.notes)}</p>
+        ${service.detail ? `<p>${esc(service.detail)}</p>` : ''}
         <div class="service-meta" style="margin-top:9px">
-          ${(item.ports || []).map((p) => `<span class="meta-pill">:${p}</span>`).join('') || '<span class="meta-pill">动态端口</span>'}
-          ${state.pid ? `<span class="meta-pill">PID ${state.pid}</span>` : ''}
+          ${endpoints || (item.id === 'dsh' ? '<span class="meta-pill">动态端口未确认</span>' : '')}
+          ${service.pid ? `<span class="meta-pill">PID ${service.pid}</span>` : ''}
         </div>
         <div class="flow-actions">
-          <button class="btn primary" data-control-start="${item.id}" ${item.id === 'bridge' ? 'data-guide-target="bridge-start"' : ''} type="button" ${canStart ? '' : 'disabled'}${dependencyBlocked ? ' title="SnowLuma 未就绪：请先启动 SnowLuma"' : ''}>${starting ? '启动中…' : '启动'}</button>
+          <button class="btn primary" data-control-start="${item.id}" ${item.id === 'bridge' ? 'data-guide-target="bridge-start"' : ''} type="button" ${canStart ? '' : 'disabled'}${dependencyBlocked ? ' title="等待 SnowLuma 就绪"' : ''}>启动</button>
           <button class="btn" data-control-stop="${item.id}" type="button" ${canStop ? '' : 'disabled'}>停止</button>
           <button class="btn ghost" data-control-restart="${item.id}" type="button" ${canStop ? '' : 'disabled'}>重启</button>
         </div>
@@ -41,7 +52,7 @@ function servicesPage(snapshot) {
   const st = state.startupStatus;
   const orphanBridge = bridgeRunning && !snowRunning;
   const orphanHtml = orphanBridge
-    ? '<div class="notice danger">qq-bridge 正在运行，但 SnowLuma 未就绪（3000/3001 未全部监听）：QQ 不会正常收发。请先启动 SnowLuma；当前 bridge 会持续重连。</div>'
+    ? '<div class="notice danger">qq-bridge 已启动，正在等待 SnowLuma 网关就绪。网关恢复后，桥接会自动重连。</div>'
     : '';
   const startupHtml = st
     ? `<div class="notice">自启现状：qq-bridge 任务 ${st.qqBridge.enabled ? '已启用' : '已禁用'} · SnowLuma 启动项 ${st.snowlumaStartup.exists ? '存在' : '已移除'} · 管理器登录自启 ${st.managerAutostartReady ? '已注册' : '未注册'}。${(!st.originalAutostartDisabled || !st.managerAutostartReady) ? '重启后需要手动打开管理器并启动服务。' : ''}</div>`
@@ -61,11 +72,11 @@ function servicesPage(snapshot) {
       </section>`
     : '';
   const onlineCount = plan.filter((item) => byId[item.id]?.state === 'running').length;
-  const startable = plan.filter((item) => !item.detectOnlyByDefault && byId[item.id]?.state !== 'running').length;
+  const startable = startAllTargets(snapshot).length;
   const summary = `
     <div class="service-summary">
-      <div><span class="overview-eyebrow">当前状态</span><b>${onlineCount}/${plan.length} 在线</b><p>${onlineCount === plan.length ? '三件套完整，QQ 链路可用。' : '按依赖顺序启动，遇到失败先看对应卡片的提示。'}</p></div>
-      <button class="btn primary" id="control-start-all" type="button" ${controlOn && startable ? '' : 'disabled'}>${controlOn ? (startable ? '一键启动未运行服务' : '全部已启动') : '先启用真实控制'}</button>
+      <div><span class="overview-eyebrow">当前状态</span><b>${onlineCount}/${plan.length} 组件在线</b><p>${esc(snapshot.qq?.label || 'QQ 连接待确认')}${wd?.verdict !== 'ok' && wd ? ' · 桥接自动恢复需检查' : ''}</p></div>
+      <button class="btn primary" id="control-start-all" type="button" ${controlOn && startable ? '' : 'disabled'}>${controlOn ? (startable ? '一键启动未运行服务' : '暂无可启动服务') : '先启用真实控制'}</button>
     </div>`;
   return `
     ${summary}
@@ -86,7 +97,7 @@ function servicesPage(snapshot) {
     ${sentinelHtml}
     <div class="backup-toolbar">
       <button class="btn" id="control-preflight" type="button">首次操作预检</button>
-      <button class="btn" id="control-original" type="button" ${!bridgeRunning && controlOn ? '' : 'disabled'} title="仅在 qq-bridge 未运行时可用；由原启动器启动后，本软件不接管停止">用原启动方式启动 qq-bridge</button>
+      <button class="btn" id="control-original" type="button" ${byId.bridge?.state === 'stopped' && controlOn ? '' : 'disabled'} title="qq-bridge 停止时可用，由原启动器负责启动">用原启动方式启动 qq-bridge</button>
       <span class="backup-hint">预检只读：检查备份、进程身份、端口、watchdog 与原启动器</span>
     </div>
     ${preflightHtml}

@@ -1,9 +1,9 @@
-// Token 用量账本：把 DSH 会话事件里的 provider usage 落成「按会话 × 按回合」的可查明细，
+// Token 用量账本：把 DSH 会话事件与直连 API 返回的 usage 落成可查明细，
 // 并在读取时用价目表折算成金额。
 //
 // 为什么这样设计（三条约束决定了实现形态）：
 //
-// 1. **权威总量来自 DSH 的 tokenUsage 投影，不来自桥接自己累加。**
+// 1. **DSH 会话的权威总量来自 tokenUsage 投影。** 直连调用使用独立序列，避免被投影覆盖。
 //    `session/follow` 的 snapshot 帧带 `projections.values.tokenUsage`，是**整条会话日志**的
 //    累计桶（含桥接启动之前的历史）。桥接只补「基线之后」的增量，所以总量是精确的，
 //    不需要重放全部历史。
@@ -40,6 +40,40 @@ import {
 /** 采样键：同一回合同一步骤同一次重试只保留一条（后到覆盖先到）。 */
 function sampleKeyOf(sessionId, turn, step, retry) {
   return `${sessionId}|${turn}|${step}|${retry}`;
+}
+
+const DIRECT_CHANNELS = new Set(['fast-reply', 'fast-digest', 'fast-summary']);
+
+function channelOf(sessionId) {
+  const channel = /^direct:([^:]+):/.exec(sessionId)?.[1];
+  return DIRECT_CHANNELS.has(channel) ? channel : 'agent';
+}
+
+function countsAsTurn(sessionId) {
+  const channel = channelOf(sessionId);
+  return channel === 'agent' || channel === 'fast-reply';
+}
+
+function addChannelTotal(byChannel, channel, totalTokens, cost) {
+  const row = byChannel[channel] ??= { totalTokens: 0, cost: 0 };
+  row.totalTokens += totalTokens;
+  row.cost += cost;
+}
+
+export function normalizeChatCompletionUsage(usage) {
+  const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const input = count(usage?.prompt_tokens);
+  let cacheHit = count(usage?.prompt_cache_hit_tokens) ?? count(usage?.prompt_tokens_details?.cached_tokens);
+  const explicitMiss = count(usage?.prompt_cache_miss_tokens);
+  if (cacheHit === null) cacheHit = input === null || explicitMiss === null ? 0 : Math.max(0, input - explicitMiss);
+  if (input !== null) cacheHit = Math.min(cacheHit, input);
+  return {
+    cacheHit,
+    cacheMiss: explicitMiss ?? Math.max(0, (input ?? 0) - cacheHit),
+    cacheWrite: 0,
+    output: count(usage?.completion_tokens) ?? 0,
+    reasoning: count(usage?.completion_tokens_details?.reasoning_tokens) ?? 0
+  };
 }
 
 /**
@@ -445,6 +479,22 @@ export function createTokenLedger({
     return true;
   }
 
+  /** 为每个 QQ 会话的直连通道单独记账，正常走同一套查询、淘汰和落盘。 */
+  function ingestDirect({ key, channel, usage, model, provider, at } = {}) {
+    if (typeof key !== 'string' || !key || !DIRECT_CHANNELS.has(channel)) return false;
+    const buckets = normalizeChatCompletionUsage(usage);
+    if (totalTokensOf(buckets) === 0) return false;
+    const sessionId = `direct:${channel}:${key}`;
+    const seq = Math.max(retryAxis.get(sessionId)?.seq ?? 0, evicted.get(sessionId)?.maxSeq ?? 0) + 1;
+    sessionKeys.set(sessionId, key);
+    const recorded = ingestEvent({
+      sessionId, model, provider, at,
+      event: { type: 'assistant/message', seq, data: { turn: seq, step: 1, usage: buckets } }
+    });
+    if (recorded) retryAxis.set(sessionId, { turn: seq, step: 1, retry: 0, seq });
+    return recorded;
+  }
+
   /**
    * 摄入 `session/follow` snapshot 帧的投影基线（整条会话日志的权威累计桶）。
    * 语义：基线与「seq 大于 baseline.seq 的采样」相加才是会话总量。
@@ -539,6 +589,7 @@ export function createTokenLedger({
       if (!row) {
         row = {
           sessionId: s.sessionId,
+          channel: channelOf(s.sessionId),
           key: s.key,
           turn: s.turn,
           steps: 0,
@@ -577,6 +628,7 @@ export function createTokenLedger({
       unattributedCost: 0,
       attributedCost: 0,
       byTier: { peak: 0, off: 0 },
+      byChannel: {},
       turns: 0,
       steps: 0,
       estimated: false,
@@ -606,6 +658,7 @@ export function createTokenLedger({
         view.estimated ||= p.rates.estimated;
       }
       view.cost += cost;
+      addChannelTotal(view.byChannel, channelOf(sid), totalTokensOf(total), cost);
       if (entry) {
         for (const model of entry.models) models.add(model);
         for (const row of entry.turns.values()) {
@@ -613,7 +666,7 @@ export function createTokenLedger({
           if (!view.firstAt || row.startedAt < view.firstAt) view.firstAt = row.startedAt;
           if (row.endedAt > view.lastAt) view.lastAt = row.endedAt;
         }
-        view.turns += entry.turns.size;
+        if (countsAsTurn(sid)) view.turns += entry.turns.size;
       }
       // 能拆到具体某一轮的花费 = 所有采样的花费之和；差额是只剩累计值的历史。
       const attributed = entry?.allCost ?? 0;
@@ -635,7 +688,7 @@ export function createTokenLedger({
       const entry = index.get(sid);
       if (entry) rows.push(...entry.turns.values());
     }
-    rows.sort((a, b) => b.turn - a.turn || b.endedAt - a.endedAt);
+    rows.sort((a, b) => b.endedAt - a.endedAt || b.turn - a.turn);
     return rows;
   }
 
@@ -666,6 +719,7 @@ export function createTokenLedger({
       attributedCost: 0,
       unattributedCost: 0,
       byTier: { peak: 0, off: 0 },
+      byChannel: {},
       turns: 0,
       steps: 0,
       conversations: conversations.length,
@@ -678,6 +732,9 @@ export function createTokenLedger({
       totals.unattributedCost += c.unattributedCost;
       totals.byTier.peak += c.byTier.peak;
       totals.byTier.off += c.byTier.off;
+      for (const [channel, amount] of Object.entries(c.byChannel)) {
+        addChannelTotal(totals.byChannel, channel, amount.totalTokens, amount.cost);
+      }
       totals.turns += c.turns;
       totals.steps += c.steps;
       totals.estimated ||= c.estimated;
@@ -822,12 +879,12 @@ export function createTokenLedger({
       row.tier = row.tier === null || row.tier === p.rates.tier ? p.rates.tier : 'mixed';
       row.keys.add(keyOf(s.sessionId) ?? s.key ?? null);
       const turnId = `${s.sessionId}|${s.turn}`;
-      if (!rowTurnSeen[idx].has(turnId)) {
+      if (countsAsTurn(s.sessionId) && !rowTurnSeen[idx].has(turnId)) {
         rowTurnSeen[idx].add(turnId);
         row.turns += 1;
       }
       // 窗口级轮次：跨桶的同一回合只算一次（所以各桶 turns 之和 ≥ totals.turns）。
-      if (!turnSeen.has(turnId)) {
+      if (countsAsTurn(s.sessionId) && !turnSeen.has(turnId)) {
         turnSeen.add(turnId);
         totals.turns += 1;
       }
@@ -885,6 +942,7 @@ export function createTokenLedger({
         time: s.t,
         key: keyOf(s.sessionId) ?? s.key ?? null,
         sessionId: s.sessionId,
+        channel: channelOf(s.sessionId),
         turn: s.turn,
         step: s.step,
         retry: s.retry,
@@ -943,6 +1001,7 @@ export function createTokenLedger({
 
   return {
     ingestEvent,
+    ingestDirect,
     ingestBaseline,
     ingestSnapshotRecords,
     summary,

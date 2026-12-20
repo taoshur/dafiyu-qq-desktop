@@ -2557,13 +2557,14 @@ button:active:not(:disabled) {
     </section>
 <section id="section-usage" data-page="usage" class="card span-all">
       <h2 data-note="每 3 秒自动同步">令牌与花费</h2>
-      <div class="meta">数据来源是 DSH 会话事件里的 provider usage。<b>累计总量</b>取 <code>tokenUsage</code> 投影（整条会话日志的权威累计，含桥接启动前的历史）；<b>逐轮明细</b>由 <code>assistant/message</code> 的 usage 折叠而来，能追溯到多深取决于会话开场快照带回的历史条数。金额按 DeepSeek 官方价目表折算，区分高峰 / 空闲时段（高峰单价为空闲的 2 倍）。</div>
+      <div class="meta">智能体用量来自 DSH 会话，快通道用量来自直连 API 的回包。快通道包含快速回复、记忆整理和会话摘要，自启用记账后累计。金额按所配置的价目表折算。</div>
       <div class="overview-summary" id="usageSummary">
         <div class="metric"><span>总花费</span><strong id="metricUsageCost">—</strong><small id="metricUsageCostHint">读取中…</small></div>
         <div class="metric"><span>累计 token</span><strong id="metricUsageTokens">—</strong><small id="metricUsageTokensHint">输入 / 输出</small></div>
         <div class="metric"><span>缓存命中率</span><strong id="metricUsageHitRate">—</strong><small id="metricUsageHitHint">命中输入 ÷ 总输入</small></div>
         <div class="metric"><span>平均每轮</span><strong id="metricUsagePerTurn">—</strong><small id="metricUsagePerTurnHint">按已归属回合</small></div>
       </div>
+      <div class="meta" id="metricUsageChannelHint">读取通道用量…</div>
       <div class="row usage-controls">
         <button id="usageRefresh" class="small">刷新</button>
         <button id="usageClear" class="small danger">清空账本</button>
@@ -4885,24 +4886,30 @@ function renderUsageConversations(r) {
   }));
 }
 
+function usageChannelLabel(channel) {
+  const labels = { 'fast-reply': '快速回复', 'fast-digest': '记忆整理', 'fast-summary': '会话摘要' };
+  return Object.hasOwn(labels, channel) ? labels[channel] : '智能体';
+}
+
 function renderUsageTurns(r) {
   const box = document.getElementById('usageTurns');
   const scope = document.getElementById('usageTurnScope');
   const rows = r.turns || [];
   const sym = r.symbol || '¥';
   if (scope) {
-    scope.textContent = `${esc(r.key || '')} ｜ 共 ${rows.length} 轮可追溯 ｜ 已归属 ${usageMoney(r.attributedCost, sym)}`
+    scope.textContent = `${r.key || ''} ｜ ${rows.length} 条可追溯记录 ｜ 已归属 ${usageMoney(r.attributedCost, sym)}`
       + (Number(r.unattributedCost) > 0 ? ` ｜ 未逐轮归属 ${usageMoney(r.unattributedCost, sym)}` : '');
   }
   if (!rows.length) {
     box.innerHTML = '<span class="meta">该会话还没有可追溯的逐轮记录（只有累计值）。</span>';
     return;
   }
-  let html = '<table><tr><th class="num">轮次</th><th>结束时间</th><th class="num">步数</th><th class="num">未命中输入</th><th class="num">命中输入</th><th class="num">命中率</th><th class="num">输出</th><th class="num">花费</th><th>时段</th></tr>';
+  let html = '<table><tr><th class="num">序号</th><th>来源</th><th>结束时间</th><th class="num">步数</th><th class="num">未命中输入</th><th class="num">命中输入</th><th class="num">命中率</th><th class="num">输出</th><th class="num">花费</th><th>时段</th></tr>';
   for (const t of rows) {
     const b = t.buckets || {};
     html += '<tr>'
       + `<td class="num">#${esc(t.turn)}</td>`
+      + `<td>${usageChannelLabel(t.channel)}</td>`
       + `<td>${esc(usageTime(t.endedAt))}</td>`
       + `<td class="num">${usageNum(t.steps)}</td>`
       + `<td class="num">${usageNum(b.cacheMiss)}</td>`
@@ -4921,11 +4928,12 @@ function renderUsageRecent(r) {
   const list = r.entries || [];
   const sym = r.symbol || '¥';
   if (!list.length) { box.innerHTML = '<span class="meta">（空）</span>'; return; }
-  let html = '<table><tr><th>时间</th><th>会话</th><th class="num">轮</th><th class="num">步</th><th class="num">未命中</th><th class="num">命中</th><th class="num">输出</th><th class="num">花费</th><th>时段</th></tr>';
+  let html = '<table><tr><th>时间</th><th>会话</th><th>来源</th><th class="num">序号</th><th class="num">步</th><th class="num">未命中</th><th class="num">命中</th><th class="num">输出</th><th class="num">花费</th><th>时段</th></tr>';
   for (const e of list) {
     html += '<tr>'
       + `<td>${esc(usageTime(e.time))}</td>`
       + `<td>${esc(e.key || '未归属')}</td>`
+      + `<td>${usageChannelLabel(e.channel)}</td>`
       + `<td class="num">#${esc(e.turn)}</td>`
       + `<td class="num">${esc(e.step)}</td>`
       + `<td class="num">${usageNum(e.cacheMiss)}</td>`
@@ -4969,6 +4977,14 @@ async function refreshUsage() {
     document.getElementById('metricUsageCost').textContent = usageMoney(t.cost, sym);
     document.getElementById('metricUsageCostHint').textContent =
       `高峰 ${usageMoney(t.byTier?.peak, sym)} ｜ 空闲 ${usageMoney(t.byTier?.off, sym)}`;
+    const channels = t.byChannel || {};
+    const fast = Object.entries(channels).filter(([channel]) => channel.startsWith('fast-'))
+      .reduce((sum, [, row]) => ({
+        cost: sum.cost + (Number(row.cost) || 0),
+        totalTokens: sum.totalTokens + (Number(row.totalTokens) || 0)
+      }), { cost: 0, totalTokens: 0 });
+    document.getElementById('metricUsageChannelHint').textContent =
+      `智能体 ${usageMoney(channels.agent?.cost, sym)} / ${usageNum(channels.agent?.totalTokens)} token ｜ 快通道 ${usageMoney(fast.cost, sym)} / ${usageNum(fast.totalTokens)} token`;
     document.getElementById('metricUsageTokens').textContent = usageNum(t.totalTokens);
     document.getElementById('metricUsageTokensHint').textContent =
       `输入 ${usageNum(t.inputTokens)} ｜ 输出 ${usageNum(b.output)}`;

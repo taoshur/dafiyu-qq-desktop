@@ -31,7 +31,7 @@ function setupPage() {
       </section>
     </div>
     <div class="backup-toolbar" style="margin-top:14px">
-      <button class="btn primary" id="setup-wizard" type="button">打开步骤向导</button>
+      <button class="btn primary" id="setup-wizard" type="button">打开安装与迁移向导</button>
       <button class="btn" id="setup-refresh" type="button" ${state.setup.busy ? 'disabled' : ''}>刷新检测</button>
       <span class="backup-hint">${state.setup.error ? esc(state.setup.error) : '只读取状态；不会显示密码或令牌内容'}</span>
     </div>`;

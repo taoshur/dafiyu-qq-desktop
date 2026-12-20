@@ -15,6 +15,7 @@ function createDouyinService({
   memory,
   share,
   executor = null,
+  commentReader = null,
   activityLog = null,
   social = null,
   shareQueue = null,
@@ -77,12 +78,14 @@ function createDouyinService({
       douyinShared: 0,
       queued: 0,
       comments: 0,
+      commentsRead: 0,
       dms: 0,
       skipped: {},
       items: [],
       errors: []
     };
     let commentFailures = 0;
+    let collected = false;
     try {
       if (trigger !== 'manual') runLimiter.take('run', maxRuns, now);
       if (shareQueue && config.share.enabled && config.share.ownerQQ) {
@@ -91,7 +94,14 @@ function createDouyinService({
           summary.shared += drained.sent;
         } catch { /* queue remains for next run */ }
       }
-      const raw = await collector.collect({ limit: config.collector.maxCandidates });
+      const raw = await collector.collect({
+        limit: config.collector.maxCandidates,
+        report: ({ fetched, sourcesFailed }) => {
+          summary.fetched = fetched;
+          summary.sourcesFailed = sourcesFailed;
+        }
+      });
+      collected = true;
       summary.collected = Array.isArray(raw) ? raw.length : 0;
       const normalized = (Array.isArray(raw) ? raw : []).map(normalizeFinding);
       const kept = [];
@@ -106,18 +116,30 @@ function createDouyinService({
       const fresh = dedupeFindings(kept, seen);
       fresh.sort((a, b) => b.score - a.score);
       summary.kept = fresh.length;
+      if (kept.length > fresh.length) summary.skipped.duplicate = kept.length - fresh.length;
       for (const finding of fresh) {
         let decision;
         try {
           decision = await judge.judge(finding, evidencePackage(finding));
+          if (typeof decision?.worth !== 'boolean') throw new Error('内容判断未返回有效结果');
         } catch (error) {
           summary.errors.push(`judge:${String(error?.message || error).slice(0, 120)}`);
           continue;
         }
         summary.judged += 1;
-        if (!decision || decision.worth !== true) continue;
+        if (decision.worth !== true) continue;
         if (Number(decision.confidence) < config.judge.minConfidence) continue;
         summary.worth += 1;
+        if (commentReader && config.collector.includeComments && config.collector.maxComments > 0) {
+          try {
+            const read = await commentReader.read({ awemeId: finding.awemeId, url: finding.url, limit: config.collector.maxComments });
+            finding.comments = Array.isArray(read.comments) ? read.comments : [];
+            summary.commentsRead += 1;
+          } catch (error) {
+            summary.errors.push(`comments:${String(error?.message || error).slice(0, 120)}`);
+            finding.comments = [];
+          }
+        }
         const item = {
           awemeId: finding.awemeId,
           title: finding.title,
@@ -127,6 +149,7 @@ function createDouyinService({
           category: decision.category,
           confidence: decision.confidence,
           reason: decision.reason,
+          comments: Array.isArray(finding.comments) ? finding.comments.length : 0,
           remembered: false,
           shared: false
         };
@@ -244,14 +267,26 @@ function createDouyinService({
         }
       }
       seen.save?.();
+      if (summary.worth) summary.outcome = 'findings';
+      else if (summary.kept && !summary.judged) summary.outcome = 'judge-failed';
+      else if (summary.judged) summary.outcome = 'no-findings';
+      else if (summary.collected || summary.fetched) summary.outcome = 'filtered';
+      else summary.outcome = 'empty-feed';
+
       lastRunAt = now;
       lastSummary = summary;
+      if (summary.outcome === 'judge-failed') {
+        lastError = '内容判断全部失败';
+        return { ok: false, reason: lastError, summary };
+      }
       return { ok: true, summary };
     } catch (error) {
       lastError = error;
+      summary.outcome = collected ? 'run-failed' : 'collector-failed';
       summary.errors.push(String(error?.message || error).slice(0, 200));
+      lastRunAt = now;
       lastSummary = summary;
-      return { ok: false, reason: 'run-failed', summary, error: lastError.message };
+      return { ok: false, reason: collected ? '值班未完成' : '采集失败', summary, error: lastError.message };
     } finally {
       running = false;
     }

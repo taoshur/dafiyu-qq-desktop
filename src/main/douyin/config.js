@@ -14,7 +14,9 @@ const DEFAULT_CONFIG = Object.freeze({
     maxRunsPerDay: 8
   },
   collector: {
-    maxCandidates: 20
+    maxCandidates: 20,
+    includeComments: true,
+    maxComments: 8
   },
   filters: {
     minDurationSeconds: 12,
@@ -54,6 +56,8 @@ const DEFAULT_CONFIG = Object.freeze({
     maxCommentsPerDay: 0,
     maxDmsPerDay: 0,
     dmPollSeconds: 10,
+    mentionPollSeconds: 60,
+    maxMentionRepliesPerDay: 10,
     commentMention: {
       enabled: false,
       nick: '',
@@ -117,7 +121,9 @@ function normalizeConfig(input = {}) {
       maxRunsPerDay: asNumber(schedule.maxRunsPerDay, DEFAULT_CONFIG.schedule.maxRunsPerDay, { min: 0, max: 100, integer: true })
     },
     collector: {
-      maxCandidates: asNumber(collector.maxCandidates, DEFAULT_CONFIG.collector.maxCandidates, { min: 1, max: 100, integer: true })
+      maxCandidates: asNumber(collector.maxCandidates, DEFAULT_CONFIG.collector.maxCandidates, { min: 1, max: 100, integer: true }),
+      includeComments: asBoolean(collector.includeComments, DEFAULT_CONFIG.collector.includeComments),
+      maxComments: asNumber(collector.maxComments, DEFAULT_CONFIG.collector.maxComments, { min: 0, max: 20, integer: true })
     },
     filters: {
       minDurationSeconds: asNumber(filters.minDurationSeconds, DEFAULT_CONFIG.filters.minDurationSeconds, { min: 0, max: 600, integer: true }),
@@ -169,6 +175,8 @@ function normalizeConfig(input = {}) {
       maxCommentsPerDay: asNumber(writes.maxCommentsPerDay, DEFAULT_CONFIG.writes.maxCommentsPerDay, { min: 0, max: 100, integer: true }),
       maxDmsPerDay: asNumber(writes.maxDmsPerDay, DEFAULT_CONFIG.writes.maxDmsPerDay, { min: 0, max: 100, integer: true }),
       dmPollSeconds: asNumber(writes.dmPollSeconds, DEFAULT_CONFIG.writes.dmPollSeconds, { min: 5, max: 300, integer: true }),
+      mentionPollSeconds: asNumber(writes.mentionPollSeconds, DEFAULT_CONFIG.writes.mentionPollSeconds, { min: 30, max: 600, integer: true }),
+      maxMentionRepliesPerDay: asNumber(writes.maxMentionRepliesPerDay, DEFAULT_CONFIG.writes.maxMentionRepliesPerDay, { min: 0, max: 50, integer: true }),
       commentMention: {
         enabled: asBoolean(writes.commentMention?.enabled, DEFAULT_CONFIG.writes.commentMention.enabled),
         nick: asString(writes.commentMention?.nick).trim(),

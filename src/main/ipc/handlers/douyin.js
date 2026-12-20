@@ -1,7 +1,7 @@
 'use strict';
 
 function registerDouyinHandlers(router, { runtime, log }) {
-  router.handle('douyin:status', async () => runtime.status());
+  router.handle('douyin:status', async (_event, payload) => runtime.status({ checkSession: payload?.checkSession === true }));
   router.handle('douyin:config-save', async (_event, payload) => runtime.saveConfig(payload?.config || {}));
   router.handle('douyin:run', async () => {
     const result = await runtime.runOnce();

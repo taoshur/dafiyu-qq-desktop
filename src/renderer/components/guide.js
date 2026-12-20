@@ -9,7 +9,7 @@ const GUIDE_STEPS = Object.freeze([
     page: 'overview',
     selector: '[data-guide-target="overview-status"]',
     title: '先看三个服务',
-    body: '绿色表示在线。SnowLuma 是 QQ 网关，DSH 是智能体宿主，qq-bridge 负责收发消息。三个都绿色，QQ 链路才算完整。'
+    body: '绿色表示组件在线。SnowLuma 是 QQ 网关，DSH 是智能体宿主，qq-bridge 负责收发消息。QQ 账号连接状态单独显示在上面。'
   },
   {
     page: 'overview',
@@ -35,7 +35,7 @@ const GUIDE_STEPS = Object.freeze([
     selector: '[data-guide-target="memory-nav"]',
     waitFor: '[data-guide-target="memory-nav"]',
     title: '看看长期记忆',
-    body: '这里能看到大肥鱼记住的事。点击「长期记忆」继续。'
+    body: '这里能看到大肥鱼记住的事。点击「记忆」继续。'
   },
   {
     page: 'memory',

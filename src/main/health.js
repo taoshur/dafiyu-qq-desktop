@@ -5,6 +5,9 @@ const net = require('node:net');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { readProjectConfig } = require('./paths');
+const { readBridgeStatus, qqReadiness } = require('./bridge-readiness');
+const { getSingingStatus } = require('./singing');
+const { listProcessDetails, verifyProcess, samePath, commandMatchesSignature } = require('./proc');
 
 function tcpProbe(port, host = '127.0.0.1', timeoutMs = 700) {
   return new Promise((resolve) => {
@@ -20,7 +23,8 @@ function tcpProbe(port, host = '127.0.0.1', timeoutMs = 700) {
     socket.once('connect', () => finish(true));
     socket.once('timeout', () => finish(false));
     socket.once('error', () => finish(false));
-    socket.connect(port, host);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) finish(false);
+    else socket.connect(port, host);
   });
 }
 
@@ -49,40 +53,45 @@ async function listProcesses(maxAgeMs = 3000) {
   return list;
 }
 
-async function netstatListeners() {
-  const { stdout } = await run('netstat', ['-ano', '-p', 'tcp']);
+async function readListeners() {
+  const { ok, stdout } = await run('netstat', ['-ano', '-p', 'tcp']);
   const byPort = new Map();
   for (const line of stdout.split(/\r?\n/)) {
     const m = line.match(/^\s*TCP\s+(\S+):(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i);
     if (!m) continue;
     const host = m[1];
-    if (!['127.0.0.1', '0.0.0.0', '[::1]', '[::]'].includes(host)) continue;
+    if (host !== '127.0.0.1' && host !== '0.0.0.0') continue;
     const port = Number(m[2]);
     const pid = Number(m[3]);
-    if (!byPort.has(port)) byPort.set(port, pid);
+    if (host === '127.0.0.1' || !byPort.has(port)) byPort.set(port, pid);
   }
-  return byPort;
+  return { ok, byPort };
 }
 
-let dshCache = { at: 0, result: null };
-async function discoverDshPort(listeners, maxAgeMs = 5000) {
-  if (Date.now() - dshCache.at < maxAgeMs && dshCache.result) return dshCache.result;
-  const candidates = [...listeners.keys()].filter((port) => port > 1024 && ![3000, 3001, 3080, 3100].includes(port));
-  // 并行探测，避免逐个 600ms 串行等待（最坏会拖慢整个首屏）。
-  const matches = await Promise.all(candidates.slice(0, 60).map(async (port) => {
+async function netstatListeners() {
+  return (await readListeners()).byPort;
+}
+
+let dshCache = { at: 0, key: '', result: null };
+async function discoverDshPort(listeners, maxAgeMs = 5000, processStarts = []) {
+  const candidates = [...listeners.entries()].sort(([a], [b]) => b - a);
+  if (!candidates.length) return null;
+  const key = JSON.stringify([candidates, processStarts]);
+  if (key === dshCache.key && Date.now() - dshCache.at < maxAgeMs) return dshCache.result;
+  const matches = await Promise.all(candidates.map(async ([port, pid]) => {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(400), redirect: 'manual' });
-      const body = await res.text();
-      if (res.status === 401 && /dsh web authentication required/i.test(body)) {
-        return { port, pid: listeners.get(port) || null };
+      if (res.status === 401 && /dsh web authentication required/i.test(await res.text())) {
+        return { port, pid };
       }
+      await res.body?.cancel();
     } catch {
       /* 忽略不可探测端口 */
     }
     return null;
   }));
-  const found = matches.filter(Boolean).sort((a, b) => b.port - a.port)[0] || null;
-  dshCache = { at: Date.now(), result: found };
+  const found = matches.find(Boolean) || null;
+  dshCache = { at: Date.now(), key, result: found };
   return found;
 }
 
@@ -159,78 +168,123 @@ function envChecks(settings, projectCfg, runtime = {}) {
   return checks;
 }
 
-async function buildSnapshot(settings, { mockMode = true } = {}) {
+function summarizeServices(settings, { details, records, portStates, dshPort, bridgeStatus, lockPid }) {
+  const processByPid = new Map((details || []).map((item) => [item.pid, item]));
+  const listeningProcess = (endpoint) => processByPid.get(endpoint.pid);
+  const ownedRoot = (id) => verifyProcess(records[id], details || []).ok ? processByPid.get(records[id].pid) : null;
+  const belongsTo = (item, root) => Boolean(item && root && (
+    item.pid === root.pid || (item.parentPid === root.pid && item.startMs >= root.startMs)
+  ));
+  const service = (id, state, detail, instance, endpoints, root, related = []) => ({
+    id,
+    state,
+    detail,
+    pid: instance?.pid ?? root?.pid ?? null,
+    ports: endpoints.map(({ port }) => port),
+    endpoints,
+    owned: Boolean(root && related.every((item) => belongsTo(item, root))),
+    instanceDetected: Boolean(instance || root)
+  });
+
+  const [http, ws, webui, consoleEndpoint, relay] = portStates;
+  const snowRoot = ownedRoot('snowluma');
+  const snowProcesses = [http, ws, webui].filter(({ open }) => open).map(listeningProcess);
+  const snowExe = path.join(settings.snowlumaRoot, 'node.exe');
+  const isSnow = (item) => samePath(item?.exe, snowExe) && commandMatchesSignature(item.cmdline, 'index.mjs');
+  const snowProc = snowProcesses.find(isSnow);
+  const snowUnverified = snowProcesses.some((item) => !isSnow(item));
+  const splitSnow = http.open && ws.open && http.pid !== ws.pid;
+  const snowResult = snowUnverified ? ['degraded', '有端口在监听，尚未确认全部属于当前 SnowLuma']
+    : splitSnow ? ['degraded', 'HTTP 和 WebSocket 由不同进程监听']
+      : http.open && ws.open ? ['running', 'OneBot v11 · HTTP 和 WebSocket 已就绪']
+        : http.open || ws.open ? ['degraded', 'OneBot HTTP 和 WebSocket 尚未全部就绪']
+          : webui.open ? ['starting', 'WebUI 在线 · 等待 QQ 登录或 OneBot 端口就绪']
+            : snowRoot ? ['starting', '进程已启动 · 等待监听端口']
+              : details ? ['stopped', '未检测到 SnowLuma 监听'] : ['unknown', '暂时无法读取本机进程'];
+
+  const dshRoot = ownedRoot('dsh');
+  const dshProcess = (details || []).find((item) => item.pid === dshPort?.pid)
+    || (details || []).find((item) => samePath(item.exe, settings.dshExe));
+  const dshResult = dshPort ? ['running', 'Web 接口已就绪']
+    : dshProcess ? ['starting', '桌面进程已启动 · Web 接口待确认']
+      : details ? ['stopped', '未检测到 DeepSeek Harness'] : ['unknown', '暂时无法读取本机进程'];
+  const dshEndpoints = dshPort ? [{ label: 'Web', port: dshPort.port, open: true, pid: dshPort.pid }] : [];
+
+  const bridgeRoot = ownedRoot('bridge');
+  const isBridge = (item) => commandMatchesSignature(item?.cmdline, 'bridge.js');
+  const lockProc = processByPid.get(lockPid);
+  const bridgeLock = isBridge(lockProc) ? lockProc : null;
+  const bridgeProc = listeningProcess(consoleEndpoint);
+  const relayProc = listeningProcess(relay);
+  const consoleConflict = Boolean(bridgeLock && consoleEndpoint.pid && bridgeLock.pid !== consoleEndpoint.pid);
+  const consoleVerified = Boolean(consoleEndpoint.open && bridgeStatus && isBridge(bridgeProc) && !consoleConflict);
+  const relaySignature = commandMatchesSignature(relayProc?.cmdline, 'dsh-port-proxy.mjs');
+  const relayReady = relay.open && relaySignature && bridgeProc?.parentPid > 0 &&
+    bridgeProc.parentPid === relayProc.parentPid;
+  const bridgeResult = consoleVerified
+    ? relayReady ? ['running', '控制台和 DSH 中继已就绪']
+      : ['degraded', relay.open ? '控制台已验证 · DSH 中继归属待确认' : '控制台已验证 · DSH 中继未监听']
+    : consoleEndpoint.open ? ['degraded', consoleConflict
+      ? '控制台监听进程与桥接锁不一致' : '控制台端口已占用 · 桥接状态未验证']
+      : relay.open && !relaySignature ? ['degraded', 'DSH 中继端口已占用 · 监听进程归属待确认']
+        : relay.open || bridgeLock || bridgeRoot ? ['starting', '检测到进程或中继端口 · 等待控制台就绪']
+          : details ? ['stopped', '未检测到桥接控制台或 DSH 中继'] : ['unknown', '暂时无法读取本机进程'];
+  const bridgeInstance = consoleVerified ? bridgeProc : bridgeLock;
+  const bridgeRelated = [consoleEndpoint, relay].filter(({ open }) => open).map(listeningProcess);
+  if (bridgeLock && !consoleEndpoint.open) bridgeRelated.push(bridgeLock);
+
+  return [
+    { ...service('snowluma', ...snowResult, snowProc, [http, ws, webui], snowRoot, snowProcesses), name: 'SnowLuma', role: 'QQ 网关' },
+    { ...service('dsh', ...dshResult, dshProcess, dshEndpoints, dshRoot, dshProcess ? [dshProcess] : []), name: 'DeepSeek Harness', role: '智能体宿主' },
+    { ...service('bridge', ...bridgeResult, bridgeInstance, [consoleEndpoint, relay], bridgeRoot, bridgeRelated), name: 'qq-bridge', role: '消息桥接', consoleVerified }
+  ];
+}
+
+async function buildSnapshot(settings, { mockMode = true, records = {} } = {}) {
   const started = Date.now();
   const projectCfg = readProjectConfig(settings.repoRoot);
   const ports = projectCfg.ports || { snowlumaHttp: 3000, snowlumaWs: 3001, dshRelay: 3080, console: 3100 };
 
-  const [httpOpen, wsOpen, relayOpen, consoleOpen, webuiOpen, listeners, processes, nodeVersion] = await Promise.all([
-    tcpProbe(ports.snowlumaHttp),
-    tcpProbe(ports.snowlumaWs),
-    tcpProbe(ports.dshRelay),
-    tcpProbe(ports.console),
-    tcpProbe(5099),
-    netstatListeners(),
-    listProcesses(),
+  const lockPid = readLockPid(settings.repoRoot);
+  const expectedPorts = [
+    ['HTTP', ports.snowlumaHttp], ['WebSocket', ports.snowlumaWs], ['WebUI', 5099],
+    ['控制台', ports.console], ['DSH 中继', ports.dshRelay]
+  ];
+  const [openStates, listeners, nodeVersion] = await Promise.all([
+    Promise.all(expectedPorts.map(([, port]) => tcpProbe(port))),
+    readListeners(),
     systemNodeVersion()
   ]);
 
-  const dshPort = relayOpen ? (await discoverDshPort(listeners)) : (await discoverDshPort(listeners));
-  const dshProc = processes.find((p) => /DeepSeek Harness\.exe$/i.test(p.name)) || null;
-
-  const lockPid = readLockPid(settings.repoRoot);
-  const lockAlive = lockPid ? processes.some((p) => p.pid === lockPid) : false;
-  const consolePid = listeners.get(ports.console) || null;
-  const snowlumaPid = listeners.get(ports.snowlumaHttp) || listeners.get(5099) || null;
-
-  const bridgeState = consoleOpen ? 'running' : lockAlive ? 'starting' : 'stopped';
-  const snowlumaState = httpOpen && wsOpen ? 'running'
-    : httpOpen || wsOpen ? 'degraded'
-      : webuiOpen ? 'starting' : 'stopped';
-  const dshState = dshProc ? 'running' : dshPort ? 'running' : 'stopped';
-
-  const services = [
-    {
-      id: 'snowluma',
-      name: 'SnowLuma',
-      role: 'QQ 网关',
-      state: snowlumaState,
-      pid: snowlumaPid,
-      ports: [ports.snowlumaHttp, ports.snowlumaWs],
-      detail: snowlumaState === 'running' ? 'OneBot v11 · HTTP + WS 在线' : snowlumaState === 'degraded' ? '只有一个端口在线' : snowlumaState === 'starting' ? 'WebUI 5099 在线，等待 QQ 登录（登录后 3000/3001 才会就绪）' : '未检测到监听端口',
-      owned: false
-    },
-    {
-      id: 'dsh',
-      name: 'DeepSeek Harness',
-      role: '智能体宿主',
-      state: dshState,
-      pid: (dshPort && dshPort.pid) || (dshProc ? dshProc.pid : null),
-      ports: dshPort ? [dshPort.port] : [],
-      detail: dshProc
-        ? `桌面应用在线${dshPort ? ` · 动态端口 ${dshPort.port}` : ' · 端口待发现'}`
-        : dshPort ? `Web 端口 ${dshPort.port} 在线` : '未检测到 DSH 实例',
-      owned: false
-    },
-    {
-      id: 'bridge',
-      name: 'qq-bridge',
-      role: '消息桥接',
-      state: bridgeState,
-      pid: consolePid || lockPid,
-      ports: [ports.console, ports.dshRelay],
-      detail: bridgeState === 'running'
-        ? `控制台在线${lockPid ? ` · 锁 PID ${lockPid}` : ''}`
-        : bridgeState === 'starting' ? '锁存在但控制台未就绪' : '未运行',
-      owned: false
-    }
-  ];
+  const portStates = expectedPorts.map(([label, port], index) => ({
+    label, port, open: openStates[index], pid: openStates[index] ? listeners.byPort.get(port) || null : null
+  }));
+  const pids = [...new Set([
+    ...portStates.map(({ pid }) => pid), lockPid,
+    ...Object.values(records).map((record) => record?.pid)
+  ].filter(Boolean))];
+  const consoleOpen = portStates[3].open;
+  const [details, bridgeStatus] = await Promise.all([
+    listeners.ok ? listProcessDetails({ pids, imageName: path.basename(settings.dshExe), timeoutMs: 3000 }).catch(() => null) : null,
+    consoleOpen ? readBridgeStatus(settings.repoRoot, ports.console) : null
+  ]);
+  const dshCandidates = (details || []).filter((item) => samePath(item.exe, settings.dshExe));
+  const dshIds = new Set(dshCandidates.map(({ pid }) => pid));
+  const dshListeners = new Map([...listeners.byPort].filter(([, pid]) => dshIds.has(pid)));
+  const dshStarts = dshCandidates.map(({ startMs }) => startMs).sort((a, b) => a - b);
+  const dshPort = await discoverDshPort(dshListeners, 5000, dshStarts);
+  const services = summarizeServices(settings, { details, records, portStates, dshPort, bridgeStatus, lockPid });
+  const dshProc = dshCandidates.find((item) => item.pid === dshPort?.pid) || dshCandidates[0];
+  const trustedBridgeStatus = services.find(({ id }) => id === 'bridge').consoleVerified ? bridgeStatus : null;
+  const qq = qqReadiness(trustedBridgeStatus, consoleOpen);
 
   return {
     at: Date.now(),
     elapsedMs: Date.now() - started,
     mockMode,
     services,
+    qq,
+    singing: getSingingStatus(settings.repoRoot, trustedBridgeStatus, qq),
     ports,
     dsh: {
       process: dshProc ? { pid: dshProc.pid, name: dshProc.name } : null,
@@ -247,4 +301,4 @@ async function buildSnapshot(settings, { mockMode = true } = {}) {
   };
 }
 
-module.exports = { buildSnapshot, tcpProbe, listProcesses, netstatListeners, discoverDshPort, readLockPid, fileInfo, envChecks };
+module.exports = { buildSnapshot, summarizeServices, tcpProbe, listProcesses, netstatListeners, discoverDshPort, readLockPid, fileInfo, envChecks };

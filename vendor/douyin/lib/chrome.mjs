@@ -87,8 +87,13 @@ export async function pickPort() {
   const forced = Number(process.env.IM_CDP_PORT || 0)
   if (forced) return forced
 
-  const remembered = Number(readRuntime().cdpPort || 0)
-  if (remembered && await cdpAlive(remembered)) return remembered
+  const rt = readRuntime()
+  // 扫码登录窗口用的是 qrPort；老 runtime.json 可能只有 qrPort。
+  // 只认 cdpPort 会误以为没有浏览器，另起 headless 又撞 profile 锁。
+  const remembered = Number(rt.cdpPort || 0)
+  const qrPort = Number(rt.qrPort || 0)
+  const candidates = [remembered, qrPort].filter((p) => p > 0)
+  for (const p of candidates) if (await cdpAlive(p)) { writeRuntime({ cdpPort: p }); return p }
 
   // ③ 扫一遍：有没有已经活着的 CDP（可能是别的脚本起的）
   for (let p = 9334; p < 9334 + 40; p++) {
@@ -185,22 +190,31 @@ export async function ensureChrome({ url = 'https://www.douyin.com/' } = {}) {
  * 连上页面，返回 { send, ev, close, port }。
  * `ev(expr)` 在页面里求值并返回值 —— 大部分脚本只用得到这个。
  */
-export async function connectPage(port, { targetId } = {}) {
+export async function connectPage(port, { targetId, signal } = {}) {
   const usePort = Number(port) || (await pickPort())
-  const list = await (await fetch(`http://127.0.0.1:${usePort}/json/list`)).json()
+  const list = await (await fetch(`http://127.0.0.1:${usePort}/json/list`, { signal })).json()
   const page = targetId ? list.find((t) => t.id === targetId)
     : list.find((t) => t.type === 'page' && String(t.url).includes('douyin'))
       || list.find((t) => t.type === 'page')
   if (!page) throw new Error('没有可用的 page target（Chrome 起来了吗？）')
 
+  signal?.throwIfAborted()
   const ws = new WebSocket(page.webSocketDebuggerUrl)
+  const closeSocket = () => { try { ws.close() } catch { /* socket already closed */ } }
+  signal?.addEventListener('abort', closeSocket, { once: true })
   let id = 0
   const pend = new Map()
   const listeners = new Map()
   await new Promise((res, rej) => {
     ws.addEventListener('open', res, { once: true })
     ws.addEventListener('error', () => rej(new Error('连不上 CDP WebSocket')), { once: true })
+    ws.addEventListener('close', () => rej(new Error('浏览器连接在打开前关闭')), { once: true })
   })
+  ws.addEventListener('close', () => {
+    signal?.removeEventListener('abort', closeSocket)
+    for (const { rej } of pend.values()) rej(new Error('浏览器连接已关闭'))
+    pend.clear()
+  }, { once: true })
   ws.addEventListener('message', (e) => {
     let m; try { m = JSON.parse(e.data) } catch { return }
     if (m.id && pend.has(m.id)) {
@@ -210,6 +224,7 @@ export async function connectPage(port, { targetId } = {}) {
     for (const fn of listeners.get(m.method) || []) Promise.resolve(fn(m.params)).catch(() => {})
   })
   const send = (method, params = {}) => new Promise((res, rej) => {
+    if (ws.readyState !== WebSocket.OPEN) return rej(new Error('浏览器连接已关闭'))
     const mid = ++id; pend.set(mid, { res, rej })
     ws.send(JSON.stringify({ id: mid, method, params }))
   })
@@ -222,6 +237,7 @@ export async function connectPage(port, { targetId } = {}) {
     return r.result?.value
   }
 
+  signal?.removeEventListener('abort', closeSocket)
   return {
     send, ev, port: usePort,
     on: (method, fn) => {
@@ -236,6 +252,34 @@ export async function connectPage(port, { targetId } = {}) {
 /** 一步到位：确保 Chrome + 连上页面。脚本里最常用这个。 */
 export async function openPage(opts = {}) {
   const { port, status, browser } = await ensureChrome(opts)
+  if (opts.isolated && opts.useTargetEndpoint) {
+    // Use the browser endpoint so a stalled existing tab cannot block creation.
+    const origin = 'http://127.0.0.1:' + port
+    const signal = opts.signal
+    signal?.throwIfAborted()
+    const response = await fetch(origin + '/json/new?about:blank', {
+      method: 'PUT', signal
+    })
+    if (!response.ok) throw new Error('浏览器无法创建独立作品页')
+    const target = await response.json()
+    if (!target.id) throw new Error('浏览器未返回独立作品页 ID')
+    const closeTarget = async () => {
+      const result = await fetch(origin + '/json/close/' + encodeURIComponent(target.id), {
+        signal: AbortSignal.timeout(2500)
+      })
+      await result.body?.cancel()
+    }
+    try {
+      const page = await connectPage(port, { targetId: target.id, signal })
+      return { ...page, status, browser, close: async () => {
+        page.close()
+        await closeTarget()
+      } }
+    } catch (error) {
+      await closeTarget().catch(() => {})
+      throw error
+    }
+  }
   if (opts.isolated) {
     // 评论操作独占一个页面，避免复用 DSH 正在编辑或分享的页面。
     const control = await connectPage(port)

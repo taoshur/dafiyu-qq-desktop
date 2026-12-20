@@ -36,12 +36,12 @@ test('fact extraction stores inferred relative day in candidate', () => {
   ensureExtractSchema(db);
   const sentAt = shanghaiAt(0, 8);
   const validated = validateExtraction({
-    facts: [{ attr: '运动会安排', value: '明天开运动会，没有报项目，相当于放假', subject_qq: '2608855988', category: 'plan', kind: 'temporal' }],
+    facts: [{ attr: '运动会安排', value: '明天开运动会，没有报项目，相当于放假', subject_qq: '1234567890', category: 'plan', kind: 'temporal' }],
     events: []
-  }, { convKey: 'private:2608855988', defaultHappenedAt: sentAt });
+  }, { convKey: 'private:1234567890', defaultHappenedAt: sentAt });
   assert.equal(new Date(validated.facts[0].happenedAt).toISOString(), '2026-10-30T04:00:00.000Z');
   assert.equal(validated.facts[0].timePrecision, 'day');
-  writeExtraction(db, { batchKey: 'b1', convKey: 'private:2608855988', ids: [999999], rows: [{ seq: 1 }] }, validated, { observeOnly: true });
+  writeExtraction(db, { batchKey: 'b1', convKey: 'private:1234567890', ids: [999999], rows: [{ seq: 1 }] }, validated, { observeOnly: true });
   const row = db.prepare("SELECT happened_at,time_precision FROM memory_candidates WHERE value LIKE '%运动会%'").get();
   assert.equal(new Date(row.happened_at).toISOString(), '2026-10-30T04:00:00.000Z');
   assert.equal(row.time_precision, 'day');

@@ -18,7 +18,7 @@ const RUNTIME_ENTRIES = [
 
 function sourceCandidates() {
   const list = [
-    path.join(process.resourcesPath || '', 'SnowLuma'),
+    ...(process.resourcesPath ? [path.join(process.resourcesPath, 'SnowLuma')] : []),
     path.join(__dirname, '..', '..', 'vendor', 'SnowLuma')
   ];
   return [...new Set(list.filter(Boolean))];
@@ -29,7 +29,7 @@ function hasRuntime(root) {
 }
 
 /**
- * Install the SnowLuma runtime bundled with the manager on first run.
+ * Install the SnowLuma runtime only after an explicit new-install choice.
  * config/, data/ and logs/ are deliberately excluded: they contain QQ login state
  * and private user data, and must never be copied from the build machine.
  */
@@ -37,6 +37,9 @@ function provisionBundledSnowLuma(targetRoot, { log = () => {} } = {}) {
   const target = String(targetRoot || '').trim();
   if (!target) return { ok: false, reason: 'SnowLuma 路径为空' };
   if (hasRuntime(target)) return { ok: true, skipped: true, target };
+  if (fs.existsSync(target) && (!fs.statSync(target).isDirectory() || fs.readdirSync(target).length)) {
+    return { ok: false, reason: '目录已有内容但运行文件不完整，请先检查原安装或选择空目录。' };
+  }
   const source = sourceCandidates().find(hasRuntime);
   if (!source) return { ok: false, reason: '安装包未包含 SnowLuma 运行包' };
   try {
@@ -44,7 +47,7 @@ function provisionBundledSnowLuma(targetRoot, { log = () => {} } = {}) {
     for (const name of RUNTIME_ENTRIES) {
       const from = path.join(source, name);
       if (!fs.existsSync(from)) continue;
-      fs.cpSync(from, path.join(target, name), { recursive: true, force: true });
+      fs.cpSync(from, path.join(target, name), { recursive: true, force: false, errorOnExist: true });
     }
     log('component', `bundled SnowLuma runtime copied: ${source} -> ${target}`);
     return { ok: true, copied: true, source, target };

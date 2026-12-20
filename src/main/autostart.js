@@ -31,8 +31,10 @@ const realBackend = {
     const safe = String(name).replace(/'/g, "''");
     const script = [
       '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
-      `$t = Get-ScheduledTask -TaskName '${safe}' -ErrorAction Stop`,
-      `$i = Get-ScheduledTaskInfo -TaskName '${safe}' -ErrorAction SilentlyContinue`,
+      '$ProgressPreference = "SilentlyContinue"',
+      `$t = Get-ScheduledTask -TaskPath '\\' -ErrorAction Stop | Where-Object { $_.TaskName -eq '${safe}' }`,
+      'if (!$t) { \'{"missing":true}\'; return }',
+      '$i = $t | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue',
       '$trigger = $t.Triggers | Select-Object -First 1',
       '[pscustomobject]@{',
       '  name = $t.TaskName',
@@ -44,18 +46,11 @@ const realBackend = {
       '  lastRun = if ($i -and $i.LastRunTime) { $i.LastRunTime.ToString("o") } else { "" }',
       '} | ConvertTo-Json -Compress'
     ].join('\n');
-    let raw;
-    try {
-      raw = (await runPowershell(script, 8000)).trim();
-    } catch (error) {
-      const message = String(error.message || '');
-      if (/denied|拒绝访问/i.test(message)) throw new Error(message);
-      return null;
-    }
-    if (!raw) return null;
+    const raw = (await runPowershell(script, 12000)).trim();
     let data;
-    try { data = JSON.parse(raw); } catch { return null; }
-    if (!data || !data.name) return null;
+    try { data = JSON.parse(raw); } catch { throw new Error('无法解析计划任务查询结果'); }
+    if (data?.missing === true) return null;
+    if (data?.name !== name) throw new Error('查询未返回唯一且匹配的计划任务');
     const trigger = /Logon/i.test(data.trigger) ? 'ONLOGON'
       : /Boot/i.test(data.trigger) ? 'BOOT'
         : /Time/i.test(data.trigger) ? 'TIME' : 'UNKNOWN';

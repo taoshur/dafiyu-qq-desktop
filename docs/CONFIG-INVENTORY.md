@@ -69,7 +69,7 @@ QQ / SnowLuma 的登录凭据、cookie、accessToken
 | qqbridge 示例 | `<QQ_BRIDGE>\config.example.json` | 字段结构参考，不含用户密钥 |
 | qqbridge 角色 | `<QQ_BRIDGE>\roles\*.md` | 角色卡 |
 | qqbridge 状态 | `<QQ_BRIDGE>\state` | 数据库、日志、token，不要编辑 |
-| SnowLuma | `C:\SnowLuma` | QQ 运行时；安装包首次运行自动部署，已存在则保留 |
+| SnowLuma | `C:\SnowLuma` | QQ 运行时；确认全新安装后部署，已有完整运行文件时复用 |
 | SnowLuma 配置 | `C:\SnowLuma\config\*.json` | WebUI、OneBot、外观 |
 | SnowLuma 数据 | `C:\SnowLuma\data` | 消息/身份数据库，不要手工编辑 |
 | SnowLuma 日志 | `C:\SnowLuma\logs` | 排障用 |
@@ -93,7 +93,7 @@ DSH_PROFILE = %USERPROFILE%\.dsh\profiles\desktop
 <安装目录>\resources\SnowLuma
 ```
 
-管理器首次启动时，如果 `snowlumaRoot` 不存在运行文件，会把内置运行包复制到：
+用户确认全新安装后，如果 `snowlumaRoot` 为空目录或目录尚未创建，内置运行包会复制到下列位置。
 
 ```text
 C:\Users\<用户>\SnowLuma

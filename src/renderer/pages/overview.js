@@ -1,55 +1,64 @@
 function overview(snapshot) {
+  const services = snapshot.services || [];
+  const qq = snapshot.qq;
+  const qqReady = qq?.state === 'ready';
+  const onlineCount = services.filter((service) => service.state === 'running').length;
+  const needsLogin = qq?.needsLogin || (!qqReady && services.some((service) => service.id === 'snowluma' && service.state === 'starting'));
+  const next = needsLogin ? ['embed', '打开 QQ 登录']
+    : qq?.state === 'degraded' ? ['logs', '查看运行日志'] : ['services', '查看服务'];
   const mem = state.memoryOverview;
-  const memCfg = snapshot.config?.memory || {};
   const counts = mem?.counts || {};
-  const memState = mem?.error ? '读取失败' : mem?.exists ? (mem.integrity === 'ok' ? '正常' : '需检查') : '未连接';
-  const qqState = snapshot.services?.find((s) => s.id === 'snowluma')?.state === 'running' && snapshot.services?.find((s) => s.id === 'bridge')?.state === 'running' ? '链路在线' : '链路不完整';
-  const uptime = Number(state.info?.uptimeSec);
-  const uptimeText = Number.isFinite(uptime) ? `${Math.floor(uptime / 3600)}h ${Math.floor((uptime % 3600) / 60)}m` : '—';
+  const memoryState = mem?.error ? '读取失败' : mem?.exists ? (mem.integrity === 'ok' ? '正常' : '需检查') : '未连接';
   const memErrors = (mem?.failures || [])
-    .filter((item) => Date.now() - Number(item.updated_at || 0) < 24 * 3600 * 1000)
-    .slice(0, 2);
-  const serviceList = snapshot.services || [];
-  const onlineCount = serviceList.filter((item) => item.state === 'running').length;
-  const allOnline = serviceList.length > 0 && onlineCount === serviceList.length;
-  const banner = `
-    <section class="overview-banner ${allOnline ? 'is-ok' : 'is-warn'}">
-      <div>
-        <span class="overview-eyebrow">当前状态</span>
-        <b>${allOnline ? '三件套已在线' : `${onlineCount}/${serviceList.length || 3} 在线，需要处理`}</b>
-        <p>${allOnline ? 'QQ 链路正常。需要管理服务时打开「服务」。' : '先看服务页，确认哪个服务和端口没有就绪。'}</p>
-      </div>
-      <button class="btn ${allOnline ? '' : 'primary'}" id="overview-next" type="button">${allOnline ? '查看服务' : '去处理问题'}</button>
-    </section>`;
-  const checklist = `
-    <div class="newbie-bar">
-      <span class="newbie-label">新手清单</span>
-      <button class="btn" data-open-page="env" type="button">1. 检查环境</button>
-      <button class="btn" data-open-page="services" type="button">2. 启动服务</button>
-      <button class="btn" data-open-page="memory" type="button">3. 审核记忆</button>
-      <button class="btn" data-open-page="backups" type="button">4. 创建备份</button>
-      <button class="btn ghost" id="overview-guide" type="button">看手把手教程</button>
-    </div>`;
+    .filter((item) => Date.now() - Number(item.updated_at || 0) < 24 * 3600 * 1000).slice(0, 2);
+  const singing = snapshot.singing;
+  const bili = state.bili.status;
+  const douyin = state.douyin.status;
+  const setup = state.setup.status;
+  const showSetup = !onboardingDismissed() && !(setup?.webuiInitialized && setup?.bridgeTokenReady);
+
   return `
-    ${banner}
-    ${checklist}
-    ${hero(snapshot)}
-    <div class="section-title"><h3>服务状态</h3><span>SnowLuma → DSH → qq-bridge</span></div>
-    <div class="grid grid-3" data-guide-target="overview-status">${(snapshot.services || []).map(serviceCard).join('')}</div>
-    <div class="grid grid-4 memory-stats" style="margin-top:18px">
-      <section class="card stat"><span>QQ 连接</span><b class="${qqState === '链路在线' ? 'ok' : 'warn'}">${qqState}</b><small>SnowLuma + bridge</small></section>
-      <section class="card stat"><span>长期记忆</span><b class="${memState === '正常' ? 'ok' : 'warn'}">${memState}</b><small>${counts.facts || 0} 条事实 / ${counts.events || 0} 条事件 / ${counts.pending || 0} 条待确认</small></section>
-      <section class="card stat"><span>数据库完整性</span><b class="${mem?.integrity === 'ok' ? 'ok' : 'warn'}">${esc(mem?.integrity === 'ok' ? '正常' : mem?.integrity || '—')}</b><small>观察模式${mem?.observeOnly ? '开启' : '关闭'} · ${fmtSize(mem?.file?.size)}</small></section>
-      <section class="card stat"><span>模型 / 运行时长</span><b style="font-size:15px">${esc(mem?.model || memCfg.model || '—')}</b><small>桌面已运行 ${uptimeText}</small></section>
-    </div>
-    ${memErrors.length ? `<div class="notice">近 24 小时抽取失败：${memErrors.map((x) => `${new Date(Number(x.updated_at)).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })} · ${esc(x.conv_key || '未知会话')} · ${esc(String(x.last_error || '').slice(0, 80))}（第 ${x.attempts || 0} 次）`).join('；')}</div>` : ''}
-    <div class="grid grid-2" style="margin-top:18px">
+    <section class="overview-banner ${qqReady ? 'is-ok' : 'is-warn'}" aria-label="QQ 状态">
+      <div>
+        <h3><i class="dot ${qqReady ? 'ok' : 'warn'}" aria-hidden="true"></i>${esc(qq?.label || 'QQ 连接待确认')}</h3>
+        <p>${onlineCount}/${services.length || 3} 个组件在线</p>
+      </div>
+      <button class="btn ${qqReady ? '' : 'primary'}" id="overview-next" data-open-page="${next[0]}" type="button">${next[1]}</button>
+    </section>
+    <section class="overview-services" data-guide-target="overview-status" aria-label="服务状态">
+      ${services.map(serviceCard).join('')}
+    </section>
+    ${showSetup ? `<div class="newbie-bar">
+      <span class="newbie-label">首次设置</span>
+      <button class="btn" data-open-page="setup" type="button">打开设置向导</button>
+      <button class="btn ghost" id="overview-guide" type="button">查看使用教程</button>
+    </div>` : ''}
+    <section class="card overview-items" aria-label="记忆与活动">
+      <div class="overview-item">
+        <div><h3>长期记忆</h3><p>${mem?.exists ? `${counts.pending || 0} 条待确认 · ${counts.facts || 0} 条事实 · ${counts.events || 0} 条事件` : memoryState}</p></div>
+        <button class="btn" data-open-page="memory" type="button">${counts.pending ? '审核记忆' : '查看记忆'}</button>
+      </div>
+      <div class="overview-item">
+        <div><h3>平台活动</h3>${douyin?.lastRunAt ? `<p>抖音上次值班 ${esc(fmtTime(douyin.lastRunAt))}</p>` : ''}</div>
+        <div class="overview-item-actions">
+          <button class="btn" data-open-page="douyin" type="button">抖音</button>
+          <button class="btn" data-open-page="bilibili" type="button">B站${bili?.counts?.unread ? ` · ${esc(bili.counts.unread)} 未读` : ''}</button>
+        </div>
+      </div>
+      ${singing && singing.state !== 'off' ? `<div class="overview-item">
+        <div><h3>翻唱</h3><p>${esc(singing.failure || singing.label)}${singing.missing?.length ? ` · 缺少 ${esc(singing.missing.join('、'))}` : ''}${singing.failure && singing.lastAt ? ` · ${esc(fmtTime(singing.lastAt))}` : ''}</p></div>
+        <button class="btn" data-open-page="singing" type="button">打开曲库</button>
+      </div>` : ''}
+    </section>
+    ${memErrors.length ? `<div class="notice">近 24 小时抽取失败：${memErrors.map((item) => `${esc(fmtTime(item.updated_at))} · ${esc(String(item.last_error || '').slice(0, 80))}`).join('；')}</div>` : ''}
+    <div class="grid grid-2 overview-diagnostics">
       <section class="card panel">
-        <div class="section-title"><h3>体检摘要</h3><span>完整项在「环境检查」</span></div>
+        <div class="section-title"><h3>体检摘要</h3><button class="btn ghost" data-open-page="env" type="button">环境检查</button></div>
         <div class="env-mini">${envMini(snapshot)}</div>
+        <p class="service-detail">记忆库${esc(memoryState)}${mem?.exists ? ` · 观察模式${mem.observeOnly ? '开启' : '关闭'}` : ''} · 检测耗时 ${esc(snapshot.elapsedMs || 0)} ms</p>
       </section>
       <section class="card panel">
-        <div class="section-title"><h3>桥接最近日志</h3><span>只读</span></div>
+        <div class="section-title"><h3>桥接最近日志</h3><button class="btn ghost" data-open-page="logs" type="button">运行日志</button></div>
         <pre class="log-preview" id="recent-log">读取中…</pre>
       </section>
     </div>`;
@@ -109,17 +118,28 @@ function wizardPasswordRules(password) {
 }
 
 function closeWizard({ dismiss = true } = {}) {
+  if (state.wizard.migration?.applying) return;
+  state.wizard.migration = null;
   state.wizard.open = false;
   state.wizard.password = '';
   state.wizard.password2 = '';
   state.wizard.error = null;
   if (dismiss) {
     try { localStorage.setItem('dafiyu.onboarding.dismissed.v1', '1'); } catch { /* ignore */ }
+    // 不只依赖 renderer localStorage：更新/清缓存后仍会重复弹出。
+    // 同步写进桌面设置，下次启动直接读取。
+    try {
+      state.settings = { ...(state.settings || {}), onboardingDismissed: true };
+      api.settingsSave(state.settings).catch(() => {});
+    } catch { /* ignore */ }
   }
   renderWizard();
+  if (state.page === 'overview') render();
 }
 
 async function openWizard(step = 0) {
+  if (state.wizard.migration?.applying) return;
+  state.wizard.migration = { stage: 'choice' };
   state.wizard.open = true;
   state.wizard.step = step;
   state.wizard.busy = true;
@@ -195,6 +215,7 @@ function renderWizard() {
   if (!root) return;
   if (!state.wizard.open) { root.innerHTML = ''; return; }
   const w = state.wizard;
+  if (w.migration) { renderMigration(root, w.migration); return; }
   const s = w.status;
   const step = w.step;
   const total = 5;
@@ -229,6 +250,9 @@ function renderWizard() {
       <p class="wizard-p">${s?.snowlumaOnline ? '5099 已在线，可以现在登录。' : '如果还没有在线，请先在服务页启动 SnowLuma；首次登录可能需要在页面里完成。'}</p>
       <button class="btn primary" data-wizard-open-embed type="button">打开 SnowLuma 登录页</button>
       <p class="wizard-p">登录后请立即在 SnowLuma 里改成自己的密码。完成后点“下一步”继续配置 bridge。</p>`;
+  } else if (step === 3 && s?.bridgeInstalled === false) {
+    body = '<p class="wizard-p">这个目录还没有 QQ Bridge。在「环境安装」中选择空目录安装内置组件，完成后可回到「首次设置」查看连接状态。</p>' +
+      '<button type="button" class="btn primary" data-migrate="environment">去环境安装</button>';
   } else if (step === 3) {
     body = `
       <p class="wizard-p">qq-bridge 控制台需要令牌，但本机令牌会自动生成，内嵌控制台也会自动注入；你不需要手动输入。</p>
@@ -237,13 +261,13 @@ function renderWizard() {
       <button class="btn" data-wizard-start-bridge type="button" ${s?.controlEnabled && !w.busy ? '' : 'disabled'}>启动 qq-bridge</button>`;
   } else {
     body = `
-      <p class="wizard-p">首次设置完成。之后可以直接从桌面启动，不需要再重复这些步骤。</p>
+      <p class="wizard-p">设置步骤已结束。请核对以下状态，缺少的组件可到「环境安装」中补齐。</p>
       <ul class="wizard-list">
         <li>SnowLuma：${s?.webuiInitialized ? '已初始化' : '仍需设置'}</li>
         <li>qq-bridge 令牌：${s?.bridgeTokenReady ? '已生成' : '待首次启动生成'}</li>
       </ul>`;
   }
-  const canNext = step === 0 || step === 2 || step === 3 || (step === 1 && Boolean(s?.webuiInitialized));
+  const canNext = step !== 1 || Boolean(s?.webuiInitialized);
   const nextLabel = step === total - 1 ? '完成' : '下一步';
   root.innerHTML = `
     <div class="wizard-backdrop" data-wizard-backdrop>
@@ -258,7 +282,7 @@ function renderWizard() {
         <footer class="wizard-foot">
           <button class="btn ghost" data-wizard-close type="button">稍后再说</button>
           <div class="wizard-nav">
-            ${step > 0 ? '<button class="btn" data-wizard-back type="button">上一步</button>' : ''}
+            ${step > 0 ? '<button class="btn" data-wizard-back type="button">上一步</button>' : '<button class="btn" data-migrate="back" type="button">返回安装选择</button>'}
             ${step === 1 && !s?.webuiInitialized
               ? `<button class="btn primary" data-wizard-start-snow type="button" ${s?.controlEnabled && !w.busy ? '' : 'disabled'}>设置并启动 SnowLuma</button>`
               : `<button class="btn primary" data-wizard-next type="button" ${canNext && !w.busy ? '' : 'disabled'}>${nextLabel}</button>`}
@@ -268,12 +292,18 @@ function renderWizard() {
     </div>`;
 }
 
+function onboardingDismissed() {
+  if (state.settings?.onboardingDismissed) return true;
+  try { return localStorage.getItem('dafiyu.onboarding.dismissed.v1') === '1'; }
+  catch { return false; }
+}
+
 async function maybeOpenWizard() {
-  let dismissed = false;
-  try { dismissed = localStorage.getItem('dafiyu.onboarding.dismissed.v1') === '1'; } catch { /* ignore */ }
-  if (dismissed) return;
+  if (onboardingDismissed()) return;
   try {
     const status = await api.setupStatus();
-    if (!status.webuiInitialized || !status.bridgeTokenReady) openWizard(0);
+    state.setup.status = status;
+    if (state.page === 'overview') render();
+    if (!onboardingDismissed() && !state.wizard.open) openWizard(0);
   } catch { /* 状态读取失败时不要挡住主界面 */ }
 }

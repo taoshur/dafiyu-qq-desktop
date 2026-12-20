@@ -8,9 +8,10 @@ const path = require('node:path');
 
 const { createPaths } = require('../src/main/paths');
 
-const REPO_ROOT = process.env.DAFIYU_REPO_ROOT || path.resolve(__dirname, '..', '..', 'qq-bridge');
+const REPO_ROOT = process.env.DAFIYU_REPO_ROOT || path.resolve(__dirname, '..', 'vendor', 'qq-bridge');
 const skip = fs.existsSync(path.join(REPO_ROOT, 'src', 'memory', 'db.js')) ? false : '需要 qq-bridge 源码（设置 DAFIYU_REPO_ROOT）';
 const { memoryStatus, listMemory, getCandidate, initTestDb, reviewCandidate } = require('../src/main/memory');
+const memoryRepository = require('../src/main/domain/memory/repository');
 
 function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dafiyu-memory-ui-'));
@@ -43,6 +44,20 @@ test('隔离测试库：初始化、状态、候选、证据', { skip }, async (
   assert.equal(detail.candidate.id, 1);
   assert.ok(detail.evidence.length >= 1);
   assert.match(detail.evidence[0].text, /合成消息/);
+});
+
+test('后台查询保留练习库状态与分页结果', { skip }, async () => {
+  const { settings, paths } = setup();
+  await initTestDb({ settings, paths });
+  const options = { settings, paths, mode: 'test', type: 'candidates', limit: 1, offset: 1 };
+  const [status, list] = await Promise.all([
+    memoryRepository.status(options),
+    memoryRepository.list(options)
+  ]);
+  assert.equal(status.dbPath, paths.memoryTestDb);
+  assert.equal(status.integrity, 'ok');
+  assert.deepStrictEqual(status.counts, memoryStatus(options).counts);
+  assert.deepStrictEqual(list, structuredClone(listMemory(options)));
 });
 
 test('测试库审核：apply 写入 event，reject 只改状态', { skip }, async () => {

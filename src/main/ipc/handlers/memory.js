@@ -6,6 +6,7 @@ const { listDeadLetters, retryDeadLetter } = require('../../memory');
 const { unlockProductionReview, reviewProductionCandidate, listAudit, editConfirmed, createConfirmed, deleteConfirmed, restoreConfirmed, reviewGrowthCandidate, listChangeAudit } = require('../../memory-review');
 const { memoryDbPath } = require('../../memory');
 const { previewMaiBotImport, importMaiBot } = require('../../maibot-import');
+const { inspect: inspectQqbridgeMemory, importQqbridgeMemory } = require('../../qqbridge-memory-import');
 const path = require('node:path');
 const memorySettings = require('../../memory-settings');
 
@@ -140,6 +141,37 @@ function registerMemoryHandlers(router, { paths, getSettings, log }) {
       backupDir: paths.stateDir
     });
     log('memory', `maibot import imported=${result.imported} duplicates=${result.duplicates} skipped=${result.skipped} table=${result.table}`);
+    return result;
+  });
+
+  router.handle('memory:qqbridge-pick', async () => {
+    const { dialog } = require('electron');
+    const result = await dialog.showOpenDialog({
+      title: '选择旧 qqbridge 的 memory.db',
+      properties: ['openFile'],
+      filters: [
+        { name: 'qqbridge 记忆数据库', extensions: ['db', 'sqlite', 'sqlite3'] },
+        { name: '所有文件', extensions: ['*'] }
+      ]
+    });
+    if (result.canceled || !result.filePaths?.[0]) return { ok: false, cancelled: true };
+    return { ok: true, path: path.resolve(result.filePaths[0]) };
+  });
+
+  router.handle('memory:qqbridge-preview', async (_event, payload) => {
+    return inspectQqbridgeMemory(String(payload?.sourcePath || ''));
+  });
+
+  router.handle('memory:qqbridge-import', async (_event, payload) => {
+    if (payload?.confirm !== true) throw new Error('导入 qqbridge 记忆库需要确认');
+    const settings = getSettings();
+    const targetPath = memoryMode(payload) === 'test' ? paths.memoryTestDb : memoryDbPath(settings);
+    const result = importQqbridgeMemory({
+      sourcePath: String(payload?.sourcePath || ''),
+      targetPath,
+      backupDir: paths.stateDir
+    });
+    log('memory', `qqbridge import facts=${result.counts?.facts ?? '?'} events=${result.counts?.events ?? '?'} backup=${result.backupPath || 'none'}`);
     return result;
   });
 

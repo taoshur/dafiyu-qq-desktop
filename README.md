@@ -1,48 +1,74 @@
 # 大肥鱼桌面控制中心
 
+在 Windows 11 上管理 **SnowLuma、QQ Bridge 和 DeepSeek Harness（DSH）**。可以查看 QQ 连接状态、管理长期记忆和日记，也可以按需配置翻唱、本地绘图与抖音值班。
 
-Windows 11 上的 QQ 机器人桌面控制台，用于管理 **SnowLuma + qq-bridge + DeepSeek Harness（DSH）** 三件套。
+**[下载 v1.3.0 安装包 · Windows x64](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v1.3.0/Dafiyu-Control-Center-Setup.exe)**　[发布页与校验文件](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v1.3.0)　[版本说明](docs/RELEASE-1.3.0.md)　[翻唱配置](engines/singing/README.md)
 
-> 本项目是基于 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge) 的二次创作，不是 qq-bridge 官方项目。
-> 上游代码与文档以 MIT 许可发布；本仓库保留其版权与许可声明，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+> 已经用过 SnowLuma 和 QQ Bridge？安装控制中心后选 **接入已有机器人**。先核对原目录和记忆记录数，再决定是否更新桥接。单独安装控制中心不会替换原来的 QQ Bridge 代码。
 
-> 安装包内置 SnowLuma 运行包（不是其 TypeScript 源码），首次运行会复制到用户目录；DSH 仍需单独安装。qq-bridge 以 MIT 源码形式内置在安装包中。
-> 它只是一个独立的外壳：状态检测、受控启停、日志、备份、Memory V3 + V4 浏览与审核、MaiBot 记忆导入、服务网页内嵌和首次设置向导。
+本项目基于 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge) 独立开发。上游 QQ Bridge 保留 MIT 许可，控制中心限非商业使用。详见[项目许可](LICENSE)和[第三方声明](THIRD_PARTY_NOTICES.md)。
 
-## 下载安装包
+## 第一次打开选哪一项
 
-- **最新 Release**：https://github.com/taoshur/dafiyu-qq-desktop/releases/latest
-- **v1.2.3 直接下载**：
-  https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v1.2.3/Dafiyu-Control-Center-Setup.exe
-- 大小：153,655,234 字节
-- SHA256：
-  ```text
-  363CB8F42B863F04DD74CAF137E1033B6F0C285034643ADE796DC2843B682352
-  ```
+![安装向导中的全新安装、接入已有机器人和升级已有大肥鱼三个入口](docs/images/setup-130.png)
 
-> 安装包未签名，Windows SmartScreen 可能提示；安装包内置 SnowLuma 运行包，首次运行会复制到 `~/SnowLuma`（已存在则跳过）。DSH 仍需单独安装并配置。
+| 你的情况 | 选择 | 确认后会做什么 |
+| --- | --- | --- |
+| 这台电脑还没有机器人 | **全新安装** | 把内置 SnowLuma 运行文件复制到空目录。完整安装会直接复用，目录非空且缺少运行文件时停止复制。之后到「环境安装」单独安装 QQ Bridge。 |
+| 已经能用 QQ 聊天，想保留原配置和记忆 | **接入已有机器人** | 查找已有组件。选择「保留原版接入」后，控制中心保存选择的路径，继续使用原文件和数据库。 |
+| 想让旧版 QQ Bridge 使用新版功能 | **升级已有大肥鱼** | 先展示版本和文件差异。点击「备份并升级」才会备份并替换清单中的桥接代码。 |
 
-### 安装包附带内容
+如果更新管理器后没有弹出向导，原先保存的路径仍然有效。需要重新选择时，打开 **设置 → 首次设置 → 打开安装与迁移向导**。
 
-安装包内含：
+### 原来的记忆在哪
 
-- SnowLuma 2.4.0 运行包（`index.mjs`、`client`、`native`、`node.exe`、EULA/PRIVACY）
-- qq-bridge 源码
-- 管理器本体
+1. 在向导中核对 SnowLuma、QQ Bridge 和 DSH 的位置。组件可以分布在不同盘。自动查找范围有限，没找到时点「选择文件夹查找」，选原安装目录或它的上级目录。
+2. 点「核对数据」，检查 QQ Bridge 版本、记忆库路径和记录数。默认位置是 `<QQ Bridge 目录>\state\memory.db`。旧配置指定了 `socialV2.memory.dbPath` 时，以实际配置为准。
+3. 选「保留原版接入」，再到 **记忆 → 长期记忆 → 真实记忆（只读）** 核对记录，到「服务」确认 QQ 登录是否仍然有效。
 
-安装包不包含：
+> **如果记忆显示为空，请先检查路径。** 「导入旧 qqbridge 记忆库」会用所选快照替换目标库，不会合并两份记忆。原目录还在时，直接接入即可。确需恢复时，请先停用相关服务并另行备份当前数据。
 
-- 构建机器的 `SnowLuma/config`、`SnowLuma/data`、`SnowLuma/logs`
-- QQ 登录态或聊天记录
-- DSH 安装包
+### 更新前先看文件清单
 
-首次运行管理器时，如果 `~/SnowLuma` 不存在，会自动复制内置运行包；已存在则保留用户现有目录。
+- 向导使用内置 QQ Bridge `0.2.0-r4-custom.9`。遇到同版、更高版本、无法比较的定制版或缺少新版依赖时，可保留原版接入。
+- 升级清单中的本地代码改动会被替换。先停止外部启动的桥接。控制中心托管且正在运行的桥接会短暂停机，原本已停止的桥接保持停止。
+- 升级备份放在 `<QQ Bridge 目录>\state\component-backup-*`，包含将被替换的旧文件。`.migration` 子目录保存清单、原配置、角色和已识别的记忆库快照。**备份可能含凭据，请勿公开上传。**
+- 校验失败时会尝试恢复原代码和运行状态。个人数据不会自动回写。SnowLuma、DSH、音色模型和曲库需另行备份。详见[回退与恢复说明](docs/RELEASE-1.3.0.md)。
 
-> 源码构建安装包前，需要把官方 SnowLuma Windows 运行包解压到 `vendor/SnowLuma`。该运行时目录不提交到 Git；正式安装包会包含它。
+## 全新安装
 
-> 上游 SnowLuma 仓库已闭源，管理器不再提供 SnowLuma 在线组件更新；安装包内置固定的 SnowLuma 2.4.0 运行包，后续需要更新时应手动替换运行目录。
+1. 从发布页下载 `Dafiyu-Control-Center-Setup.exe` 和 `SHA256SUMS.txt`。安装包未签名，可在下载目录运行以下命令，将结果与清单中安装包那一行逐字核对。
 
-## 最近更新
+   ```powershell
+   Get-FileHash -Algorithm SHA256 -LiteralPath .\Dafiyu-Control-Center-Setup.exe
+   ```
+
+2. 安装并打开控制中心，选择「全新安装」，确认目标目录。按向导设置 SnowLuma WebUI 密码，在本机完成 QQ 登录。
+3. 准备 Node.js 22.13.0 或更高版本和 npm，推荐 Node.js 24。在 **设置 → 环境安装** 中为 QQ Bridge 选择空目录。程序会复制内置源码并联网安装 npm 依赖。
+4. 单独安装并初始化 DSH，按[最小配置清单](#最小配置清单)填写账号、模型、访问权限和连接配置。首次使用先核对允许私聊的账号和群。
+5. 在「服务」检查 SnowLuma、DSH 和 QQ Bridge。需要控制中心代为启停时，再开启真实服务控制。配置遇到问题可查看[首次登录说明](docs/FIRST-RUN-CREDENTIALS.md)及[环境安装指南](docs/ENVIRONMENT-INSTALL.md)。
+
+安装包内含控制中心、SnowLuma 2.4.0 官方运行包、QQ Bridge 源码、抖音辅助工具和可选翻唱源码。DSH、个人登录状态、聊天记录、私人音色、歌曲和模型权重由用户自行准备。单独的 `qq-bridge-0.2.0-r4-custom.9.zip` 供组件更新使用，首次安装不需要手动解压它。
+
+## 点歌与翻唱
+
+打开侧栏的 **翻唱**，可以搜索本地曲库、试听参考音、生成翻唱、回听成品，设置 QQ 默认发送方式。修改 QQ 点歌设置后重启 QQ Bridge 生效。
+
+- **普通独唱**默认用两遍 Seed-VC 转换，按全曲选择音区。检测到合唱、异常音域或手动移调时走兼容流程。未标注的合唱可能识别不准，原录音的咬字与音质仍会影响结果。
+- **私聊点歌**支持同名歌曲选版。默认可以发语音，也可补发音频文件。
+- **首次配置**需把安装目录中的 `resources\singing` 复制到独立可写目录，准备有使用权的参考音、模型和本地推理环境。当前实现依赖支持 CUDA 的 NVIDIA 显卡，分轨还需要 Vulkan。完整清单和试唱命令见[翻唱引擎指南](engines/singing/README.md)。
+
+翻唱默认关闭，普通聊天不需要上述推理环境。若接入旧版桥接后提示缺少翻唱接口，请先在安装与迁移向导中检查 QQ Bridge 版本。
+
+## v1.3.0 还有哪些变化
+
+- 增加本地绘图接口，需另行配置绘图服务和模型。
+- 改进抖音提及回复、视频评论上下文和诊断。
+- 将记忆查询移到后台，调整服务就绪检查与状态刷新。
+
+<details>
+<summary>查看历史版本更新记录</summary>
+
 
 - **1.2.3**：管理器原生抖音值班；真实推荐流、Memory V4 直接事件、QQ/抖音分享、联系人、自动回私信、页面接口评论
 - **1.2.1**：安装包内置 SnowLuma 运行包；移除已闭源的 SnowLuma 在线更新
@@ -78,8 +104,12 @@ Windows 11 上的 QQ 机器人桌面控制台，用于管理 **SnowLuma + qq-bri
 - **0.6.0**：安装包内置带 Memory V3 的 qq-bridge 源码
 - **0.5.1**：安装失败可复制排查提示词；管理器版本升级
 
+</details>
+
 ## 功能
 
+- **安装与迁移**支持原样接入、升级文件预览、记忆库核对与代码回退。
+- **翻唱**提供本地曲库、试听、翻唱任务和 QQ 发送设置。
 - **总览**：三件套端口/进程状态、QQ 链路、Memory V3/V4 计数、数据库完整性、模型、运行时长
 - **服务管理**：按 SnowLuma → DSH → qq-bridge 顺序启动；只停止本软件启动且身份校验通过的进程
 - **启动与恢复**：登录自启、机器人自启、异常自动恢复三个互相独立的开关，默认关闭
@@ -96,7 +126,7 @@ Windows 11 上的 QQ 机器人桌面控制台，用于管理 **SnowLuma + qq-bri
 - **更新检查**：从 GitHub Releases 检查新版本，显示下载进度，SHA256 校验后打开安装包，不静默升级；不再自动弹出更新公告
 - **数据备份**：SQLite `VACUUM INTO` 一致性快照 + manifest/SHA256 校验 + 恢复演练
 - **服务网页**：内嵌 SnowLuma WebUI（5099）和 qq-bridge 控制台（3100）
-- **首次设置**：分步向导弹窗；SnowLuma 密码只作为一次 bootstrap 环境变量传入
+- **首次设置**通过安装与迁移向导进入。SnowLuma 密码仅在首次初始化时通过环境变量传入。
 - **新手教程**：聚光灯逐步引导，覆盖服务启动、记忆审核和正确退出；不会代替你执行危险操作
 - **称呼设置**：首次向导询问“大肥鱼对您的称呼”，可在配置页修改；默认“爸爸”，只用于界面问候
 - **环境安装**：检测 SnowLuma / qq-bridge / DSH、系统依赖和官方来源；qq-bridge 源码和 SnowLuma 运行包随安装包内置，DSH 提供手动安装指引
@@ -136,8 +166,9 @@ Windows 11 上的 QQ 机器人桌面控制台，用于管理 **SnowLuma + qq-bri
 | 总览 | 三件套在线状态、端口、PID、QQ 链路、Memory 计数、数据库完整性、模型、运行时长 | 只展示，不自动修改服务 |
 | 服务 | 按 SnowLuma → DSH → qq-bridge 顺序启动；停止/重启；查看归属和恢复策略 | 真实控制默认关闭；只停止本软件启动且身份校验通过的实例 |
 | 服务网页 | 内嵌 SnowLuma WebUI（5099）和 qq-bridge 控制台（3100） | 只允许回环地址；独立 `WebContentsView` |
-| 首次设置 | 分步向导、称呼设置、SnowLuma WebUI 密码 bootstrap、部署提示词 | 密码只作为一次环境变量传入，不落盘 |
-| 环境安装 | 检测 SnowLuma / qq-bridge / DSH、依赖、路径、端口、官方来源；按目录安装 | qq-bridge 内置源码；SnowLuma 需接受 LICENSE/EULA 后从官方下载；DSH 手动安装 |
+| 首次设置 | 安装与迁移向导、称呼设置、SnowLuma WebUI 初始化、部署提示词 | 密码只作为一次环境变量传入，不落盘 |
+| 环境安装 | 检测 SnowLuma / qq-bridge / DSH、依赖、路径、端口、官方来源；按目录安装 | QQ Bridge 通过内置源码安装，SnowLuma 由向导部署，DSH 手动安装 |
+| 翻唱 | 搜索歌曲、生成翻唱、试听、设置 QQ 发送方式 | 需要独立配置本地引擎、模型及参考音 |
 | 启动与恢复 | 登录自启、机器人自启、异常自动恢复三个独立开关；恢复历史与所有权 | 默认全关；外部实例不接管 |
 | 运行日志 | 只读 tail、来源切换、跟随刷新、复制排查信息 | 不删除、不截断原日志；展示时脱敏 |
 | 环境检查 | Node/目录/配置/依赖/state 可写性/端口预检 | 只读检查，不自动修复 |
@@ -159,7 +190,7 @@ Windows 11 上的 QQ 机器人桌面控制台，用于管理 **SnowLuma + qq-bri
 - **记忆评测**：脱敏基线脚本 `npm run eval:memory`，覆盖准确/模糊/时间/跨人物/多轮/不存在事件；报告在 `artifacts/memory-eval-report.md`
 - **B站活动**：搜索、热榜、排行、视频详情、字幕、评论、弹幕、UP 主、收藏等
 - **QQ 空间**：看动态、点赞、评论、回复、发说说、改签名
-- **语音/唱歌**：语音库、TTS、RVC 翻唱（默认关闭，需要本机模型/音频）
+- **语音/唱歌**：支持语音库、TTS 和固定音色翻唱。本机引擎的缺项提示、曲库和试听入口在「翻唱」页。翻唱备份包含参考音色与曲库索引。
 - **Android 模拟器**：截图、UI 树、点击、滑动、输入、启动/关闭 App、受控 adb
 - **联网搜索**：只读 `web_search` / `web_fetch`
 - **游戏/画图**：通过可选 MCP 工具完成，是否启用取决于配置
@@ -202,7 +233,7 @@ mimeType
 - Memory V4 迁移前自动 `VACUUM INTO` 备份；备份失败停止迁移
 - 只增量加列，不删除 facts/events/messages
 - 候选 apply 使用事务，状态更新失败会回滚正式写入
-- 升级不覆盖已有 qq-bridge / SnowLuma / DSH 目录
+- 单独升级控制中心保留已有组件路径。确认更新 QQ Bridge 后会替换相应的程序文件，保留原配置、角色和记忆库。
 - 日志、IPC 错误和结构化日志做递归脱敏
 
 详见：[docs/DATA-MIGRATION.md](docs/DATA-MIGRATION.md)
@@ -236,39 +267,18 @@ SnowLuma 由 **SnowLumaDevs** 开发，官方项目：
 - License：https://github.com/SnowLuma/SnowLuma/blob/main/LICENSE
 - EULA：https://github.com/SnowLuma/SnowLuma/blob/main/EULA.md
 
-本项目已获得 SnowLumaDevs 的书面授权，允许在以下范围内使用：
+根据[第三方声明](THIRD_PARTY_NOTICES.md)，项目维护者已获得 SnowLumaDevs 的书面授权，范围包括以下用途。
 
-- 以非商业方式公开发布；
-- 允许用户主动启动、停止其**自行安装或由本项目安装的官方未修改完整发行版** SnowLuma；
-- 允许内嵌访问本机 SnowLuma WebUI；
+- 随本项目安装包分发未经修改的官方运行包。
+- 以非商业方式公开发布。
+- 允许用户主动启动、停止其**自行安装或由本项目安装的官方未修改完整发行版** SnowLuma。
+- 允许内嵌访问本机 SnowLuma WebUI。
 - **2026-10-29 补充授权（历史）**：在非商业用途下，经用户主动确认并接受 LICENSE、EULA 后，可从 SnowLuma 官方发布渠道自动下载未修改的完整发行版，并完成本地安装及基础配置。该在线下载入口已因上游闭源停止使用。
 
 该授权**不包括**修改 SnowLuma 代码或原生组件、自建镜像或商业使用。分发时仍需保留 SnowLumaDevs 署名、官方链接及完整 LICENSE/EULA。
-安装/下载时必须保留 SnowLumaDevs 署名、官方链接及完整 LICENSE、EULA。
 超出上述范围需要另行申请书面授权。SnowLuma 仍适用其自身 LICENSE/EULA，不受本项目的许可覆盖。
 
-## 环境要求
-
-- Windows 11 x64
-- Node.js 22+（开发与 CI 使用 Node 24；内置 qq-bridge 首次初始化也需要 Node/npm）
-- 已安装并可运行：
-  - SnowLuma 2.x（本地安装，路径可配置）
-  - DeepSeek Harness（可选，用于智能体宿主）
-- qq-bridge：安装包已内置源码，不需要另外 clone；首次初始化会执行 `npm install`
-- SnowLuma/DSH 和 npm 依赖的许可证需单独确认；本仓库不打包它们的二进制
-
-## 快速开始
-
-```powershell
-git clone https://github.com/taoshur/dafiyu-qq-desktop.git
-cd dafiyu-qq-desktop
-npm install
-npm start
-```
-
-首次启动会自动弹出设置向导，也可以在侧边栏打开「首次设置」。
-
-## 首次设置
+## 首次设置与登录
 
 ### SnowLuma
 
@@ -297,12 +307,26 @@ MaiBot 记忆导入：[docs/MAIBOT-IMPORT.md](docs/MAIBOT-IMPORT.md)
 
 ## 开发
 
+建议使用 Windows 11 x64、Node.js 24 和 npm。可解压 v1.3.0 源码包后进入项目根目录，或用 Git 获取对应标签。
+
 ```powershell
-npm test          # node:test，纯逻辑，不接触生产服务
-npm run capture   # 生成 UI 截图到 artifacts/（该目录被 gitignore）
-npm run pack      # dist/win-unpacked
-npm run build     # dist/Dafiyu-Control-Center-Setup.exe
+git clone --branch v1.3.0 https://github.com/taoshur/dafiyu-qq-desktop.git
+Set-Location dafiyu-qq-desktop
 ```
+
+源码仓库不包含 SnowLuma 运行包。构建安装程序或测试全新部署前，需在 `vendor/SnowLuma` 中放入获准使用的官方 Windows 运行包，确保 `index.mjs` 和 `node.exe` 直接位于该目录。开发时也可以接入已有安装。运行测试和打包前，请先退出开发窗口。
+
+```powershell
+npm ci
+npm start
+npm test
+npm run capture
+npm run pack
+npm run build -- --publish never
+npm run verify:build
+```
+
+`npm run capture` 生成界面截图。`npm run pack` 生成 `dist/win-unpacked`。安装程序输出到 `dist/Dafiyu-Control-Center-Setup.exe`。测试涉及本地临时服务进程，建议在隔离的 Windows 环境执行。
 
 构建说明：[docs/WINDOWS-BUILD.md](docs/WINDOWS-BUILD.md)
 
@@ -500,34 +524,10 @@ Dafiyu 控制中心
 | 管理器 | `%APPDATA%\dafiyu-desktop\config\config.json` | 可以 | 路径、主题、控制开关；不含 QQ token |
 | qqbridge | `<qq-bridge>\config.json` | 可以，先备份 | 机器人主配置，包含敏感 token |
 | qqbridge 角色 | `<qq-bridge>\roles\*.md` | 可以 | 角色卡，先复制再改 |
-| SnowLuma | `C:\SnowLuma\config\*.json` | 部分可以 | 端口/OneBot 可读；密码哈希只通过 WebUI |
-| SnowLuma 数据 | `C:\SnowLuma\data\` | **不要手改** | 消息、身份数据库 |
+| SnowLuma | `<SnowLuma 目录>\config\*.json` | 部分可以 | 端口/OneBot 可读；密码哈希只通过 WebUI |
+| SnowLuma 数据 | `<SnowLuma 目录>\data\` | **不要手改** | 消息、身份数据库 |
 | DSH | `%USERPROFILE%\.dsh\profiles\desktop\` | **不建议手改** | 通过 DSH 界面管理 |
 | DSH 凭据 | `%USERPROFILE%\.dsh\.credentials.yaml` | **绝对不要读给外部** | 模型凭据 |
-
-### 只安装管理器时要注意
-
-管理器安装包包含：
-
-```text
-控制中心
-qqbridge 源码
-SnowLuma 2.4.0 运行包
-```
-
-安装包不包含：
-
-```text
-DSH
-SnowLuma config/data/logs
-qqbridge config.json
-roles/
-state/
-```
-
-所以用户安装后可以得到管理器和 SnowLuma 运行环境，但不会自动拥有 DSH、QQ 登录态或大肥鱼的角色配置。  
-qqbridge 的一键组件更新只更新**已经存在的 qqbridge**，不是从零部署。  
-SnowLuma 上游已闭源，不再提供在线组件更新；安装包内置固定运行包，升级需手动替换运行目录。
 
 ### 最小配置清单
 
@@ -607,7 +607,8 @@ socialV2.proactive.enabled = true
 ## 数据位置
 
 - 桌面配置/日志/测试库：`%APPDATA%\dafiyu-desktop`
-- 生产记忆：`<qq-bridge>/state/memory.db`
+- 生产记忆默认位于 `<qq-bridge>/state/memory.db`，自定义位置见 `socialV2.memory.dbPath`
+- 组件升级备份位于 `<qq-bridge>/state/component-backup-*`
 - 日记：`<qq-bridge>/state/diary.db`
 - B站活动台账：`<qq-bridge>/state/bili-watch.jsonl`
 - 备份：`<qq-bridge>/backups/desktop-*`（以实际配置为准）

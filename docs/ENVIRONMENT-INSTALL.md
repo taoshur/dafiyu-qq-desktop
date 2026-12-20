@@ -4,12 +4,12 @@
 
 | 组件 | 检测 | 自动安装 | 说明 |
 | --- | --- | --- | --- |
-| SnowLuma | 可执行文件、release.json 版本、config/webui.json、5099/3000/3001 | **否，安装包内置运行包** | 首次启动自动从 `resources/SnowLuma` 部署到用户目录；不包含 config/data/logs；上游闭源后不再在线更新 |
-| qq-bridge | package.json、src/bridge.js、config.json、state/console-token、3100/3080 | **是，安装包内置定制源码** | 内置 v0.2.0-r4 + Memory V3；复制到用户目录后执行 `npm install`，不覆盖非空目录 |
+| SnowLuma | 可执行文件、release.json 版本、config/webui.json、5099/3000/3001 | **否，安装包内置运行包** | 确认全新安装后从 `resources/SnowLuma` 部署到用户目录；不包含 config/data/logs；上游闭源后不再在线更新 |
+| qq-bridge | package.json、src/bridge.js、config.json、state/console-token、3100/3080 | **是，安装包内置定制源码** | 内置 v0.2.0-r4-custom.9；复制到用户目录后执行 `npm install`，不覆盖非空目录 |
 | DSH | DeepSeek Harness.exe、`~/.dsh`、运行端口 | **否** | 官方仓库没有可用于静默安装的 Release 资产；需要官方桌面安装包和首次初始化 |
 
 - Python **不是**三件套的运行依赖
-- Git 不是自动安装的必需项：使用 GitHub zip，不执行 `git clone`
+- 使用内置 QQ Bridge 源码安装时无须 Git，安装依赖需要 npm 和网络。
 - npm 只在自动安装 qq-bridge 源码依赖时需要
 - 安装完成 ≠ 服务已启动；运行状态由服务控制/健康检测单独管理
 
@@ -19,7 +19,7 @@
 
 - 检查 Windows/CPU/Node/npm/Git/Python 与组件状态
 - 状态区分：未安装、已安装未配置、已配置未运行、正常运行、版本不兼容、未知
-- SnowLuma 正常由安装包首次运行自动部署；qq-bridge 缺失时使用内置源码安装；DSH 显示官方安装页面和手动步骤
+- SnowLuma 由向导在确认全新安装后部署；qq-bridge 缺失时使用内置源码安装；DSH 显示官方安装页面和手动步骤
 - SnowLuma 运行包内含官方 EULA/PRIVACY；首次使用仍需遵守其许可
 - 安装进度、实际下载字节数/百分比、日志、取消、失败重试
 - “重新检测”只读，不会启动/停止任何服务
@@ -31,7 +31,7 @@ qq-bridge 源码随桌面安装包分发（`resources/qq-bridge`），用户不�
 版本与来源：
 
 ```text
-qq-bridge v0.2.0-r4（含 Memory V3）
+qq-bridge v0.2.0-r4-custom.9（含 Memory V3/V4）
 上游：https://github.com/Derpyu520/qq-bridge
 许可：MIT
 ```
@@ -82,7 +82,7 @@ qq-bridge v0.2.0-r4（含 Memory V3）
 <安装目录>\resources\SnowLuma
 ```
 
-首次运行管理器时，如果 `snowlumaRoot` 不存在运行文件，会复制：
+确认全新安装时，如果 `snowlumaRoot` 为空目录或目录尚未创建，会复制以下文件。
 
 - `index.mjs`
 - `client/`
@@ -98,7 +98,7 @@ qq-bridge v0.2.0-r4（含 Memory V3）
 
 因此不会带上开发者的 QQ 登录态、聊天数据或配置。
 
-已存在 SnowLuma 目录时跳过，不覆盖用户数据。
+检测到已有完整运行文件时直接复用。若目录非空且运行文件不全，向导会停止复制。
 
 上游 SnowLuma 仓库已闭源，管理器不再提供在线组件更新。需要升级时手动停止服务、替换运行目录，并保留 `config/`、`data/`。
 

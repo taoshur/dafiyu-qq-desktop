@@ -61,7 +61,7 @@ function registerIpc({ ipcMain, paths, getSettings, setSettings, allowAutostart 
     getRecords: () => controller.records(),
     getIntent: (id) => getIntent(controlStateDir, id),
     probe: async (id, record) => {
-      const details = await listProcessDetails();
+      const details = await listProcessDetails({ pids: [record.pid] });
       const check = verifyProcess(record, details);
       const def = controller.buildDefinitions()[id];
       let portOpen;
@@ -103,7 +103,7 @@ function registerIpc({ ipcMain, paths, getSettings, setSettings, allowAutostart 
   const { registerFriendSettingsHandlers } = require('./ipc/handlers/friend-settings');
   const { registerComponentHandlers } = require('./ipc/handlers/component');
   const { registerDouyinHandlers } = require('./ipc/handlers/douyin');
-  registerSystemHandlers(router, { paths, getSettings, cache: cached });
+  registerSystemHandlers(router, { paths, getSettings, getRecords: controller.records, cache: cached });
   registerUpdateHandlers(router, { taskService });
   registerBilibiliHandlers(router, { paths, getSettings });
   registerInstallHandlers(router, { taskService, log });
@@ -111,14 +111,15 @@ function registerIpc({ ipcMain, paths, getSettings, setSettings, allowAutostart 
   registerClipboardHandlers(router);
   registerControlHandlers(router, { paths, getSettings, setSettings, controller: supervisor, log });
   registerMemoryHandlers(router, { paths, getSettings, log });
-  registerSettingsHandlers(router, { paths, getSettings, setSettings, resetCache: () => { cached.at = 0; cached.value = null; }, log });
+  const operation = { busy: false };
+  registerSettingsHandlers(router, { operation, controller: supervisor, paths, getSettings, setSettings, resetCache: () => { cached.at = 0; cached.value = null; }, log });
   registerBackupHandlers(router, { paths, getSettings, log });
   registerStartupHandlers(router, { getSettings, allowAutostart, controlStateDir, getStartupStatus, resetStartupCache: () => { startupCache = { at: 0, value: null }; }, autostart, recoveryEngine });
   registerDataHandlers(router, { paths, getSettings, setSettings, log });
   registerDiaryHandlers(router, { getSettings, log });
   registerChatSettingsHandlers(router, { getSettings, log });
   registerFriendSettingsHandlers(router, { getSettings, log });
-  registerComponentHandlers(router, { getSettings, log });
+  registerComponentHandlers(router, { operation, getSettings, controller: supervisor, log });
   registerDouyinHandlers(router, { runtime: douyinRuntime, log });
 
   return {

@@ -6,9 +6,9 @@ const assert = require('node:assert');
 const { definitions, simulateAction, dependencyPlan } = require('../src/main/services');
 
 const settings = {
-  repoRoot: 'C:\\Users\\admin\\qq-bridge',
+  repoRoot: 'C:\\Users\\Example\\qq-bridge',
   snowlumaRoot: 'C:\\SnowLuma',
-  dshExe: 'C:\\Users\\admin\\AppData\\Local\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe'
+  dshExe: 'C:\\Users\\Example\\AppData\\Local\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe'
 };
 
 test('依赖顺序固定为 SnowLuma → DSH → qq-bridge', () => {

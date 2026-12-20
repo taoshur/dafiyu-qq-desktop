@@ -8,6 +8,7 @@ function createServiceSupervisor({ controller }) {
   return {
     controller,
     reconcile: (...args) => controller.reconcile(...args),
+    describe: (id) => controller.describe(id),
     records: () => controller.records(),
     sentinel: () => controller.sentinel(),
     buildDefinitions: () => controller.buildDefinitions(),
@@ -16,6 +17,7 @@ function createServiceSupervisor({ controller }) {
     preflight: () => controller.preflight(),
     recoverSentinel: () => controller.recoverSentinel(),
     startOriginalBridge: () => controller.startOriginalBridge(),
+    withBridgeMaintenance: (repoRoot, apply) => controller.withBridgeMaintenance(repoRoot, apply),
     stopOwnedServices: () => controller.stopOwnedServices(),
     stopOwnedServicesFast: () => controller.stopOwnedServicesFast()
   };

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
+const { backupSingingProfile } = require('./singing');
 
 const BACKUP_VERSION = 1;
 const SQLITE_METHOD = 'sqlite-vacuum-into';
@@ -173,7 +174,8 @@ function verifyBackup(dir) {
 
   const dbFile = path.join(dir, 'memory.db');
   const expected = manifest.sqlite && manifest.sqlite.counts;
-  const dbCheck = verifyDatabase(dbFile, expected);
+  const hasDatabase = manifest.sqlite || manifest.files.some((file) => file?.path === 'memory.db') || fs.existsSync(dbFile);
+  const dbCheck = hasDatabase ? verifyDatabase(dbFile, expected) : { errors: [] };
   errors.push(...dbCheck.errors);
 
   return {
@@ -217,6 +219,12 @@ function createBackup({ repoRoot, backupRoot, clock = new Date(), appVersion = '
       files.push({ path: rel.split(path.sep).join('/'), size: stat.size, sha256: sha256(dst) });
     }
 
+    const singingFiles = backupSingingProfile(repoRoot, tempDir);
+    for (const rel of singingFiles) {
+      const target = path.join(tempDir, rel);
+      files.push({ path: rel, size: fs.statSync(target).size, sha256: sha256(target) });
+    }
+
     const dbResult = backupDatabase(repoRoot, path.join(tempDir, 'memory.db'));
     let sqlite = null;
     if (!dbResult.skipped) {
@@ -238,7 +246,7 @@ function createBackup({ repoRoot, backupRoot, clock = new Date(), appVersion = '
       method: 'desktop-backup',
       files: files.sort((a, b) => a.path.localeCompare(b.path)),
       sqlite,
-      note: '数据库使用 SQLite VACUUM INTO 一致性快照；不含日志/模型/音频。'
+      note: '数据库使用 SQLite VACUUM INTO 一致性快照。翻唱配置存在时包含曲库索引和可用的参考音色。'
     };
     fs.writeFileSync(path.join(tempDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
     fs.writeFileSync(path.join(tempDir, 'README.txt'), [
@@ -247,7 +255,8 @@ function createBackup({ repoRoot, backupRoot, clock = new Date(), appVersion = '
       `来源：${repoRoot}`,
       '',
       '包含：config.json、roles/、state/ 下的会话/记忆/社交/表情等 JSON，以及 memory.db（VACUUM INTO 快照）。',
-      '不包含：日志、jsonl 审计流水、音频、模型与工具目录。',
+      '翻唱：singing/ 包含音色配置、曲库索引和可用的参考 WAV。换机时把 WAV 复制到新翻唱目录并更新 singing.installDir。',
+      '源歌曲、生成的翻唱、模型和运行环境需另行迁移。常规日志与审计流水不在备份内。',
       '',
       '恢复：当前版本只支持校验与人工恢复；恢复前请先停止桥接，并再创建一次当前备份。',
       ''

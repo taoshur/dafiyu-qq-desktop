@@ -210,7 +210,7 @@ export async function resolveSafeHost(hostname) {
   return first;
 }
 
-export async function validateFetchUrl(raw) {
+export async function validateFetchUrl(raw, options = {}) {
   let url;
   try {
     url = new URL(String(raw ?? '').trim());
@@ -218,6 +218,9 @@ export async function validateFetchUrl(raw) {
     throw new Error('URL 无效');
   }
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('仅允许 http/https');
+  if (options.httpsOnly && url.protocol !== 'https:') throw new Error('此下载只允许 HTTPS');
+  const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+  if (options.allowPorts && !options.allowPorts.includes(port)) throw new Error('此下载不允许该端口');
   if (url.username || url.password) throw new Error('URL 不能包含凭据');
   const addresses = await resolveSafeAddresses(url.hostname);
   return { url, ip: addresses[0], addresses };
@@ -354,7 +357,7 @@ function attemptOnce(url, address, limit, binary, budgetMs, extraHeaders) {
         });
         res.on('end', () => {
           if (settled) return;
-          if (binary) done({ statusCode, buffer: Buffer.concat(chunks), contentType: String(res.headers['content-type'] || '') });
+          if (binary) done({ statusCode, buffer: Buffer.concat(chunks), contentType: String(res.headers['content-type'] || ''), contentRange: res.headers['content-range'] });
           else {
             appendText(decoder.end());
             done({ statusCode, body: chunks.join(''), truncated: false });
@@ -388,7 +391,8 @@ async function requestOnce(url, addresses, limit, binary = false, extraHeaders =
   const list = (Array.isArray(addresses) ? addresses : [addresses]).filter(Boolean);
   if (!list.length) throw new Error(`没有可用地址：${url.hostname}`);
   // 允许调用方给单个 URL 更短的预算（备用 CDN 经常快速返回 404，没必要等满 10s）。
-  const totalBudget = Number(timeoutMs) > 0 ? Math.min(Number(timeoutMs), REQUEST_TIMEOUT_MS) : REQUEST_TIMEOUT_MS;
+  const totalBudget = binary === 'audio' ? 60000
+    : Number(timeoutMs) > 0 ? Math.min(Number(timeoutMs), REQUEST_TIMEOUT_MS) : REQUEST_TIMEOUT_MS;
   const deadline = Date.now() + totalBudget;
   let lastError = null;
   const attempts = Math.min(list.length, MAX_ADDRESS_ATTEMPTS);
@@ -397,7 +401,7 @@ async function requestOnce(url, addresses, limit, binary = false, extraHeaders =
     if (remaining <= 250) break;
     const budget = list.length === 1
       ? totalBudget
-      : Math.min(ATTEMPT_TIMEOUT_MS, remaining);
+      : Math.min(binary === 'audio' ? 25000 : ATTEMPT_TIMEOUT_MS, remaining);
     const outcome = await attemptOnce(url, list[i], limit, binary, budget, extraHeaders);
     if (outcome.ok) return outcome.result;
     lastError = outcome.error;
@@ -413,16 +417,19 @@ async function requestOnce(url, addresses, limit, binary = false, extraHeaders =
   throw lastError ?? new Error(`请求失败：${url.hostname}`);
 }
 
-export async function safeFetch(urlString, maxChars = 50000) {
+export async function safeFetch(urlString, maxChars = 50000, options = {}) {
   validateLimit(maxChars, 'maxChars');
   const MAX_REDIRECTS = 5;
-  let { url, addresses } = await validateFetchUrl(urlString);
+  let { url, addresses } = await validateFetchUrl(urlString, options);
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
-    const result = await requestOnce(url, addresses, maxChars);
+    const result = await requestOnce(url, addresses, maxChars, false, sanitizeExtraHeaders({
+      'user-agent': options.userAgent,
+      accept: options.accept
+    }));
     if ([301, 302, 303, 307, 308].includes(result.statusCode)) {
       if (!result.redirect) throw new Error(`重定向缺少 Location: ${result.statusCode}`);
       const next = new URL(result.redirect, url).toString();
-      ({ url, addresses } = await validateFetchUrl(next));
+      ({ url, addresses } = await validateFetchUrl(next, options));
       continue;
     }
     const body = result.body || '';
@@ -487,28 +494,35 @@ export function unzipSingleImage(buf) {
   return null;
 }
 
-/** 抓取图片字节并返回 Buffer（带 SSRF 防护，且校验确实为图片）。 */
-export async function safeFetchBuffer(urlString, maxBytes = 8 * 1024 * 1024, options = {}) {
+async function fetchBinary(urlString, maxBytes, options, kind) {
   validateLimit(maxBytes, 'maxBytes');
   const MAX_REDIRECTS = 5;
-  let { url, addresses } = await validateFetchUrl(urlString);
+  let { url, addresses } = await validateFetchUrl(urlString, options);
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
-    const result = await requestOnce(url, addresses, maxBytes, true, buildRequestHeaders(url, options?.headers), options?.timeoutMs);
+    const headers = kind === 'audio'
+      ? sanitizeExtraHeaders({ accept: options.accept, 'user-agent': options.userAgent,
+        range: options.fullRange ? 'bytes=0-' : undefined, referer: options.referer })
+      : buildRequestHeaders(url, options.headers);
+    const result = await requestOnce(url, addresses, maxBytes, kind, headers, options.timeoutMs);
     if ([301, 302, 303, 307, 308].includes(result.statusCode)) {
       if (!result.redirect) throw new Error(`重定向缺少 Location: ${result.statusCode}`);
       const next = new URL(result.redirect, url).toString();
-      ({ url, addresses } = await validateFetchUrl(next));
+      ({ url, addresses } = await validateFetchUrl(next, options));
       continue;
     }
     if (result.statusCode < 200 || result.statusCode >= 300) {
       // 把状态码/类型/字节数挂到错误上，调用方才能记出可定位的诊断日志。
-      const error = new Error(`图片抓取失败：HTTP ${result.statusCode}`);
+      const error = new Error(`${kind === 'audio' ? '音频' : '图片'}抓取失败：HTTP ${result.statusCode}`);
       error.statusCode = result.statusCode;
       error.contentType = result.contentType || '';
       error.bytes = result.buffer ? result.buffer.length : 0;
       throw error;
     }
-    if (!looksLikeImageBuffer(result.buffer)) {
+    if (kind === 'audio' && result.statusCode === 206 &&
+        result.contentRange !== `bytes 0-${result.buffer.length - 1}/${result.buffer.length}`) {
+      throw new Error('音源只返回了部分字节');
+    }
+    if (kind !== 'audio' && !looksLikeImageBuffer(result.buffer)) {
       const error = new Error(`抓取内容不是有效图片（PNG/JPEG/GIF/WebP）`);
       error.statusCode = result.statusCode;
       error.contentType = result.contentType || '';
@@ -518,4 +532,14 @@ export async function safeFetchBuffer(urlString, maxBytes = 8 * 1024 * 1024, opt
     return { url: url.toString(), statusCode: result.statusCode, contentType: result.contentType || '', buffer: result.buffer };
   }
   throw new Error('重定向次数过多，已停止');
+}
+
+/** 抓取图片字节并验证图片签名。 */
+export function safeFetchBuffer(urlString, maxBytes = 8 * 1024 * 1024, options = {}) {
+  return fetchBinary(urlString, maxBytes, options, true);
+}
+
+/** 媒体容器及实际时长在入库前由音频探测验证。 */
+export function safeFetchAudio(urlString, maxBytes, options = {}) {
+  return fetchBinary(urlString, maxBytes, { ...options, httpsOnly: true, allowPorts: [443] }, 'audio');
 }

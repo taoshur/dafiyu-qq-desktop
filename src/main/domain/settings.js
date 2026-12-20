@@ -15,6 +15,7 @@ function buildSettingsUpdate(payload, current) {
     dshExe: String(payload?.dshExe || '').trim(),
     ownerTitle: payload?.ownerTitle === undefined ? current.ownerTitle : normalizeOwnerTitle(payload.ownerTitle),
     theme: ['dark', 'light', 'auto'].includes(payload?.theme) ? payload.theme : (current.theme || 'dark'),
+    onboardingDismissed: payload?.onboardingDismissed === undefined ? Boolean(current.onboardingDismissed) : payload.onboardingDismissed === true,
     controlEnabled: payload?.controlEnabled === undefined ? Boolean(current.controlEnabled) : payload.controlEnabled === true,
     managerAutostart: payload?.managerAutostart === undefined ? Boolean(current.managerAutostart) : payload.managerAutostart === true,
     botAutostart: payload?.botAutostart === undefined ? Boolean(current.botAutostart) : payload.botAutostart === true,

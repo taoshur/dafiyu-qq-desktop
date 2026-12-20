@@ -72,16 +72,18 @@ function exportBackup({ backupDir, targetFile, appVersion = '' }) {
       createdAt: new Date().toISOString(),
       appVersion: String(appVersion || ''),
       source: 'desktop backup',
-      contains: ['人格 / 角色', '记忆数据库', 'qqbridge 配置（已移除 token/key）', '状态数据'],
+      contains: ['人格 / 角色', '记忆数据库', 'qqbridge 配置（已移除 token/key）', '状态数据',
+        ...(files.some((file) => file.path === 'singing/profile.json') ? ['翻唱配置、曲库索引和可用的参考音色'] : [])],
       files: files.sort((a, b) => a.path.localeCompare(b.path)),
-      note: 'config.json 已脱敏；不包含日志、模型、音频。恢复前请备份现有数据。'
+      note: 'config.json 已脱敏。源歌曲、生成的翻唱和模型需单独迁移。恢复前请备份现有数据。'
     };
     fs.writeFileSync(path.join(temp, 'manifest-export.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
     fs.writeFileSync(path.join(temp, 'README-EXPORT.txt'), [
       '大肥鱼数据导出包',
       `导出时间：${manifest.createdAt}`,
       '包含：角色/人格、记忆数据库、脱敏后的 qqbridge 配置、状态数据。',
-      '不包含：token、API Key、日志、模型、音频。',
+      '翻唱资料见 singing/。换机时把参考 WAV 复制到新翻唱目录，并更新 singing.installDir。',
+      '导出已移除 token、API Key；歌曲音源、生成的翻唱和模型需单独迁移。',
       '恢复前请先备份目标机器现有数据；不要公开分享此压缩包。',
       ''
     ].join('\n'), 'utf8');

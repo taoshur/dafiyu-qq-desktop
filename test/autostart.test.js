@@ -33,7 +33,7 @@ function fakeBackend(initial = null) {
   return backend;
 }
 
-const exe = 'C:\\Users\\admin\\dafiyu-desktop\\DeepSeek Harness.exe';
+const exe = 'C:\\Users\\Example\\dafiyu-desktop\\DeepSeek Harness.exe';
 
 test('任务不存在时注册成功并记录所有权', async () => {
   const stateFile = tempState();

@@ -30,6 +30,7 @@ function registerControlHandlers(router, { paths, getSettings, setSettings, cont
       snowlumaRoot: settings.snowlumaRoot,
       repoRoot: settings.repoRoot,
       webuiInitialized: fs.existsSync(webuiFile),
+      bridgeInstalled: fs.existsSync(path.join(settings.repoRoot, 'src', 'bridge.js')),
       bridgeTokenReady: tokenReady,
       controlEnabled: Boolean(settings.controlEnabled),
       snowlumaOnline: await tcpProbe(5099, '127.0.0.1', 600),

@@ -5,13 +5,17 @@ const path = require('node:path');
 const https = require('node:https');
 const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
+const safety = require('./bridge-safety');
 const { tcpProbe } = require('./health');
+const { readProjectConfig, readJsonSafe } = require('./paths');
+const { readBridgeStatus } = require('./bridge-readiness');
+const { readSingingConfig, hasFixedSinging } = require('./singing');
 
 const REPO = 'taoshur/dafiyu-qq-desktop';
 const LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
 const COMPONENT_RE = /^qq-bridge-.*\.zip$/i;
 const SNOWLUMA_RE = /^SnowLuma-v?(\d+\.\d+\.\d+)-win-x64\.zip$/i;
-const PROTECTED = new Set(['config.json', 'config.example.json', 'state', 'roles', 'logs', 'node_modules', 'key.txt', '.env', '.git']);
+const PROTECTED = new Set(['config.json', 'config.example.json', 'config', 'data', '.migration', 'state', 'roles', 'logs', 'audio', 'models', 'backups', 'node_modules', 'rvc-venv', 'key.txt', '.env', '.git']);
 
 function getJson(url, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
@@ -57,7 +61,7 @@ async function check(repoRoot) {
   const latestVersion = String(asset.name).replace(/^qq-bridge-/i, '').replace(/\.zip$/i, '');
   return {
     ok: true,
-    available: latestVersion !== currentVersion,
+    available: safety.canUpgrade(currentVersion, latestVersion),
     currentVersion,
     latestVersion,
     asset: {
@@ -140,7 +144,7 @@ async function downloadWithRetry(url, target, attempts = 2, apiUrl = '', options
   };
   add(url, 'native', 'GitHub 官方', 15000);
   add(url, 'curl', 'GitHub 官方');
-  for (const mirror of DOWNLOAD_MIRRORS) {
+  for (const mirror of options.officialOnly ? [] : DOWNLOAD_MIRRORS) {
     const channel = mirror(url).includes('gh-proxy.com') ? 'gh-proxy 镜像'
       : mirror(url).includes('ghproxy.net') ? 'ghproxy.net 镜像' : 'moeyy 镜像';
     add(mirror(url), 'native', channel, 300000);
@@ -183,34 +187,63 @@ function safeListZip(zipFile) {
   }
 }
 
-function copyCode(source, target) {
+function releaseFiles(source, target, files = []) {
   for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
-    if (PROTECTED.has(entry.name)) continue;
+    if (PROTECTED.has(entry.name.toLowerCase())) continue;
     const from = path.join(source, entry.name);
     const to = path.join(target, entry.name);
+    const existing = fs.lstatSync(to, { throwIfNoEntry: false });
     if (entry.isDirectory()) {
-      fs.mkdirSync(to, { recursive: true });
-      copyCode(from, to);
+      if (existing && !existing.isDirectory()) throw new Error(`组件目录冲突：${entry.name}`);
+      releaseFiles(from, to, files);
     } else if (entry.isFile()) {
-      fs.mkdirSync(path.dirname(to), { recursive: true });
-      fs.copyFileSync(from, to);
+      if (existing && !existing.isFile()) throw new Error(`组件文件冲突：${entry.name}`);
+      files.push({ from, to, existed: Boolean(existing) });
+    } else {
+      throw new Error(`组件包包含不支持的文件类型：${entry.name}`);
     }
   }
+  return files;
 }
 
-function backupCode(repoRoot, backupRoot) {
-  const targets = ['src', 'scripts', 'plugins', 'dsh', 'public', 'assets', 'tools/bilibili-mcp', 'package.json', 'package-lock.json', 'README.md', 'README.en.md', 'RULES.md', 'LICENSE', 'config.example.json', 'start.bat', 'start-qq-bridge.cmd', 'start-qq-bridge-silent.cmd', 'start-qq-bridge-hidden.vbs', 'restart.bat', '.gitignore', '.npmrc'];
-  fs.mkdirSync(backupRoot, { recursive: true });
-  for (const name of targets) {
-    const from = path.join(repoRoot, name);
-    if (!fs.existsSync(from)) continue;
-    const to = path.join(backupRoot, name);
-    fs.cpSync(from, to, { recursive: true, force: true });
+function planCode(source, root) {
+  const files = releaseFiles(source, root);
+  const dbPath = readJsonSafe(path.join(root, 'config.json'), {})?.socialV2?.memory?.dbPath;
+  if (dbPath) {
+    const database = path.resolve(root, dbPath).toLowerCase();
+    const reserved = new Set(['', '-shm', '-wal', '-journal'].map(suffix => database + suffix));
+    if (files.some(item => reserved.has(path.resolve(item.to).toLowerCase()))) {
+      throw new Error('更新清单与自定义记忆库路径冲突，请先核对');
+    }
+  }
+  const revision = crypto.createHash('sha256');
+  const changes = [];
+  for (const item of files.sort((a, b) => a.to.localeCompare(b.to))) {
+    const rel = path.relative(root, item.to);
+    const current = item.existed ? safety.digest(item.to) : null;
+    const next = safety.digest(item.from);
+    revision.update(JSON.stringify([rel, current, next]));
+    if (current !== next) changes.push({ ...item, rel, next });
+  }
+  revision.update(JSON.stringify(safety.protectedDigest(root)));
+  return { changes, token: revision.digest('hex') };
+}
+
+function backupCode(repoRoot, backupRoot, files) {
+  fs.mkdirSync(backupRoot);
+  for (const file of files) {
+    if (!file.existed) continue;
+    file.backup = path.join(backupRoot, path.relative(repoRoot, file.to));
+    fs.mkdirSync(path.dirname(file.backup), { recursive: true });
+    fs.copyFileSync(file.to, file.backup);
   }
 }
 
-function restoreCode(repoRoot, backupRoot) {
-  copyCode(backupRoot, repoRoot);
+function restoreCode(files) {
+  for (const { to, backup } of files) {
+    if (backup) fs.copyFileSync(backup, to);
+    else fs.rmSync(to, { force: true });
+  }
 }
 
 function bridgePids(repoRoot) {
@@ -251,57 +284,94 @@ function startBridge(repoRoot) {
   child.unref();
 }
 
-async function waitBridge(timeoutMs = 25000) {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    if (await tcpProbe(3100, '127.0.0.1', 700)) return true;
-    await new Promise((resolve) => setTimeout(resolve, 700));
+async function stageBridgeRelease(info, staging) {
+  if (!/^qq-bridge-[\w.+-]+\.zip$/i.test(info.asset.name)) throw new Error('组件包文件名无效');
+  const zipFile = path.join(staging, info.asset.name);
+  const source = path.join(staging, 'extracted');
+  fs.mkdirSync(source);
+  await downloadWithRetry(info.asset.url, zipFile, 3, info.asset.apiUrl, { officialOnly: !info.asset.digest });
+  const digest = `sha256:${crypto.createHash('sha256').update(fs.readFileSync(zipFile)).digest('hex')}`;
+  if (info.asset.digest && info.asset.digest.toLowerCase() !== digest) {
+    throw new Error('组件校验失败：SHA256 不匹配');
   }
-  return false;
+  safeListZip(zipFile);
+  execFileSync('tar.exe', ['-xf', zipFile, '-C', source], { windowsHide: true, timeout: 30000 });
+  return source;
 }
 
-async function update(repoRoot, { log = () => {} } = {}) {
-  const info = await check(repoRoot);
-  if (!info.available) return { ok: false, reason: '当前没有可用的 qqbridge 更新' };
-  const tempRoot = path.join(repoRoot, 'state', 'component-update');
-  const zipFile = path.join(tempRoot, info.asset.name);
-  const extractDir = path.join(tempRoot, `extract-${Date.now()}`);
-  const backupRoot = path.join(repoRoot, 'state', `component-backup-${Date.now()}`);
-  fs.rmSync(tempRoot, { recursive: true, force: true });
-  fs.mkdirSync(extractDir, { recursive: true });
-  try {
-    await downloadWithRetry(info.asset.url, zipFile, 3, info.asset.apiUrl);
-    const digest = `sha256:${crypto.createHash('sha256').update(fs.readFileSync(zipFile)).digest('hex')}`;
-    if (info.asset.digest && info.asset.digest.toLowerCase() !== digest.toLowerCase()) {
-      throw new Error('组件校验失败：SHA256 不匹配');
+function createBridgeUpdater({ checkRelease = check, stageRelease = stageBridgeRelease, readStatus = readBridgeStatus } = {}) {
+  return async function update(repoRoot, { maintenance, log = () => {}, expectedPlan }) {
+    if (typeof maintenance !== 'function') throw new Error('缺少桥接维护控制器');
+    const info = await checkRelease(repoRoot);
+    if (!info.available) throw new Error(info.reason || '当前没有可用的 qqbridge 更新');
+    if (!safety.canUpgrade(readBridgeVersion(repoRoot), info.latestVersion)) throw new Error('版本相同、较新或无法安全比较，已保留当前版本');
+    const stateDir = path.join(repoRoot, 'state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    if (!fs.lstatSync(stateDir).isDirectory()) throw new Error('请核对桥接 state 目录');
+    const staging = fs.mkdtempSync(path.join(stateDir, 'component-update-'));
+    try {
+      const source = await stageRelease(info, staging);
+      const pkg = readJsonSafe(path.join(source, 'package.json'), null);
+      if (pkg?.name !== 'qq-bridge' || pkg.version !== info.latestVersion ||
+        !fs.lstatSync(path.join(source, 'src', 'bridge.js'), { throwIfNoEntry: false })?.isFile()) {
+        throw new Error('发行包缺少匹配的 qq-bridge 版本或启动入口');
+      }
+      const fixedSinging = pkg.dafiyuCapabilities?.fixedSinging === 1 && hasFixedSinging(source);
+      if (!fixedSinging && (readSingingConfig(repoRoot).enabled === true || hasFixedSinging(repoRoot))) {
+        throw new Error('更新包缺少兼容的固定音色翻唱和文件发送能力，原桥接保留');
+      }
+      const project = readProjectConfig(repoRoot);
+      if (!project.valid) throw new Error('桥接配置无效，请先修复 config.json');
+      const plan = planCode(source, repoRoot);
+      if (expectedPlan && plan.token !== expectedPlan) throw new Error('文件已变化，请重新预览');
+      const files = plan.changes;
+      const backupRoot = path.join(stateDir, path.basename(staging).replace('component-update-', 'component-backup-'));
+      return await maintenance(repoRoot, async ({ wasRunning, start, stopReplacement }) => {
+        const touched = [];
+        let started = false;
+        let personal;
+        try {
+          if (planCode(source, repoRoot).token !== plan.token) throw new Error('原文件已变化，请重新预览');
+          backupCode(repoRoot, backupRoot, files);
+          personal = await safety.snapshot(repoRoot, backupRoot, files.map(f => ({ path: f.rel, existed: f.existed })));
+          if (planCode(source, repoRoot).token !== plan.token) throw new Error('备份期间文件已变化，请重新预览');
+          for (const file of files) {
+            fs.mkdirSync(path.dirname(file.to), { recursive: true });
+            touched.push(file);
+            fs.copyFileSync(file.from, file.to);
+            if (safety.digest(file.to) !== file.next) throw new Error('文件写入校验失败');
+          }
+          safety.verifyPersonal(repoRoot, personal);
+          if (wasRunning) {
+            await start();
+            started = true;
+            const status = await readStatus(repoRoot, project.ports.console);
+            if (!status || (fixedSinging && (status.fixedSingingProtocol !== 1 || status.bridgeVersion !== pkg.version))) {
+              throw new Error('新版桥接未通过业务状态检查');
+            }
+            safety.verifyPersonal(repoRoot, personal);
+          }
+        } catch (error) {
+          try {
+            if (started) await stopReplacement();
+            restoreCode(touched);
+            if (wasRunning) await start();
+          } catch (rollbackError) {
+            throw new Error(`${error.message}；恢复未完成：${rollbackError.message}。代码备份：${backupRoot}`, { cause: rollbackError });
+          }
+          const location = fs.existsSync(backupRoot) ? '。备份位置 ' + backupRoot : '';
+          throw new Error(error.message + '。已恢复更新前状态（代码和运行状态）' + location, { cause: error });
+        }
+        log('component', `qqbridge update ${info.currentVersion} -> ${pkg.version}`);
+        return { ok: true, currentVersion: info.currentVersion, latestVersion: pkg.version, backup: backupRoot, restarted: wasRunning };
+      });
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
     }
-    safeListZip(zipFile);
-    execFileSync('tar.exe', ['-xf', zipFile, '-C', extractDir], { windowsHide: true, timeout: 30000 });
-    backupCode(repoRoot, backupRoot);
-    const stopped = stopBridge(repoRoot);
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    if (!stopped.length && await tcpProbe(3100, '127.0.0.1', 700)) {
-      throw new Error('无法确认 qqbridge 进程归属，已取消更新（3100 仍在监听）');
-    }
-    log('component', `qqbridge update ${info.currentVersion} -> ${info.latestVersion}; stopped=${stopped.length}`);
-    copyCode(extractDir, repoRoot);
-    startBridge(repoRoot);
-    const healthy = await waitBridge();
-    if (!healthy) {
-      restoreCode(repoRoot, backupRoot);
-      stopBridge(repoRoot);
-      startBridge(repoRoot);
-      throw new Error('qqbridge 启动后 3100 未就绪，已回滚');
-    }
-    return { ok: true, currentVersion: info.currentVersion, latestVersion: info.latestVersion, backup: backupRoot };
-  } catch (error) {
-    try { restoreCode(repoRoot, backupRoot); } catch { /* ignore */ }
-    try { stopBridge(repoRoot); startBridge(repoRoot); } catch { /* ignore */ }
-    throw error;
-  } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
-  }
+  };
 }
+
+const update = createBridgeUpdater();
 
 
 function readSnowLumaVersion(root) {
@@ -445,5 +515,5 @@ async function updateSnowLuma(root, { repoRoot, log = () => {}, onProgress = () 
   }
 }
 
-module.exports = { check, update, bridgePids };
+module.exports = { check, update, createBridgeUpdater, bridgePids, planCode, readBridgeVersion };
 

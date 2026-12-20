@@ -9,6 +9,7 @@ const {
   verifyProcess,
   verifyProcessFast,
   verifyTree,
+  commandMatchesSignature,
   isAlive,
   taskkill,
   waitUntilGone
@@ -16,6 +17,7 @@ const {
 const { tcpProbe, netstatListeners } = require('./health');
 const { verifyBackup, listBackups } = require('./backup');
 const { assessBusy } = require('./busy-guard');
+const { readProjectConfig } = require('./paths');
 const { setStoppedByUser, clearStoppedByUser, getIntent } = require('./stop-intent');
 
 const STOP_TIMEOUT_MS = 6000;
@@ -52,6 +54,8 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
   const buildDefinitions = () => {
     const settings = getSettings();
     const repo = settings.repoRoot;
+    const ports = readProjectConfig(repo).ports;
+    const consolePort = ports?.console || 3100;
     const defs = {
       snowluma: {
         id: 'snowluma',
@@ -64,7 +68,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
         launcher: 'vbs',
         scriptFile: 'start-snowluma.vbs',
         listenPort: 5099,
-        ports: [3000, 3001],
+        ports: [ports?.snowlumaHttp || 3000, ports?.snowlumaWs || 3001],
         // WebUI 先起来，QQ 登录后 OneBot 端口才就绪；不能因为 3000/3001 未开就杀掉。
         readyPorts: [5099],
         waitMs: 60000,
@@ -79,7 +83,8 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
         signature: 'start-bridge.mjs',
         launcher: 'vbs-bridge',
         scriptFile: 'start-bridge-hidden.vbs',
-        ports: [3100],
+        ports: [consolePort],
+        collisionPorts: [consolePort, ports?.dshRelay || 3080],
         waitMs: 25000,
         lockFile: path.join(repo, 'state', 'bridge.lock'),
         bridgeSignature: 'bridge.js',
@@ -175,11 +180,11 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     const nodeExe = path.join(getSettings().snowlumaRoot, 'node.exe');
     fs.mkdirSync(stateDir, { recursive: true });
     fs.writeFileSync(scriptPath, [
-      'Set sh = CreateObject("WScript.Shell")',
+      '\uFEFFSet sh = CreateObject("WScript.Shell")',
       `sh.CurrentDirectory = "${getSettings().snowlumaRoot}"`,
       `sh.Run """${nodeExe}"" ""index.mjs""", 0, False`,
       ''
-    ].join('\r\n'), 'utf8');
+    ].join('\r\n'), 'utf16le');
     try {
       const launcher = spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe'), [scriptPath], {
         cwd: getSettings().snowlumaRoot,
@@ -245,6 +250,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
   async function startHiddenBridge(def, state) {
     const settings = getSettings();
     const repo = settings.repoRoot;
+    const [consolePort] = def.ports;
     const candidates = [
       path.join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe'),
       path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'nodejs', 'node.exe'),
@@ -255,11 +261,11 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     const quote = (value) => String(value).replace(/"/g, '""');
     fs.mkdirSync(stateDir, { recursive: true });
     fs.writeFileSync(scriptPath, [
-      'Set sh = CreateObject("WScript.Shell")',
+      '\uFEFFSet sh = CreateObject("WScript.Shell")',
       `sh.CurrentDirectory = "${quote(repo)}"`,
       `sh.Run """${quote(nodeExe)}"" ""${quote(def.args[0])}""", 0, False`,
       ''
-    ].join('\r\n'), 'utf8');
+    ].join('\r\n'), 'utf16le');
     try {
       const launcher = spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe'), [scriptPath], {
         cwd: repo,
@@ -276,9 +282,9 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     let record = null;
     while (now() < deadline) {
       await sleep(500);
-      if (!(await tcpProbe(3100, '127.0.0.1', 500))) continue;
+      if (!(await tcpProbe(consolePort, '127.0.0.1', 500))) continue;
       const listeners = await netstatListeners();
-      const listenerPid = listeners.get(3100);
+      const listenerPid = listeners.get(consolePort);
       if (!listenerPid) continue;
       const details = await listProcessDetails();
       const found = details.find((item) => item.pid === listenerPid);
@@ -307,7 +313,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     }
 
     if (!record) {
-      return { ok: false, rollback: true, reason: `隐藏启动超时：${def.waitMs}ms 内未检测到 qq-bridge 控制台（3100）` };
+      return { ok: false, rollback: true, reason: `隐藏启动超时：${def.waitMs}ms 内未检测到 qq-bridge 控制台（${consolePort}）` };
     }
     state.services.bridge = record;
     saveState(state);
@@ -316,7 +322,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     return { ok: true, record };
   }
 
-  async function startUnlocked(id, { env = {} } = {}) {
+  async function startUnlocked(id, { env = {}, maintenance = false } = {}) {
     if (!enabled()) return { ok: false, reason: '真实控制未启用，请先在服务页显式开启' };
     const defs = buildDefinitions();
     const def = defs[id];
@@ -324,7 +330,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     if (id === 'bridge' && enforceDependencies) {
       const snowReady = (await Promise.all(defs.snowluma.ports.map((port) => tcpProbe(port, '127.0.0.1', 700)))).every(Boolean);
       if (!snowReady) {
-        return { ok: false, dependency: 'snowluma', reason: 'SnowLuma 未就绪（3000/3001 未全部监听），请先启动 SnowLuma 再启动 qq-bridge' };
+        return { ok: false, dependency: 'snowluma', reason: 'SnowLuma 的 OneBot HTTP 和 WebSocket 尚未全部就绪' };
       }
     }
 
@@ -339,7 +345,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
       saveState(state);
     }
 
-    if (await anyPortOpen(def.ports)) {
+    if (await anyPortOpen(def.collisionPorts || def.ports)) {
       return { ok: false, reason: '端口已被占用：可能是外部启动的实例，本软件不会重复启动', external: true };
     }
     if (def.listenPort && await tcpProbe(def.listenPort, '127.0.0.1', 500)) {
@@ -353,8 +359,8 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
 
     log('control', `start ${id}`);
     if (def.launcher === 'vbs') return startHiddenSnowluma(def, state);
-    if (def.launcher === 'vbs-bridge') return startHiddenBridge(def, state);
-    if (def.scriptFile) {
+    if (def.launcher === 'vbs-bridge' && !maintenance) return startHiddenBridge(def, state);
+    if (def.scriptFile && def.launcher !== 'vbs-bridge') {
       const scriptPath = path.join(stateDir, def.scriptFile);
       fs.mkdirSync(stateDir, { recursive: true });
       fs.writeFileSync(scriptPath, `& "${path.join(getSettings().snowlumaRoot, 'node.exe')}" "index.mjs"\r\n`, 'utf8');
@@ -422,7 +428,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
       if (childPid) {
         const list = await listProcessDetails();
         const found = list.find((item) => item.pid === childPid);
-        if (found && found.cmdline.toLowerCase().includes(String(def.bridgeSignature).toLowerCase())) {
+        if (isBridgeChild(found, record, def.bridgeSignature)) {
           record.child = {
             pid: found.pid,
             startMs: found.startMs,
@@ -439,7 +445,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     saveState(state);
     clearStoppedByUser(stateDir, id);
     // 启动成功后，只释放「桌面创建」的哨兵；用户自己的哨兵永远不会被删。
-    if (readSentinelMarker()?.createdByDesktop) removeSentinel();
+    if (!maintenance && readSentinelMarker()?.createdByDesktop) removeSentinel();
     log('control', `started ${id} pid=${record.pid}`);
     if (def.ports && def.ports.length && !(await allPortsOpen(def.ports))) {
       return {
@@ -619,7 +625,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     return { ok: true, removed: true, reason: '桥接已在运行，已恢复 watchdog' };
   }
 
-  async function startOriginalBridge() {
+  async function startOriginalBridgeUnlocked() {
     if (!enabled()) return { ok: false, reason: '真实控制未启用，请先在服务页显式开启' };
     if (getIntent(stateDir, 'bridge')) {
       return { ok: false, reason: 'bridge 被标记为用户主动停止，拒绝用原启动方式自动拉起（如需启动请显式清除意图）' };
@@ -630,8 +636,10 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     if (!fs.existsSync(vbs) && !fs.existsSync(cmd)) {
       return { ok: false, reason: '找不到原启动器（start-qq-bridge-hidden.vbs / start-qq-bridge-silent.cmd）' };
     }
-    if (await tcpProbe(3100, '127.0.0.1', 800)) {
-      return { ok: false, reason: '3100 已在监听：已有实例，拒绝重复启动' };
+    const def = buildDefinitions().bridge;
+    const [consolePort] = def.ports;
+    if (await anyPortOpen(def.collisionPorts || def.ports)) {
+      return { ok: false, reason: '控制台或 DSH 中继端口已在监听，拒绝重复启动' };
     }
     const exe = fs.existsSync(vbs) ? 'wscript.exe' : 'cmd.exe';
     const args = fs.existsSync(vbs) ? [vbs] : ['/c', cmd];
@@ -644,12 +652,12 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     const deadline = now() + 30000;
     while (now() < deadline) {
       await sleep(500);
-      if (await tcpProbe(3100, '127.0.0.1', 800)) {
+      if (await tcpProbe(consolePort, '127.0.0.1', 800)) {
         log('control', 'bridge started via original launcher');
         return { ok: true, method: 'original', external: true, note: '由原启动器启动，本软件不接管停止' };
       }
     }
-    return { ok: false, reason: '原启动方式 30 秒内未监听 3100' };
+    return { ok: false, reason: `原启动方式 30 秒内未监听控制台端口 ${consolePort}` };
   }
 
   async function preflight() {
@@ -705,7 +713,12 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     return { ok: bad === 0, checks, enabled: Boolean(settings.controlEnabled), at: now() };
   }
 
-  async function reconcile() {
+  function isBridgeChild(found, record, signature = 'bridge.js') {
+    return Boolean(found && found.parentPid === record.pid && found.startMs >= record.startMs &&
+      commandMatchesSignature(found.cmdline, signature));
+  }
+
+  async function reconcileUnlocked() {
     const state = loadState();
     const details = await listProcessDetails();
     let changed = false;
@@ -722,7 +735,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     if (bridgeRecord) {
       const childPid = await readBridgeChild();
       const found = childPid ? details.find((item) => item.pid === childPid) : null;
-      if (found && found.cmdline.toLowerCase().includes('bridge.js')) {
+      if (isBridgeChild(found, bridgeRecord)) {
         const fresh = {
           pid: found.pid,
           startMs: found.startMs,
@@ -737,7 +750,8 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
           changed = true;
           log('control', `reconcile: bridge child refreshed pid=${fresh.pid}`);
         }
-      } else if (bridgeRecord.child && !verifyProcess(bridgeRecord.child, details).ok) {
+      } else if (bridgeRecord.child && (!verifyProcess(bridgeRecord.child, details).ok ||
+        !isBridgeChild(details.find((item) => item.pid === bridgeRecord.child.pid), bridgeRecord))) {
         delete bridgeRecord.child;
         changed = true;
         log('control', 'reconcile: stale bridge child removed');
@@ -747,7 +761,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
 
     // 崩溃恢复：桌面创建的哨兵如果对应的桥接已经在运行，说明停止流程已结束/被外部拉起。
     const marker = readSentinelMarker();
-    if (marker?.createdByDesktop && fs.existsSync(sentinelPath()) && (await tcpProbe(3100, '127.0.0.1', 600))) {
+    if (marker?.createdByDesktop && fs.existsSync(sentinelPath()) && (await anyPortOpen(buildDefinitions().bridge.ports))) {
       removeSentinel();
       log('control', 'reconcile: stale watchdog sentinel removed (bridge running)');
     }
@@ -793,11 +807,14 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
   const serviceLocks = new Map();
   function withServiceLock(id, fn) {
     const previous = serviceLocks.get(id) || Promise.resolve();
-    const current = previous.catch(() => {}).then(fn);
-    serviceLocks.set(id, current.finally(() => {
-      if (serviceLocks.get(id) === current) serviceLocks.delete(id);
-    }));
+    const current = previous.then(fn);
+    const pending = current.then(clear, clear);
+    serviceLocks.set(id, pending);
     return current;
+
+    function clear() {
+      if (serviceLocks.get(id) === pending) serviceLocks.delete(id);
+    }
   }
 
   function start(id, options) {
@@ -808,15 +825,62 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     return withServiceLock(id, () => stopUnlocked(id, options));
   }
 
+  function withBridgeMaintenance(repoRoot, apply) {
+    return withServiceLock('bridge', async () => {
+      const assertRoot = () => {
+        if (getSettings().repoRoot !== repoRoot) throw new Error('桥接目录已经改变，请重新发起更新');
+      };
+      assertRoot();
+      if (getSettings().safeMode) throw new Error('安全模式下不能更新桥接');
+      const ports = buildDefinitions().bridge.ports;
+      const wasRunning = await anyPortOpen(ports);
+      if (wasRunning) {
+        if (!(await describe('bridge')).owned) throw new Error('桥接由外部启动，请先正常停止后再更新');
+        assertRoot();
+        const result = await stopUnlocked('bridge');
+        if (!result.ok) throw new Error(result.reason);
+      } else if (isAlive(await readBridgeChild()) || (await describe('bridge')).owned) {
+        throw new Error('桥接进程仍在运行，请等待服务稳定后再更新');
+      }
+
+      const sentinel = ensureSentinel();
+      let running = false;
+      try {
+        if (await anyPortOpen(ports) || isAlive(await readBridgeChild())) {
+          throw new Error('桥接未完全停稳，已取消代码替换');
+        }
+        assertRoot();
+        return await apply({
+          wasRunning,
+          async start() {
+            assertRoot();
+            const result = await startUnlocked('bridge', { maintenance: true });
+            if (!result.ok) throw new Error(result.reason);
+            running = true;
+          },
+          async stopReplacement() {
+            assertRoot();
+            const result = await stopUnlocked('bridge', { confirmBusy: true });
+            if (!result.ok) throw new Error(result.reason);
+            running = false;
+          }
+        });
+      } finally {
+        if (getSettings().repoRoot === repoRoot && (sentinel.created || running)) restoreSentinel();
+      }
+    });
+  }
+
   return {
     start,
     stop,
     stopOwnedServices,
     stopOwnedServicesFast,
-    reconcile,
+    reconcile: () => withServiceLock('bridge', reconcileUnlocked),
     describe,
     recoverSentinel,
-    startOriginalBridge,
+    startOriginalBridge: () => withServiceLock('bridge', startOriginalBridgeUnlocked),
+    withBridgeMaintenance,
     preflight,
     enabled,
     records: () => loadState().services,

@@ -244,9 +244,9 @@ function memoryPage() {
         <input id="memory-from" class="input" type="date" value="${esc(m.dateFrom)}" title="起始日期" />
         <input id="memory-to" class="input" type="date" value="${esc(m.dateTo)}" title="结束日期" />
         ${m.type === 'candidates' ? `<select id="memory-status" class="input">
-          <option value="pending" ${m.status === 'pending' ? 'selected' : ''}>待确认</option>
-          <option value="applied" ${m.status === 'applied' ? 'selected' : ''}>已采纳</option>
-          <option value="rejected" ${m.status === 'rejected' ? 'selected' : ''}>已拒绝</option>
+          <option value="pending" ${m.statusFilter === 'pending' ? 'selected' : ''}>待确认</option>
+          <option value="applied" ${m.statusFilter === 'applied' ? 'selected' : ''}>已采纳</option>
+          <option value="rejected" ${m.statusFilter === 'rejected' ? 'selected' : ''}>已拒绝</option>
         </select>` : ''}
         <button class="btn primary" id="memory-apply-filters" type="button">筛选</button>
         <button class="btn" id="memory-reset-filters" type="button">重置</button>
@@ -254,6 +254,7 @@ function memoryPage() {
         <button class="btn" id="memory-add-fact" type="button">新增事实</button>
         <button class="btn" id="memory-add-event" type="button">新增事件</button>
         <button class="btn" id="memory-maibot-import" data-guide-target="maibot-import" type="button">导入 MaiBot 记忆</button>
+        <button class="btn" id="memory-qqbridge-import" type="button">导入旧 qqbridge 记忆库</button>
       </div>
       <div class="memory-result-meta">共 ${m.list?.total ?? 0} 条，显示 ${rows.length} 条
         ${m.type === 'candidates' ? `<select id="memory-sort" class="input" style="max-width:160px;display:inline-block"><option value="newest" ${m.sort === 'newest' ? 'selected' : ''}>最新优先</option><option value="oldest" ${m.sort === 'oldest' ? 'selected' : ''}>最早优先</option><option value="confidence" ${m.sort === 'confidence' ? 'selected' : ''}>可信度优先</option><option value="happened" ${m.sort === 'happened' ? 'selected' : ''}>发生时间优先</option></select>` : ''}

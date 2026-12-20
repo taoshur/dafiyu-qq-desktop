@@ -9,6 +9,11 @@ const CHANNELS = Object.freeze([
   'update:download',
   'update:status',
   'health:snapshot',
+  'singing:preview',
+  'singing:library',
+  'singing:generate',
+  'singing:task',
+  'singing:settings',
   'logs:list',
   'logs:tail',
   'config:summary',
@@ -90,12 +95,18 @@ const CHANNELS = Object.freeze([
   'memory:maibot-pick',
   'memory:maibot-preview',
   'memory:maibot-import',
+  'memory:qqbridge-pick',
+  'memory:qqbridge-preview',
+  'memory:qqbridge-import',
   'data:config-export',
   'data:config-pick',
   'data:config-preview',
   'data:config-import',
   'settings:get',
-  'settings:save'
+  'settings:save',
+  'migration:preview',
+  'migration:apply',
+  'settings:find-installations'
 ]);
 
 const CHANNEL_SET = new Set(CHANNELS);

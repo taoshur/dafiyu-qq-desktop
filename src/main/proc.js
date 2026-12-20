@@ -60,12 +60,15 @@ function verifyProcessFast(record, details) {
   return { ok: true, found };
 }
 
-async function listProcessDetails({ pids = null } = {}) {
+async function listProcessDetails({ pids = null, imageName = null, timeoutMs } = {}) {
   const ids = Array.isArray(pids) ? pids.map(Number).filter(Number.isInteger).filter((pid) => pid > 0) : [];
-  const script = ids.length
-    ? `Get-CimInstance Win32_Process -Filter "${ids.map((pid) => `ProcessId=${pid}`).join(' OR ')}" | ${PROCESS_SELECT}`
+  const conditions = ids.map((pid) => `ProcessId=${pid}`);
+  if (imageName && !/["\\\r\n]/.test(imageName)) conditions.push(`Name="${imageName}"`);
+  const filter = conditions.join(' OR ').replaceAll("'", "''");
+  const script = filter
+    ? `Get-CimInstance Win32_Process -Filter '${filter}' | ${PROCESS_SELECT}`
     : PROCESS_SCRIPT;
-  const raw = (await runPowershell(script)).trim();
+  const raw = (await runPowershell(script, timeoutMs)).trim();
   if (!raw) return [];
   const parsed = JSON.parse(raw);
   const list = Array.isArray(parsed) ? parsed : [parsed];

@@ -6,6 +6,7 @@ const state = {
   page: 'overview',
   info: null,
   settings: null,
+  pathDiscovery: { busy: false, results: [], message: '' },
   snap: null,
   lastRenderedPage: null,
   logsList: null,
@@ -13,10 +14,10 @@ const state = {
   backups: null,
   backupBusy: false,
   backupHint: '',
+  singing: { data: null, query: '', filter: 'all', loading: false, submitting: false, error: '', timer: null },
   control: { enabled: false, records: {}, sentinel: null, definitions: [] },
   preflight: null,
   startup: null,
-  recovery: null,
   watchdog: null,
   startupStatus: null,
   memory: {
@@ -27,7 +28,7 @@ const state = {
     q: '',
     dateFrom: '',
     dateTo: '',
-    status: 'pending',
+    statusFilter: 'pending',
     dead: [],
     reviewUnlocked: false,
     reviewToken: null,
@@ -42,13 +43,18 @@ const state = {
     autoReview: null,
     showDeleted: false,
     changeAudit: [],
+    refreshId: 0,
     busy: false,
     error: null
   },
   diary: { enabled: null, entries: [], date: '', detail: null, busy: false, error: null },
   memoryOverview: null,
   bili: { status: null, busy: false, error: null, timer: null, lastToastAt: 0 },
-  douyin: { status: null, busy: false, error: null, dirty: false, dmPeople: [], contacts: [], chatPeople: [], activityTab: 'findings', findingsPage: 0, activityPageIndex: 0, activityItems: [], activityTotal: 0 },
+  douyin: {
+    status: null, busy: false, running: false, error: null, loginOpen: false, draft: null,
+    dmPeople: [], contacts: [], chatPeople: [], tab: 'findings', findingsPage: 0,
+    activityPageIndex: 0, activityItems: [], activityTotal: 0, activityBusy: false
+  },
   update: { check: null, busy: false, error: null, task: null, timer: null, notifiedVersion: null },
   component: { check: null, busy: false, error: null },
   chatSettings: null,
@@ -69,7 +75,7 @@ const state = {
 
 const PAGE_META = {
   diary: ['日记', '大肥鱼自己决定什么时候写；没有定时任务'],
-  overview: ['总览', '三件套的健康状态一眼看清'],
+  overview: ['总览', ''],
   services: ['服务', '按依赖顺序启动，只停止由本软件启动的服务'],
   embed: ['服务网页', '内嵌本机 WebUI；页面权限与原服务一致'],
   setup: ['首次设置', '首次部署时设置 SnowLuma 密码；bridge 令牌由本机自动生成'],
@@ -77,10 +83,11 @@ const PAGE_META = {
   startup: ['启动与恢复', '三个开关互相独立；默认全部关闭'],
   logs: ['运行日志', '只读查看，不会删除或截断原文件'],
   env: ['环境检查', '启动前先确认运行时、配置与数据目录'],
-  config: ['配置', '默认只读；令牌与凭据不会显示在这里'],
+  config: ['设置', '桌面外观、聊天与好友设置'],
   memory: ['长期记忆', '大肥鱼记住的人和事；真实记忆只读，练习副本可审核'],
   bilibili: ['B站活动', '大肥鱼在 B 站看了什么；本机台账，不上传'],
-  douyin: ['抖音', '管理器原生采集与自主分享'],
+  douyin: ['抖音值班', ''],
+  singing: ['翻唱', '浏览本地曲库，生成并试听大肥鱼的翻唱'],
   backups: ['数据备份', 'SQLite 一致性快照 + manifest 校验'],
   about: ['关于', '大肥鱼桌面控制台 · 第三阶段（服务控制）']
 };
@@ -99,6 +106,7 @@ function stateText(serviceState) {
   if (serviceState === 'running') return '在线';
   if (serviceState === 'degraded') return '异常';
   if (serviceState === 'starting') return '启动中';
+  if (serviceState === 'unknown') return '待确认';
   return '未运行';
 }
 
@@ -113,57 +121,13 @@ function iconFor(id) {
 }
 
 function serviceCard(service) {
-  const cls = service.state === 'running' ? 'state-running' : service.state === 'degraded' || service.state === 'starting' ? 'state-degraded' : 'state-stopped';
-  const iconCls = service.id === 'dsh' ? 'pink' : service.id === 'bridge' ? 'blue' : '';
-  const ports = service.ports && service.ports.length ? service.ports.map((p) => `:${p}`).join(' ') : '—';
-  const pid = service.pid ? `PID ${service.pid}` : 'PID —';
-  const running = service.state === 'running';
-  const owned = Boolean(state.control?.records?.[service.id]);
-  const controlOn = Boolean(state.control?.enabled);
-  const snowRunning = state.snap?.services?.find((item) => item.id === 'snowluma')?.state === 'running';
-  const dependencyBlocked = service.id === 'bridge' && !snowRunning;
-  const starting = service.state === 'starting';
-  const canStart = !running && !starting && controlOn && !dependencyBlocked;
-  const canStop = running && owned && controlOn;
-  const canRestart = running && owned && controlOn;
-  const ownership = owned
-    ? '<span class="meta-pill" style="color:var(--teal)">桌面启动</span>'
-    : running ? '<span class="meta-pill">外部运行</span>' : '';
-  const title = (allowed, why) => (allowed ? '' : ` title="${why}"`);
-  const ownerLabel = state.recovery?.ownership?.find((item) => item.id === service.id)?.owner;
-  const ownerText = ownerLabel === 'watchdog'
-    ? '恢复：原 watchdog'
-    : ownerLabel === 'manager'
-      ? (owned ? '恢复：管理器' : '恢复：管理器（未托管）')
-      : ownerLabel === 'none' ? '恢复：不托管' : '';
-  const recState = state.recovery?.states?.find((item) => item.id === service.id);
-  const warn = recState && ['degraded', 'unknown'].includes(recState.state)
-    ? `<p class="service-detail" style="color:var(--amber)">${recState.state === 'degraded' ? '异常（未自动修复）' : '状态未知（未自动修复）'}：${esc(recState.reason)}</p>`
-    : '';
-  return `
-    <article class="card service-card">
-      <div class="service-head">
-        <span class="service-icon ${iconCls}">${iconFor(service.id)}</span>
-        <div class="service-title">
-          <h4>${esc(service.name)}</h4>
-          <p>${esc(service.role)}</p>
-        </div>
-        <span class="state-pill ${cls}"><i class="dot"></i>${stateText(service.state)}</span>
-      </div>
-      <div class="service-meta">
-        <span class="meta-pill">${esc(ports)}</span>
-        <span class="meta-pill">${esc(pid)}</span>
-        ${ownership}
-        ${ownerText ? `<span class="meta-pill">${esc(ownerText)}</span>` : ''}
-      </div>
-      <p class="service-detail">${esc(service.detail)}</p>
-      ${warn}
-      <div class="service-actions">
-        <button class="btn primary" data-control-start="${service.id}" type="button" ${canStart ? '' : 'disabled'}${title(canStart, running ? '已在运行（外部实例不会被重复启动）' : starting ? '正在启动/等待 QQ 登录，请稍候' : dependencyBlocked ? 'SnowLuma 未就绪：请先启动 SnowLuma，再启动 qq-bridge' : '请先在服务页启用真实控制')}>${starting ? '启动中…' : '启动'}</button>
-        <button class="btn" data-control-stop="${service.id}" type="button" ${canStop ? '' : 'disabled'}${title(canStop, running ? (owned ? '请先启用真实控制' : '外部启动的实例只能检测，不能由本软件停止') : '服务未运行')}>停止</button>
-        <button class="btn ghost" data-control-restart="${service.id}" type="button" ${canRestart ? '' : 'disabled'}${title(canRestart, '仅对桌面启动且正在运行的服务可用')}>重启</button>
-      </div>
-    </article>`;
+  const status = service.state === 'running' ? 'state-running' : service.state === 'stopped' ? 'state-stopped' : 'state-degraded';
+  const icon = service.id === 'dsh' ? 'pink' : service.id === 'bridge' ? 'blue' : '';
+  return `<article class="card overview-service service-card" title="${esc(service.detail || '')}">
+    <span class="service-icon ${icon}" aria-hidden="true">${iconFor(service.id)}</span>
+    <div class="service-title"><h4>${esc(service.name)}</h4><p>${esc(service.role)}</p></div>
+    <span class="state-pill ${status}"><i class="dot"></i>${stateText(service.state)}</span>
+  </article>`;
 }
 
 function envMini(snapshot) {
@@ -174,28 +138,6 @@ function envMini(snapshot) {
       <b>${item.state === 'ok' ? '正常' : item.state === 'warn' ? '注意' : '异常'}</b>
     </div>`).join('');
   return rows || '<div class="env-mini-row"><i class="mini-dot warn"></i><span>尚未检测</span></div>';
-}
-
-function hero(snapshot) {
-  const running = (snapshot.services || []).filter((s) => s.state === 'running').length;
-  const total = (snapshot.services || []).length;
-  const ports = snapshot.ports || {};
-  const okCount = (snapshot.env || []).filter((e) => e.state === 'ok').length;
-  const badCount = (snapshot.env || []).filter((e) => e.state === 'bad').length;
-  return `
-    <section class="card hero fade-in">
-      <img class="hero-avatar" src="assets/deepseek-chan.png" alt="" />
-      <div class="hero-text">
-        <h3>${greeting(state.settings?.ownerTitle)}，今天也一起把家看好</h3>
-        <p>服务控制默认关闭；在服务页显式启用后，才可启动/停止由本软件启动的实例。外部实例只检测，不误杀。</p>
-        <div class="hero-chips">
-          <span class="chip">服务 <b>${running}/${total}</b> 在线</span>
-          <span class="chip">端口 <b>${ports.console || '—'} / ${ports.dshRelay || '—'}</b></span>
-          <span class="chip">体检 <b>${okCount} 正常</b>${badCount ? ` · <b>${badCount} 异常</b>` : ''}</span>
-          <span class="chip">检测耗时 <b>${snapshot.elapsedMs || 0} ms</b></span>
-        </div>
-      </div>
-    </section>`;
 }
 
 function layoutMemorySplit() {
@@ -245,6 +187,8 @@ function captureViewState() {
     page: state.page,
     windowY: window.scrollY || 0,
     viewTop: view.scrollTop || 0,
+    douyinTab: view.querySelector('.douyin-tab[aria-pressed="true"]')?.dataset.douyinTab,
+    douyinCookie: state.page === 'douyin' ? $('douyin-cookie')?.value : undefined,
     scrolls: scrollables.map((el) => ({ top: el.scrollTop, left: el.scrollLeft })),
     openDetails: details.map((el) => el.open),
     activeId: active && active.id ? active.id : null,
@@ -255,6 +199,7 @@ function captureViewState() {
 
 function restoreViewState(saved) {
   if (!saved || saved.page !== state.page) return;
+  if (state.page === 'douyin' && saved.douyinTab !== state.douyin.tab) return;
   const view = $('view');
   if (!view) return;
   const scrollables = [...view.querySelectorAll('.memory-table-wrap, .log-body, .table-wrap')];
@@ -268,6 +213,8 @@ function restoreViewState(saved) {
   });
   if (saved.viewTop) view.scrollTop = saved.viewTop;
   if (saved.windowY) window.scrollTo(0, saved.windowY);
+  const cookieInput = state.page === 'douyin' && $('douyin-cookie');
+  if (cookieInput && saved.douyinCookie) cookieInput.value = saved.douyinCookie;
   if (saved.activeId) {
     const active = document.getElementById(saved.activeId);
     if (active && typeof active.focus === 'function') {
@@ -309,10 +256,28 @@ function scheduleMemoryReviewExpiry() {
 function render() {
   const meta = PAGE_META[state.page] || PAGE_META.overview;
   $('page-title').textContent = meta[0];
-  $('page-subtitle').textContent = meta[1];
-  document.querySelectorAll('.nav-item').forEach((btn) => {
-    btn.classList.toggle('is-active', btn.dataset.page === state.page);
+  const subtitle = $('page-subtitle');
+  subtitle.textContent = meta[1];
+  subtitle.hidden = !meta[1];
+
+  const subnav = $('section-nav');
+  const currentLink = subnav.querySelector(`[data-open-page="${state.page}"]`);
+  const currentSection = currentLink?.parentElement;
+  subnav.hidden = !currentSection;
+  for (const section of subnav.children) section.hidden = section !== currentSection;
+  subnav.querySelectorAll('.section-link').forEach((btn) => {
+    btn.classList.toggle('is-active', btn === currentLink);
+    if (btn === currentLink) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   });
+  const primaryPage = currentSection?.dataset.navSection || state.page;
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    const active = btn.dataset.page === primaryPage;
+    btn.classList.toggle('is-active', active);
+    if (active) btn.setAttribute('aria-current', btn.dataset.page === state.page ? 'page' : 'true');
+    else btn.removeAttribute('aria-current');
+  });
+  $('side-greeting').textContent = greeting(state.settings?.ownerTitle);
 
   const on = Boolean(state.control?.enabled);
   const safeMode = Boolean(state.info?.safeMode);
@@ -330,7 +295,7 @@ function render() {
   }
 
   const snapshot = state.snap;
-  if (!snapshot && !['setup', 'environment', 'bilibili', 'douyin'].includes(state.page)) {
+  if (!snapshot && !['setup', 'environment', 'bilibili', 'douyin', 'singing'].includes(state.page)) {
     view.innerHTML = '<div class="log-empty" style="padding:30px">正在读取运行状态…</div>';
     return;
   }
@@ -344,6 +309,7 @@ function render() {
   else if (state.page === 'environment') html = environmentPage();
   else if (state.page === 'bilibili') html = biliPage();
   else if (state.page === 'douyin') html = douyinPage();
+  else if (state.page === 'singing') html = singingPage();
   else if (state.page === 'startup') html = startupPage();
   else if (state.page === 'logs') html = logsPage();
   else if (state.page === 'env') html = envPage(snapshot);
@@ -717,9 +683,7 @@ function askRestart(id) {
 
 async function startAllServices() {
   if (!state.control?.enabled) { toast('请先启用真实控制'); return; }
-  const plan = [...(state.snap?.plan || [])].sort((a, b) => a.order - b.order);
-  const byId = Object.fromEntries((state.snap?.services || []).map((item) => [item.id, item]));
-  const targets = plan.filter((item) => !item.detectOnlyByDefault && byId[item.id]?.state !== 'running');
+  const targets = startAllTargets(state.snap);
   if (!targets.length) { toast('没有需要启动的服务'); return; }
   for (const item of targets) {
     try {
@@ -904,6 +868,33 @@ async function importDesktopConfig() {
   }
 }
 
+async function discoverDesktopPaths(chooseFolder = false) {
+  const search = state.pathDiscovery;
+  if (search.busy) return;
+  search.busy = true;
+  search.message = '';
+  const update = () => {
+    const panel = $('cfg-path-discovery');
+    if (panel) panel.innerHTML = pathDiscoveryPanel();
+  };
+  update();
+  $('cfg-path-discovery')?.scrollIntoView({ block: 'nearest' });
+  try {
+    const results = await api.settingsFindInstallations({ chooseFolder });
+    if (results !== null) {
+      search.results = results;
+      search.message = results.length
+        ? '选中要接入的组件，把目录填入上方，再保存桌面设置。'
+        : '没有找到符合条件的目录。可选择以前常用的磁盘或文件夹继续查找。';
+    }
+  } catch (error) {
+    search.message = `查找失败：${error.message}`;
+  } finally {
+    search.busy = false;
+    update();
+  }
+}
+
 async function saveDesktopPaths() {
   const ownerTitle = $('cfg-ownerTitle')?.value.trim();
   const repoRoot = $('cfg-repoRoot')?.value.trim();
@@ -981,6 +972,58 @@ function askAutostartUnregister() {
       render();
     }
   });
+}
+
+async function importQqbridgeMemory() {
+  try {
+    const picked = await api.memoryQqbridgePick();
+    if (!picked?.ok) {
+      if (!picked?.cancelled) toast('未选择 qqbridge 记忆库');
+      return;
+    }
+    const preview = await api.memoryQqbridgePreview(picked.path);
+    if (!preview?.ok) {
+      toast(`读取 qqbridge 记忆库失败：${preview?.error || '未知错误'}`);
+      return;
+    }
+    if (!preview.hasMemory) {
+      toast('这个数据库里没有 facts / events / messages 记录');
+      return;
+    }
+    showModal({
+      title: '导入旧 qqbridge 记忆库',
+      body: [
+        `来源：${preview.path}`,
+        `大小：${preview.size} 字节`,
+        `facts：${preview.counts.facts ?? '—'}`,
+        `events：${preview.counts.events ?? '—'}`,
+        `messages：${preview.counts.messages ?? '—'}`,
+        `memory_candidates：${preview.counts.memory_candidates ?? '—'}`,
+        '',
+        '导入会覆盖当前 qqbridge 的 state/memory.db。',
+        '导入前会自动把当前记忆库备份到桌面状态目录。',
+        '建议先停止 qqbridge，再执行导入。',
+        '',
+        `目标：${state.memory.dbPath || '当前 qqbridge 记忆库'}`
+      ].join('\n'),
+      confirmText: '导入并覆盖当前记忆库',
+      onConfirm: async () => {
+        try {
+          const result = await api.memoryQqbridgeImport(picked.path, state.memory.mode);
+          if (!result?.ok) {
+            toast(`导入失败：${result?.error || '未知错误'}`);
+            return;
+          }
+          toast(`qqbridge 记忆导入完成：facts ${result.counts?.facts ?? '?'} / events ${result.counts?.events ?? '?'}；已备份旧库`);
+          await refreshMemory();
+        } catch (error) {
+          toast(`导入失败：${error.message}`);
+        }
+      }
+    });
+  } catch (error) {
+    toast(`导入失败：${error.message}`);
+  }
 }
 
 async function importMaiBotMemory() {
@@ -1136,25 +1179,33 @@ async function saveAutoReview() {
 
 async function refreshMemory(doRender = true) {
   const m = state.memory;
+  const refreshId = ++m.refreshId;
   m.busy = true;
   try {
-    m.status = await api.memoryStatus(m.mode);
-    m.list = await api.memoryList({
+    const query = {
       mode: m.mode, type: m.type, q: m.q, dateFrom: m.dateFrom, dateTo: m.dateTo,
-      status: m.statusFilter || m.status, limit: m.pageSize, offset: (m.page - 1) * m.pageSize, sort: m.sort,
+      status: m.statusFilter, limit: m.pageSize, offset: (m.page - 1) * m.pageSize, sort: m.sort,
       includeDeleted: m.showDeleted === true
-    });
-    try { m.dead = (await api.memoryDeadLetters(m.mode)).rows || []; } catch { m.dead = []; }
+    };
+    const [status, list, dead] = await Promise.all([
+      api.memoryStatus(query.mode),
+      api.memoryList(query),
+      api.memoryDeadLetters(query.mode).then((result) => result?.rows || [], () => [])
+    ]);
+    if (m.refreshId !== refreshId) return;
+    m.status = status;
+    m.list = list;
+    m.dead = dead;
     m.error = null;
     if (m.selected) {
       await loadMemoryDetail(m.selected, m.selectedKind);
     }
   } catch (error) {
-    m.error = error.message;
+    if (m.refreshId === refreshId) m.error = error.message;
   } finally {
-    m.busy = false;
+    if (m.refreshId === refreshId) m.busy = false;
   }
-  if (doRender && state.page === 'memory') render();
+  if (doRender && m.refreshId === refreshId && state.page === 'memory') render();
 }
 
 async function loadMemoryDetail(id, kind = '') {
@@ -1354,7 +1405,7 @@ function askConfirmedCreate(type) {
           <label><span>摘要</span><input class="input" id="confirmed-summary" placeholder="发生了什么"></label>
           <label><span>详情</span><textarea class="input" id="confirmed-detail" rows="3"></textarea></label>
           <label><span>发生时间</span><input class="input" id="confirmed-happened" placeholder="Unix 毫秒，可留空"></label>` : `
-          <label><span>主体 QQ</span><input class="input" id="confirmed-subject-qq" placeholder="例如 2608855988"></label>
+          <label><span>主体 QQ</span><input class="input" id="confirmed-subject-qq" placeholder="例如 123456789"></label>
           <label><span>主体名称</span><input class="input" id="confirmed-subject" placeholder="可选"></label>
           <label><span>属性</span><input class="input" id="confirmed-attr" placeholder="例如 喜欢的食物"></label>
           <label><span>内容</span><textarea class="input" id="confirmed-value" rows="3"></textarea></label>`}
@@ -1570,29 +1621,36 @@ function isFormInteractionActive() {
 async function refresh(showSpin = true) {
   if (state.busy) return;
   state.busy = true;
+  const firstSnapshot = !state.snap;
   if (showSpin) $('refresh-btn').classList.add('is-spinning');
   try {
-    state.snap = await api.snapshot();
-    state.error = null;
-    updateBubble(state.snap);
-  } catch (error) {
-    state.error = `无法读取运行状态：${error.message}`;
+    try {
+      state.snap = await api.snapshot();
+      state.error = null;
+    } catch (error) {
+      state.error = `无法读取运行状态：${error.message}`;
+    }
+    if (firstSnapshot) render();
+
+    const checks = [
+      refreshControl(),
+      api.watchdogStatus().then((value) => { state.watchdog = value; }, () => { state.watchdog = null; })
+    ];
+    if (['services', 'startup'].includes(state.page)) {
+      checks.push(api.startupStatus().then((value) => { state.startupStatus = value; }, () => { state.startupStatus = null; }));
+    }
+    if (state.page === 'overview' || state.page === 'memory') {
+      checks.push(api.memoryStatus('prod').then((value) => { state.memoryOverview = value; }, () => { state.memoryOverview = null; }));
+    }
+    await Promise.all(checks);
+
+    // Background refreshes preserve open native form controls.
+    if (showSpin === false && isFormInteractionActive()) return;
+    if (state.page === 'logs') updateLogMetaOnly();
+    else if (state.page !== 'setup') render();
   } finally {
     state.busy = false;
     if (showSpin) setTimeout(() => $('refresh-btn').classList.remove('is-spinning'), 400);
-  }
-  await refreshControl();
-  try { state.recovery = await api.recoveryStatus(); } catch { state.recovery = null; }
-  try { state.watchdog = await api.watchdogStatus(); } catch { state.watchdog = null; }
-  try { state.startupStatus = await api.startupStatus(); } catch { state.startupStatus = null; }
-  try { state.memoryOverview = await api.memoryStatus('prod'); } catch { state.memoryOverview = null; }
-  // The dashboard polls every 6s. Replacing the DOM while a native select or
-  // date input is open closes the popup mid-interaction; defer that auto-render
-  // until focus leaves the control. Explicit refresh still renders immediately.
-  const deferAutoRender = showSpin === false && isFormInteractionActive();
-  if (!deferAutoRender) {
-    if (state.page !== 'logs' && state.page !== 'setup') render();
-    else if (state.page === 'logs') updateLogMetaOnly();
   }
 }
 
@@ -1603,14 +1661,6 @@ function updateLogMetaOnly() {
   }
 }
 
-function updateBubble(snapshot) {
-  const bubble = $('side-bubble');
-  if (!bubble) return;
-  const running = (snapshot.services || []).filter((s) => s.state === 'running').length;
-  if (running === 3) bubble.textContent = '三件套都在线，我盯着呢～';
-  else if (running === 0) bubble.textContent = '大家都没在跑，要不要去服务页看看？';
-  else bubble.textContent = `${running}/3 在线，剩下的在环境检查里有线索。`;
-}
 
 async function placeEmbed() {
   if (state.page !== 'embed') return;
@@ -1701,29 +1751,44 @@ async function copyBiliPrompt() {
   }
 }
 
-async function refreshDouyin({ silent = false, force = false } = {}) {
-  if (state.douyin.busy && !force) return;
-  state.douyin.busy = true;
-  state.douyin.error = null;
+async function refreshDouyin({ silent = false, force = false, checkSession = false } = {}) {
+  const s = state.douyin;
+  if (s.busy && !force) return;
+  s.busy = true;
+  s.error = null;
   try {
-    state.douyin.status = await api.douyinStatus();
-    state.douyin.dirty = false;
-    if (state.page === 'douyin') void loadDouyinActivity(state.douyin.activityPageIndex || 0, { silent: true });
-    if (state.page === 'douyin' && !silent) render();
+    const previousSummary = s.status?.lastSummary?.at;
+    s.status = await api.douyinStatus(checkSession);
+    if (s.status?.lastSummary?.at !== previousSummary) s.findingsPage = 0;
+    if (state.page === 'douyin' && s.tab === 'activity') {
+      await loadDouyinActivity(s.activityPageIndex, { silent: true });
+    }
   } catch (error) {
-    state.douyin.error = error.message;
-    if (state.page === 'douyin') render();
+    s.error = error.message;
   } finally {
-    state.douyin.busy = false;
+    s.busy = false;
+    if (state.page === 'douyin' && !silent) render();
   }
 }
 
 async function openDouyinPage() {
-  await refreshDouyin({ force: true });
-  await loadDouyinActivity(0, { silent: true });
-  await loadDouyinChat({ silent: true });
-  await loadDouyinContacts({ silent: true });
   render();
+  await refreshDouyin();
+  if (state.page === 'douyin' && state.douyin.tab === 'activity' && douyinSignedIn(state.douyin.status)) {
+    await loadDouyinChat({ silent: true });
+  }
+}
+
+async function openDouyinTab(tab) {
+  const s = state.douyin;
+  if (s.tab === tab) return;
+  s.tab = tab;
+  $('view').scrollTop = 0;
+  render();
+  $(`douyin-tab-${tab}`)?.focus({ preventScroll: true });
+  if (tab !== 'activity') return;
+  await loadDouyinActivity(s.activityPageIndex);
+  if (state.page === 'douyin' && s.tab === tab && douyinSignedIn(s.status)) await loadDouyinChat({ silent: true });
 }
 
 function douyinConfigFromForm() {
@@ -1779,36 +1844,47 @@ function douyinConfigFromForm() {
 }
 
 async function saveDouyinConfig() {
-  state.douyin.busy = true;
+  const s = state.douyin;
+  if (s.busy) return;
+  const config = douyinConfigFromForm();
+  const submittedDraft = s.draft;
+  s.busy = true;
+  render();
   try {
-    await api.douyinConfigSave(douyinConfigFromForm());
-    toast('抖音设置已保存');
-    state.douyin.dirty = false;
+    const saved = await api.douyinConfigSave(config);
+    s.status = { ...s.status, config: saved || config };
+    if (s.draft === submittedDraft) s.draft = null;
+    toast('值班设置已保存');
     await refreshDouyin({ force: true });
   } catch (error) {
-    state.douyin.error = error.message;
+    s.error = error.message;
     toast(`保存失败：${error.message}`);
   } finally {
-    state.douyin.busy = false;
+    s.busy = false;
     if (state.page === 'douyin') render();
   }
 }
 
 async function runDouyin() {
+  if (state.douyin.busy || state.douyin.status?.running) return;
   state.douyin.busy = true;
+  state.douyin.running = true;
   state.douyin.error = null;
   if (state.page === 'douyin') render();
   try {
     const result = await api.douyinRun();
-    if (!result?.ok) toast(`抖音运行失败：${result?.reason || '未知原因'}`);
-    else toast(`抖音运行完成：值得 ${result.summary?.worth || 0} 条，分享 ${result.summary?.shared || 0} 条`);
-    await refreshDouyin({ force: true });
-    await loadDouyinActivity(0, { silent: true });
+    const outcome = DOUYIN_OUTCOME_LABELS[result?.summary?.outcome];
+    if (!result?.ok) toast(outcome || result?.reason || '抖音值班失败');
+    else toast(outcome || `抖音运行完成：值得 ${result.summary?.worth || 0} 条，分享 ${result.summary?.shared || 0} 条`);
+    state.douyin.findingsPage = 0;
+    state.douyin.activityPageIndex = 0;
+    await refreshDouyin({ silent: true, force: true });
   } catch (error) {
     state.douyin.error = error.message;
     toast(`抖音运行失败：${error.message}`);
   } finally {
     state.douyin.busy = false;
+    state.douyin.running = false;
     if (state.page === 'douyin') render();
   }
 }
@@ -1891,10 +1967,14 @@ async function sendDouyinDm() {
 }
 
 async function douyinLoginStart() {
+  if (state.douyin.busy) return;
   state.douyin.busy = true;
+  state.douyin.error = null;
+  render();
   try {
     const result = await api.douyinLoginStart();
     if (!result?.ok) throw new Error(result?.reason || '启动登录失败');
+    state.douyin.loginOpen = true;
     toast('登录浏览器已打开，请完成抖音扫码');
   } catch (error) {
     state.douyin.error = error.message;
@@ -1906,11 +1986,14 @@ async function douyinLoginStart() {
 }
 
 async function douyinLoginCheck() {
+  if (state.douyin.busy) return;
   state.douyin.busy = true;
+  render();
   try {
     const result = await api.douyinLoginCheck();
     if (!result?.ok) throw new Error(result?.reason || '还没有登录成功');
-    toast('抖音登录成功，Cookie 已加密保存');
+    state.douyin.loginOpen = false;
+    toast(result.account?.loggedIn ? '抖音登录已确认' : '扫码凭据已保存，登录待确认');
     await refreshDouyin({ force: true });
   } catch (error) {
     state.douyin.error = error.message;
@@ -1922,10 +2005,13 @@ async function douyinLoginCheck() {
 }
 
 async function douyinLoginClose() {
+  if (state.douyin.busy) return;
   state.douyin.busy = true;
+  render();
   try {
     const result = await api.douyinLoginClose();
     if (!result?.ok) throw new Error(result?.reason || '关闭失败');
+    state.douyin.loginOpen = false;
     toast('登录浏览器已关闭');
   } catch (error) {
     toast(`关闭失败：${error.message}`);
@@ -1936,6 +2022,7 @@ async function douyinLoginClose() {
 }
 
 async function loadDouyinChat({ silent = false } = {}) {
+  if (state.douyin.busy) return;
   state.douyin.busy = true;
   if (!silent) toast('正在读取抖音聊天会话…');
   try {
@@ -1944,31 +2031,36 @@ async function loadDouyinChat({ silent = false } = {}) {
     state.douyin.chatPeople = Array.isArray(result.people) ? result.people : [];
     if (!silent) toast(`已读取 ${state.douyin.chatPeople.length} 个会话`);
   } catch (error) {
-    state.douyin.error = error.message;
-    toast(`读取聊天失败：${error.message}`);
+    if (!silent) toast(`读取聊天失败：${error.message}`);
   } finally {
     state.douyin.busy = false;
-    if (!silent && state.page === 'douyin') render();
+    if (state.page === 'douyin' && state.douyin.tab === 'activity') render();
   }
 }
 
 async function loadDouyinActivity(page = 0, { silent = false } = {}) {
+  const s = state.douyin;
+  if (s.activityBusy) return;
+  s.activityBusy = true;
   try {
-    const result = await api.douyinActivity({ page, pageSize: 8 });
+    const result = await api.douyinActivity({ page, pageSize: DOUYIN_ACTIVITY_PAGE_SIZE });
     if (!result?.ok) throw new Error(result?.reason || '读取记录失败');
-    state.douyin.activityPageIndex = Number(result.page) || 0;
-    state.douyin.activityItems = Array.isArray(result.items) ? result.items : [];
-    state.douyin.activityTotal = Number(result.total) || 0;
+    s.activityPageIndex = Number(result.page) || 0;
+    s.activityItems = Array.isArray(result.items) ? result.items : [];
+    s.activityTotal = Number(result.total) || 0;
   } catch (error) {
     // Fallback to the records already delivered by the status call. This keeps
     // the pager usable if an older preload/main pair misses the activity IPC.
-    const all = Array.isArray(state.douyin.status?.activity) ? state.douyin.status.activity : [];
-    state.douyin.activityPageIndex = Math.max(0, Number(page) || 0);
-    state.douyin.activityItems = all.slice(state.douyin.activityPageIndex * 8, state.douyin.activityPageIndex * 8 + 8);
-    state.douyin.activityTotal = all.length;
+    const all = Array.isArray(s.status?.activity) ? s.status.activity : [];
+    const lastPage = Math.max(0, Math.ceil(all.length / DOUYIN_ACTIVITY_PAGE_SIZE) - 1);
+    s.activityPageIndex = Math.min(lastPage, Math.max(0, Number(page) || 0));
+    const offset = s.activityPageIndex * DOUYIN_ACTIVITY_PAGE_SIZE;
+    s.activityItems = all.slice(offset, offset + DOUYIN_ACTIVITY_PAGE_SIZE);
+    s.activityTotal = all.length;
     if (!silent) toast(`读取记录失败，已用缓存：${error.message}`);
   } finally {
-    if (!silent && state.page === 'douyin') render();
+    s.activityBusy = false;
+    if (!silent && state.page === 'douyin' && s.tab === 'activity') render();
   }
 }
 
@@ -2055,9 +2147,8 @@ async function updateQqbridgeComponent() {
     body: [
       `当前版本：${check.currentVersion}`,
       `目标版本：${check.latestVersion}`,
-      '更新会先备份代码和配置，停止 qqbridge，替换程序文件，然后重新启动并检查 3100。',
-      '不会覆盖 config.json、state/、roles/ 和 node_modules/。',
-      '更新期间 QQ 消息会短暂中断；失败会自动回滚。'
+      '先下载、检查翻唱兼容性并备份即将替换的文件。',
+      '仅在桥接空闲时切换。自管桥接运行中会正常停机、重启并校验业务状态。'
     ].join('\n'),
     confirmText: '开始更新',
     onConfirm: async () => {
@@ -2154,9 +2245,8 @@ async function updateAllComponents() {
       `管理器：${manager.currentVersion || state.info?.version || '当前'} → ${manager.latestVersion}`,
       `qqbridge：${component.currentVersion} → ${component.latestVersion}`,
       '',
-      '先更新 qqbridge，确认 3100 就绪后再下载并打开管理器安装包。',
-      'qqbridge 更新失败时会停止，不会继续更新管理器。',
-      'qqbridge 的 config.json、state/、roles/ 不会被覆盖。'
+      '先验证并更新 qqbridge，成功后再下载并打开管理器安装包。',
+      '更新时保护现用翻唱和运行数据。'
     ].join('\n'),
     confirmText: '开始全部更新',
     onConfirm: async () => {
@@ -2336,6 +2426,10 @@ async function useInstallResult() {
 
 async function openPage(page) {
   const previous = state.page;
+  if (previous !== page) {
+    $('view').scrollTop = 0;
+    window.scrollTo(0, 0);
+  }
   state.page = page;
   if (previous === 'embed' && page !== 'embed') {
     try { await api.embedHide(); } catch { /* ignore */ }
@@ -2363,6 +2457,11 @@ async function openPage(page) {
   }
   if (page === 'bilibili') await openBiliPage();
   if (page === 'douyin') await openDouyinPage();
+  if (page === 'singing') {
+    render();
+    await refreshSingingLibrary();
+    return;
+  }
   if (page === 'config') {
     try { state.settings = await api.settingsGet(); } catch { state.settings = null; }
   }
@@ -2375,30 +2474,28 @@ function bind() {
     btn.addEventListener('click', () => openPage(btn.dataset.page));
   });
 
-  $('refresh-btn').addEventListener('click', () => refresh(true));
+  $('refresh-btn').addEventListener('click', () => state.page === 'singing' ? refreshSingingLibrary() : refresh(true));
+  bindSingingPage();
   try {
     api.onHiddenToTray?.(() => toast('已隐藏到托盘；机器人仍在运行。要完全退出，请右键托盘图标。'));
   } catch { /* optional bridge event */ }
   window.addEventListener('resize', () => { placeEmbed(); renderGuide(state); });
-  document.addEventListener('focusin', (event) => {
-    if (event.target.closest?.('.douyin-page')) state.douyin.editing = true;
-  });
-  document.addEventListener('focusout', (event) => {
-    if (event.target.closest?.('.douyin-page')) state.douyin.editing = false;
-  });
   setInterval(() => {
-    if (state.page !== 'douyin' || state.douyin.busy || state.douyin.editing) return;
-    refreshDouyin({ silent: true, force: true })
-      .then(() => loadDouyinChat({ silent: true }))
-      .then(() => { if (state.page === 'douyin') render(); })
-      .catch(() => {});
-  }, 15000);
+    const s = state.douyin;
+    if (document.hidden || state.page !== 'douyin' || s.busy || isFormInteractionActive()) return;
+    refreshDouyin();
+  }, 30000);
   window.addEventListener('scroll', () => {
     if (state.page === 'embed') placeEmbed();
     if (state.guide.open) renderGuide(state);
   }, true);
 
   document.addEventListener('click', (event) => {
+    const preview = event.target.closest('[data-singing-preview]');
+    if (preview) {
+      api.singingPreview(preview.dataset.singingPreview).catch((error) => toast(error.message));
+      return;
+    }
     const externalLink = event.target.closest('[data-open-external]');
     if (externalLink) {
       event.preventDefault();
@@ -2424,18 +2521,18 @@ function bind() {
     if (event.target.closest('[data-env-detect]')) { refreshEnvironment(); return; }
     if (event.target.closest('[data-copy-deepseek]')) { copyDeepSeekPrompt(); return; }
     if (event.target.closest('#bili-refresh')) { refreshBili(); return; }
-    if (event.target.closest('#douyin-refresh')) { refreshDouyin(); return; }
+    if (event.target.closest('#douyin-refresh')) { refreshDouyin({ checkSession: true }); return; }
     if (event.target.closest('#douyin-run')) { runDouyin(); return; }
     if (event.target.closest('#douyin-save-config')) { saveDouyinConfig(); return; }
     if (event.target.closest('#douyin-save-cookie')) { saveDouyinCookie(); return; }
     if (event.target.closest('#douyin-clear-cookie')) { clearDouyinCookie(); return; }
-    if (event.target.closest('#douyin-login-start')) { douyinLoginStart(); return; }
+    if (event.target.closest('#douyin-login-start, #douyin-relogin')) { douyinLoginStart(); return; }
     if (event.target.closest('#douyin-login-check')) { douyinLoginCheck(); return; }
     if (event.target.closest('#douyin-login-close')) { douyinLoginClose(); return; }
     if (event.target.closest('#douyin-contacts-refresh')) { loadDouyinContacts(); return; }
     if (event.target.closest('#douyin-chat-refresh')) { loadDouyinChat(); return; }
-    if (event.target.closest('#douyin-tab-findings')) { state.douyin.activityTab = 'findings'; render(); return; }
-    if (event.target.closest('#douyin-tab-activity')) { state.douyin.activityTab = 'activity'; render(); loadDouyinActivity(0); return; }
+    const douyinTab = event.target.closest('[data-douyin-tab]');
+    if (douyinTab) { openDouyinTab(douyinTab.dataset.douyinTab); return; }
     if (event.target.closest('#douyin-findings-prev')) { state.douyin.findingsPage = Math.max(0, (state.douyin.findingsPage || 0) - 1); render(); return; }
     if (event.target.closest('#douyin-findings-next')) { state.douyin.findingsPage = (state.douyin.findingsPage || 0) + 1; render(); return; }
     if (event.target.closest('#douyin-activity-prev')) { loadDouyinActivity(Math.max(0, (state.douyin.activityPageIndex || 0) - 1)); return; }
@@ -2447,7 +2544,11 @@ function bind() {
     if (event.target.closest('#update-download')) { downloadUpdate(); return; }
     if (event.target.closest('#update-all')) { updateAllComponents(); return; }
     if (event.target.closest('#update-release')) { openReleasePage(); return; }
-    if (event.target.closest('#overview-next')) { openPage('services'); return; }
+    if (event.target.closest('#overview-next[data-open-page="embed"]')) state.embed.service = 'snowluma';
+    if (event.target.closest('#overview-next[data-open-page="logs"]') && state.logs.source !== 'bridge') {
+      state.logs.source = 'bridge';
+      state.logs.data = null;
+    }
     if (event.target.closest('#overview-guide')) { startGuide(); return; }
     const openPageBtn = event.target.closest('[data-open-page]');
     if (openPageBtn) { openPage(openPageBtn.dataset.openPage); return; }
@@ -2460,6 +2561,8 @@ function bind() {
     const jump = event.target.closest('[data-page-jump]');
     if (jump) { openPage(jump.dataset.pageJump); return; }
     if (event.target.closest('#setup-wizard')) { openWizard(0); return; }
+    const migrationButton = event.target.closest('[data-migrate]');
+    if (migrationButton) { runMigration(migrationButton.dataset.migrate); return; }
     if (event.target.closest('#guide-start')) { startGuide(); return; }
     if (event.target.closest('[data-wizard-close]') || event.target.matches('[data-wizard-backdrop]')) { closeWizard(); return; }
     if (event.target.closest('[data-wizard-next]')) {
@@ -2554,6 +2657,7 @@ function bind() {
     }
     if (event.target.closest('#memory-init-test')) { initMemoryTest(); return; }
     if (event.target.closest('#memory-maibot-import')) { importMaiBotMemory(); return; }
+    if (event.target.closest('#memory-qqbridge-import')) { importQqbridgeMemory(); return; }
     const themeChoice = event.target.closest('[data-theme-choice]');
     if (themeChoice) {
       const theme = themeChoice.dataset.themeChoice;
@@ -2567,6 +2671,28 @@ function bind() {
     if (event.target.closest('#chat-detect-models')) { detectChatModels(); return; }
     if (event.target.closest('#chat-save')) { saveChatSettings(); return; }
     if (event.target.closest('#friend-save')) { saveFriendSettings(); return; }
+    if (event.target.closest('#cfg-find-installations')) { discoverDesktopPaths(); return; }
+    if (event.target.closest('#cfg-search-folder')) { discoverDesktopPaths(true); return; }
+    if (event.target.closest('#cfg-use-running')) {
+      const results = state.pathDiscovery.results;
+      for (const key of ['snowlumaRoot', 'repoRoot', 'dshExe']) {
+        const matches = results.filter((item) => item.key === key && item.running);
+        if (matches.length === 1) $('cfg-' + key).value = matches[0].location;
+      }
+      $('cfg-discovery-status').textContent = '已填入能唯一确认的运行路径。核对后点击「保存桌面设置」。';
+      return;
+    }
+    const installation = event.target.closest('[data-use-installation]');
+    if (installation) {
+      const result = state.pathDiscovery.results[Number(installation.dataset.useInstallation)];
+      const input = result && $(`cfg-${result.key}`);
+      if (input) {
+        input.value = result.location;
+        $('cfg-discovery-status').textContent = '已填入路径。核对后点击「保存桌面设置」。';
+        input.focus({ preventScroll: true });
+      }
+      return;
+    }
     if (event.target.closest('#cfg-save-paths')) { saveDesktopPaths(); return; }
     if (event.target.closest('#cfg-export')) { exportDesktopConfig(); return; }
     if (event.target.closest('#cfg-import')) { importDesktopConfig(); return; }
@@ -2582,7 +2708,7 @@ function bind() {
     if (event.target.closest('#auto-review-save')) { saveAutoReview(); return; }
     if (event.target.closest('#memory-apply-filters')) { state.memory.page = 1; refreshMemory(); return; }
     if (event.target.closest('#memory-reset-filters')) {
-      state.memory.q = ''; state.memory.dateFrom = ''; state.memory.dateTo = ''; state.memory.status = 'pending';
+      state.memory.q = ''; state.memory.dateFrom = ''; state.memory.dateTo = ''; state.memory.statusFilter = 'pending';
       state.memory.page = 1;
       refreshMemory();
       return;
@@ -2670,6 +2796,10 @@ function bind() {
   });
 
   document.addEventListener('input', (event) => {
+    if (event.target.closest('[data-douyin-settings]') && event.target.id !== 'douyin-cookie') {
+      state.douyin.draft = douyinConfigFromForm();
+      $('douyin-draft-status').textContent = '有未保存修改';
+    }
     if (event.target.id === 'log-search') {
       state.logs.query = event.target.value;
       state.logs.viewCleared = false;
@@ -2686,7 +2816,7 @@ function bind() {
     }
     if (event.target.id === 'memory-from') state.memory.dateFrom = event.target.value;
     if (event.target.id === 'memory-to') state.memory.dateTo = event.target.value;
-    if (event.target.id === 'memory-status') state.memory.status = event.target.value;
+    if (event.target.id === 'memory-status') state.memory.statusFilter = event.target.value;
     if (event.target.id === 'memory-sort') {
       state.memory.sort = event.target.value;
       state.memory.page = 1;
@@ -2697,6 +2827,7 @@ function bind() {
 
 function startClock() {
   const tick = () => {
+    if (document.hidden) return;
     const now = new Date();
     const pad = (n) => String(n).padStart(2, '0');
     $('clock').textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
@@ -2718,16 +2849,17 @@ async function boot() {  bind();
   try { state.info = await api.info(); } catch { state.info = {}; }
   try { state.settings = await api.settingsGet(); } catch { state.settings = null; }
   applyTheme();
-  await refreshControl();
-  try { state.logsList = await api.logsList(); } catch { state.logsList = []; }
-  try { state.backups = await api.backups(); } catch { state.backups = []; }
+  render();
   await refresh(false);
   try { await refreshBili({ silent: true }); } catch { /* bili activity is optional */ }
-  if (!state.bili.timer) state.bili.timer = setInterval(() => refreshBili({ silent: true }), 20000);
+  if (!state.bili.timer) state.bili.timer = setInterval(() => {
+    if (document.hidden || state.page !== 'bilibili') return;
+    refreshBili({ silent: true }).catch(() => {});
+  }, 60000);
   render();
   refreshUpdate({ silent: true }).catch(() => {});
   refreshComponent({ silent: true }).catch(() => {});
-  maybeOpenWizard();
+  await maybeOpenWizard();
   setTimeout(() => {
     if (state.guide.open || state.wizard.open) return;
     let seen = false;
@@ -2738,10 +2870,13 @@ async function boot() {  bind();
     window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', () => applyTheme());
   } catch { /* optional */ }
   setInterval(() => {
-    if (document.hidden || state.page === 'logs') return;
+    if (document.hidden) return;
+    if (!['overview', 'services', 'env', 'startup'].includes(state.page)) return;
     refresh(false);
-  }, 10000);
-  setInterval(() => { if (state.page === 'logs' && state.logs.follow) loadLogs(); }, 4000);
+  }, 20000);
+  setInterval(() => {
+    if (!document.hidden && state.page === 'logs' && state.logs.follow) loadLogs();
+  }, 4000);
 }
 
 window.__dafiyuMemoryTest = async () => {

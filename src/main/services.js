@@ -23,7 +23,7 @@ function definitions(settings) {
       },
       ports: [3000, 3001],
       logSources: ['snowluma'],
-      notes: 'OneBot v11 HTTP/WS；启动后监听 3000/3001。'
+      notes: 'SnowLuma 提供 OneBot v11 HTTP 和 WebSocket。'
     },
     dsh: {
       id: 'dsh',

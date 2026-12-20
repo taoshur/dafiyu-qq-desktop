@@ -1,211 +1,241 @@
 'use strict';
 
-function douyinTone(status) {
-  if (status?.running) return 'running';
-  if (status?.lastError) return 'bad';
-  return 'idle';
+const DOUYIN_FINDINGS_PAGE_SIZE = 5;
+const DOUYIN_ACTIVITY_PAGE_SIZE = 8;
+const DOUYIN_TABS = { findings: '发现', activity: '互动记录', settings: '值班设置' };
+
+const DOUYIN_SESSION_LABELS = {
+  valid: '已登录',
+  expired: '登录已过期',
+  unverified: '登录待确认',
+  missing: '未登录'
+};
+
+const DOUYIN_OUTCOME_LABELS = {
+  'session-missing': '请先扫码登录抖音',
+  'session-expired': '抖音登录已过期，请重新扫码',
+  'setup-failed': '采集环境未就绪',
+  'collector-failed': '采集失败',
+  'empty-feed': '本轮采集成功，未返回视频',
+  filtered: '采到了视频，没有通过筛选或去重的内容',
+  'judge-failed': '本轮内容判断全部失败',
+  'no-findings': '本轮没有值得推荐的视频',
+  'run-failed': '本轮值班未完成'
+};
+
+function douyinSignedIn(status) {
+  return status?.account?.state === 'valid';
 }
 
-function douyinSummary(summary) {
-  if (!summary || typeof summary !== 'object') {
-    return '<div class="douyin-empty"><b>还没有运行记录</b><span>先登录，然后点“现在跑一轮”。</span></div>';
-  }
-  const skipped = summary.skipped && Object.keys(summary.skipped).length
-    ? Object.entries(summary.skipped).map(([key, value]) => `${esc(key)} ${esc(value)}`).join(' · ')
-    : '无';
-  return `<div class="douyin-kpis">
-    <div class="douyin-kpi"><b>${esc(summary.collected ?? 0)}</b><span>采集</span></div>
-    <div class="douyin-kpi"><b>${esc(summary.kept ?? 0)}</b><span>保留</span></div>
-    <div class="douyin-kpi"><b>${esc(summary.judged ?? 0)}</b><span>判断</span></div>
-    <div class="douyin-kpi accent"><b>${esc(summary.worth ?? 0)}</b><span>值得</span></div>
-    <div class="douyin-kpi"><b>${esc(summary.remembered ?? 0)}</b><span>记忆候选</span></div>
-    <div class="douyin-kpi"><b>${esc(summary.shared ?? 0)}</b><span>已分享</span></div>
-    <div class="douyin-kpi"><b>${esc(summary.comments ?? 0)}</b><span>自己评论</span></div>
-    <div class="douyin-kpi"><b>${esc(summary.dms ?? 0)}</b><span>自己回私信</span></div>
-    <div class="douyin-kpi"><b>${esc(summary.douyinShared ?? 0)}</b><span>抖音卡片</span></div>
-  </div>
-  <p class="douyin-note">跳过：${skipped}</p>
-  ${Array.isArray(summary.errors) && summary.errors.length ? `<div class="notice danger douyin-errors">${summary.errors.map(esc).join('<br>')}</div>` : ''}`;
+function douyinCanRun(status) {
+  return douyinSignedIn(status) || status?.account?.state === 'unverified';
 }
 
 function douyinFindings(items) {
-  const list = Array.isArray(items) ? items : [];
-  if (!list.length) return '<div class="douyin-empty"><b>这一轮没有值得看的</b><span>可以降低判断阈值，或稍后再跑一轮。</span></div>';
-  return `<div class="douyin-findings">${list.map((item) => `<article class="douyin-finding">
+  return `<div class="douyin-findings">${items.map((item) => `<article class="douyin-finding">
     <div class="douyin-finding-main">
-      <a href="${esc(item.url || '#')}" data-open-external="${esc(item.url || '')}">${esc(item.title || item.awemeId || '未命名视频')}</a>
-      <span>${esc(item.author || '')}${item.score != null ? ` · 匹配度 ${esc(item.score)}` : ''}</span>
+      ${item.url ? `<a href="${esc(item.url)}" data-open-external="${esc(item.url)}">${esc(item.title || item.awemeId || '未命名视频')}</a>` : `<b>${esc(item.title || item.awemeId || '未命名视频')}</b>`}
+      ${item.author ? `<span>${esc(item.author)}</span>` : ''}
+      ${item.reason ? `<p>${esc(item.reason)}</p>` : ''}
     </div>
     <div class="douyin-finding-meta">
-      <span class="tag">${esc(item.category || '未分类')}</span>
-      <span class="douyin-confidence">${esc(Math.round((Number(item.confidence) || 0) * 100))}%</span>
-      ${item.remembered ? '<span class="tag ok">已写记忆</span>' : ''}
-      ${item.shared ? '<span class="tag ok">已分享</span>' : ''}
+      ${item.category ? `<span class="tag">${esc(item.category)}</span>` : ''}
+      ${item.remembered ? '<span class="tag ok">已记录到记忆</span>' : ''}
+      ${item.shared ? '<span class="tag ok">已分享到 QQ</span>' : ''}
+      ${item.douyinShared ? '<span class="tag ok">已发抖音卡片</span>' : ''}
       ${item.commented ? '<span class="tag ok">已评论</span>' : ''}
-      ${item.douyinShared ? '<span class="tag ok">抖音卡片</span>' : ''}
     </div>
-    ${item.reason ? `<p>${esc(item.reason)}</p>` : ''}
   </article>`).join('')}</div>`;
 }
 
-function douyinActivityList(items) {
-  const list = Array.isArray(items) ? items : [];
-  if (!list.length) return '<div class="douyin-empty"><b>还没有评论或私信记录</b><span>大肥鱼执行后会自动出现在这里。</span></div>';
-  return `<div class="douyin-activity">${list.map((item) => `<div class="douyin-activity-row">
-    <div><span class="tag ${item.ok ? 'ok' : 'bad'}">${item.kind === 'dm' ? '私信' : item.kind === 'share' ? '抖音分享' : '评论'}</span><b>${esc(item.kind === 'dm' || item.kind === 'share' ? (item.to || item.toId || '') : (item.awemeId || ''))}</b><small>${esc(fmtTime(item.at))}</small></div>
-    <p>${esc(item.text || item.error || '')}</p>
-  </div>`).join('')}</div>`;
+function douyinPager(kind, index, pages, busy = false) {
+  if (pages < 2) return '';
+  return `<div class="douyin-pager">
+    <button class="btn" id="douyin-${kind}-prev" type="button" ${!index || busy ? 'disabled' : ''}>上一页</button>
+    <span>${index + 1} / ${pages} 页</span>
+    <button class="btn" id="douyin-${kind}-next" type="button" ${index >= pages - 1 || busy ? 'disabled' : ''}>下一页</button>
+  </div>`;
+}
+
+function douyinDiscover(s, status) {
+  const summary = status.lastSummary;
+  if (!summary) {
+    const next = !s.status ? (s.error ? '点「刷新」重试。' : '正在读取上次值班结果。')
+      : douyinCanRun(status) ? '点「现在跑一轮」，看看大肥鱼发现了什么。' : '扫码登录后，可以手动跑一轮。';
+    return `<div class="douyin-empty"><b>还没有发现记录</b><span>${next}</span></div>`;
+  }
+  const items = Array.isArray(summary.items) ? summary.items : [];
+  const pages = Math.max(1, Math.ceil(items.length / DOUYIN_FINDINGS_PAGE_SIZE));
+  const index = Math.min(s.findingsPage, pages - 1);
+  const shared = (Number(summary.shared) || 0) + (Number(summary.douyinShared) || 0);
+  const skipped = Object.entries(summary.skipped || {}).map(([key, count]) => `${esc(key)} ${esc(count)}`).join(' · ');
+  const outcome = DOUYIN_OUTCOME_LABELS[summary.outcome];
+  return `<div class="douyin-discover">
+    <div class="douyin-result">
+      <h3>${outcome ? esc(outcome) : `发现 ${esc(summary.worth ?? items.length)} 条<span>，分享 ${shared} 次</span>`}</h3>
+      <p>最近一轮</p>
+    </div>
+    ${items.length ? douyinFindings(items.slice(index * DOUYIN_FINDINGS_PAGE_SIZE, (index + 1) * DOUYIN_FINDINGS_PAGE_SIZE)) : ''}
+    ${douyinPager('findings', index, pages)}
+    <details class="douyin-details" ${!items.length && summary.errors?.length ? 'open' : ''}>
+      <summary>运行详情${summary.errors?.length ? ` · ${esc(summary.errors.length)} 项异常` : ''}</summary>
+      ${summary.sourcesFailed ? `<p class="warn">${esc(summary.sourcesFailed)} 次来源请求失败，本轮使用其余响应。</p>` : ''}
+      <p>采集 ${esc(summary.fetched ?? summary.collected ?? 0)} 条 · 进入筛选 ${esc(summary.collected ?? 0)} 条 · 保留 ${esc(summary.kept ?? 0)} 条 · 判断 ${esc(summary.judged ?? 0)} 条 · 记忆候选 ${esc(summary.remembered ?? 0)} 条</p>
+      <p>QQ 分享 ${esc(summary.shared ?? 0)} 次 · 抖音卡片 ${esc(summary.douyinShared ?? 0)} 次 · 评论 ${esc(summary.comments ?? 0)} 条 · 回复私信 ${esc(summary.dms ?? 0)} 条</p>
+      ${skipped ? `<p>跳过 ${skipped}</p>` : ''}
+      ${Array.isArray(summary.errors) && summary.errors.length ? `<p class="warn">${summary.errors.map(esc).join('<br>')}</p>` : ''}
+    </details>
+  </div>`;
+}
+
+function douyinActivityPanel(s, status) {
+  const items = s.activityItems;
+  const pages = Math.max(1, Math.ceil(s.activityTotal / DOUYIN_ACTIVITY_PAGE_SIZE));
+  return `<div class="douyin-panel-stack">
+    <section class="card panel douyin-panel">
+      <div class="section-title"><h3>分享、评论与私信</h3></div>
+      ${items.length ? `<div class="douyin-activity">${items.map((item) => {
+        const type = { dm: '私信', share: '分享卡片', comment: '评论', 'comment-reply': '@回复' }[item.kind] || '互动';
+        const resultLabel = item.ok ? '' : item.delivery === 'unknown' ? '待确认' : '失败';
+        const name = item.to || item.toId || item.awemeId || '';
+        return `<article class="douyin-activity-row">
+          <div><span class="tag ${item.ok ? 'ok' : 'bad'}">${type}${resultLabel}</span>${name ? `<b>${esc(name)}</b>` : ''}<small>${esc(fmtTime(item.at))}</small></div>
+          <p>${esc(item.ok ? item.text || '' : item.error || item.text || '')}</p>
+        </article>`;
+      }).join('')}</div>` : '<div class="douyin-empty"><b>暂无互动记录</b></div>'}
+      ${douyinPager('activity', s.activityPageIndex, pages, s.activityBusy)}
+    </section>
+    <section class="card panel douyin-panel">
+      <div class="section-title douyin-between"><h3>私信会话</h3><button class="btn" id="douyin-chat-refresh" type="button" ${s.busy || !douyinSignedIn(status) ? 'disabled' : ''}>刷新会话</button></div>
+      ${s.chatPeople.length ? `<div class="douyin-chat-list">${s.chatPeople.slice(0, 8).map((person) => `<div class="douyin-chat-row"><b>${esc(person.nick || person.sec_uid || '未命名')}</b><span>${esc(person.preview || '')}</span>${Number(person.unread) ? `<em>${esc(person.unread)} 条未读</em>` : ''}</div>`).join('')}</div>` : `<p class="douyin-note">${douyinSignedIn(status) ? '暂无私信会话' : '登录后可查看私信会话'}</p>`}
+    </section>
+  </div>`;
+}
+
+function douyinSettings(s, status) {
+  if (!s.status) return `<div class="douyin-empty"><b>${s.error ? '无法读取值班设置' : '正在读取值班设置'}</b></div>`;
+  const config = s.draft || status.config || {};
+  const share = config.share || {};
+  const cardShare = share.douyin || {};
+  const writes = config.writes || {};
+  const judge = config.judge || {};
+  const mention = writes.commentMention || {};
+  const savedTargets = Array.isArray(cardShare.targets) ? cardShare.targets : [];
+  const selected = new Set(savedTargets.map((person) => person.toId));
+  const contacts = new Map(savedTargets.map((person) => [person.toId, { secUid: person.toId, nickname: person.toNick }]));
+  if (mention.secUid && !contacts.has(mention.secUid)) contacts.set(mention.secUid, { secUid: mention.secUid, nickname: mention.nick, uid: mention.uid });
+  for (const person of s.contacts) {
+    if (!person.secUid) continue;
+    const previous = contacts.get(person.secUid);
+    contacts.set(person.secUid, { ...person, nickname: person.nickname || person.remark || previous?.nickname, uid: person.uid || previous?.uid });
+  }
+  const people = [...contacts.values()];
+  const disabled = s.busy ? 'disabled' : '';
+  const toggle = (id, label, checked, hint = '') => `<label class="douyin-switch"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''}><span><b>${label}</b>${hint ? `<small>${hint}</small>` : ''}</span></label>`;
+  const field = (id, label, value, options = '') => `<label class="douyin-field"><span>${label}</span><input class="input" id="${id}" value="${esc(value ?? '')}" ${options}></label>`;
+
+  return `<div class="douyin-panel-stack" data-douyin-settings>
+    <div class="douyin-savebar">
+      <p id="douyin-draft-status" role="status">${s.draft ? '有未保存修改' : ''}</p>
+      <button class="btn primary" id="douyin-save-config" type="button" ${disabled}>保存值班设置</button>
+    </div>
+    <section class="card panel douyin-panel">
+      <div class="section-title"><h3>运行与判断</h3></div>
+      <div class="douyin-switches">
+        ${toggle('douyin-enabled', '开启值班', config.enabled, '关闭后仍可手动运行')}
+        ${toggle('douyin-schedule-enabled', '定时运行', config.schedule?.enabled)}
+      </div>
+      <div class="douyin-fields">
+        ${field('douyin-max-candidates', '每轮候选上限', config.collector?.maxCandidates ?? 20, 'type="number" min="1" max="100"')}
+        <label class="douyin-field"><span>判断方式</span><select class="input" id="douyin-judge-provider"><option value="openai-compatible" ${judge.provider !== 'local' ? 'selected' : ''}>DeepSeek / OpenAI 兼容</option><option value="local" ${judge.provider === 'local' ? 'selected' : ''}>本地规则</option></select></label>
+        ${field('douyin-judge-model', '判断模型', judge.model, 'placeholder="deepseek-chat"')}
+      </div>
+    </section>
+    <section class="card panel douyin-panel">
+      <div class="section-title"><h3>分享</h3></div>
+      <div class="douyin-setting-group">
+        ${toggle('douyin-share-enabled', '分享到 QQ', share.enabled, '发给主人的 QQ 账号')}
+        <div class="douyin-fields">
+          ${field('douyin-ownerqq', '主人 QQ 号', share.ownerQQ, 'placeholder="留空时使用 qq-bridge 配置"')}
+          ${field('douyin-share-max', '每天最多分享', share.maxPerDay ?? 1, 'type="number" min="0" max="20"')}
+          ${field('douyin-share-cooldown', '分享间隔（分钟）', share.cooldownMinutes ?? 60, 'type="number" min="0" max="1440"')}
+        </div>
+      </div>
+      <div class="douyin-setting-group">
+        ${toggle('douyin-douyin-share-enabled', '给抖音好友分享视频卡片', cardShare.enabled)}
+        <div class="douyin-contact-bar"><button class="btn" id="douyin-contacts-refresh" type="button" ${disabled}>读取互关好友</button>${people.length ? `<span>${people.length} 位可选</span>` : ''}</div>
+        ${people.length ? `<div class="douyin-target-list">${people.map((person) => `<label class="douyin-target"><input type="checkbox" data-douyin-share-target data-id="${esc(person.secUid)}" data-nick="${esc(person.nickname || person.remark || '')}" ${selected.has(person.secUid) ? 'checked' : ''}><span>${esc(person.nickname || person.remark || person.secUid)}</span></label>`).join('')}</div>` : ''}
+        <div class="douyin-fields">
+          ${field('douyin-douyin-share-max', '每人每天最多卡片数', cardShare.maxPerDay ?? 1, 'type="number" min="0" max="20"')}
+          ${field('douyin-douyin-share-cooldown', '卡片分享间隔（分钟）', cardShare.cooldownMinutes ?? 120, 'type="number" min="0" max="1440"')}
+        </div>
+      </div>
+    </section>
+    <section class="card panel douyin-panel">
+      <div class="section-title"><h3>自动互动</h3></div>
+      <div class="douyin-switches">
+        ${toggle('douyin-auto-comment', '自动评论', writes.autoComment, '大肥鱼判断后发送评论')}
+        ${toggle('douyin-auto-dm', '自动回复私信', writes.autoDm, '适用于互关好友')}
+      </div>
+      <div class="douyin-fields">
+        ${field('douyin-comment-max', '每天最多评论', writes.maxCommentsPerDay ?? 3, 'type="number" min="0" max="50"')}
+        ${field('douyin-dm-max', '每天最多回复私信', writes.maxDmsPerDay ?? 5, 'type="number" min="0" max="50"')}
+        ${field('douyin-dm-poll', '私信检查间隔（秒）', writes.dmPollSeconds ?? 10, 'type="number" min="5" max="300"')}
+      </div>
+      <details class="douyin-details">
+        <summary>评论提及</summary>
+        ${toggle('douyin-mention-enabled', '开启评论提及', mention.enabled, '启用评论中的 @，并监听对大肥鱼的提及')}
+        <div class="douyin-fields">
+          <label class="douyin-field"><span>提及互关好友</span><select class="input" id="douyin-mention-friend"><option value="">手动填写</option>${people.map((person) => `<option value="${esc(person.secUid)}" data-uid="${esc(person.uid || '')}" data-nick="${esc(person.nickname || person.remark || '')}" ${mention.secUid === person.secUid ? 'selected' : ''}>${esc(person.nickname || person.remark || person.secUid)}</option>`).join('')}</select></label>
+          ${field('douyin-mention-nick', '提及昵称', mention.nick)}
+          ${field('douyin-mention-uid', '提及账号 UID', mention.uid)}
+        </div>
+      </details>
+    </section>
+    <section class="card panel douyin-panel">
+      <div class="section-title douyin-between"><h3>抖音账号</h3><button class="btn" id="douyin-relogin" type="button" ${s.loginOpen ? 'disabled' : disabled}>${douyinSignedIn(status) ? '重新扫码' : '扫码登录'}</button></div>
+      <div class="douyin-fields">
+        ${field('douyin-owner-nick', '主人的抖音昵称', config.owner?.douyinNick)}
+        ${field('douyin-owner-secuid', '主人的 sec_uid（可选）', config.owner?.douyinSecUid)}
+      </div>
+      <details class="douyin-details">
+        <summary>手动管理登录凭据</summary>
+        <label class="douyin-field"><span>抖音 Cookie</span><textarea class="input douyin-cookie" id="douyin-cookie" rows="3" placeholder="粘贴登录凭据"></textarea></label>
+        <div class="btn-row"><button class="btn" id="douyin-save-cookie" type="button" ${disabled}>加密保存</button><button class="btn" id="douyin-clear-cookie" type="button" ${disabled}>清除 Cookie</button></div>
+      </details>
+    </section>
+  </div>`;
 }
 
 function douyinPage() {
-  const s = state.douyin || {};
+  const s = state.douyin;
   const status = s.status || {};
-  const config = status.config || {};
-  const share = config.share || {};
-  const writes = config.writes || {};
-  const judgeConfig = config.judge || {};
-  const douyinTargets = Array.isArray(share.douyin?.targets) ? share.douyin.targets : [];
-  const selectedTargetIds = new Set(douyinTargets.map((item) => item.toId));
-  const targetOptions = (Array.isArray(s.contacts) && s.contacts.length ? s.contacts : douyinTargets.map((item) => ({ secUid: item.toId, nickname: item.toNick })))
-    .filter((item) => item.secUid)
-    .filter((item, index, list) => list.findIndex((other) => other.secUid === item.secUid) === index);
-  const tone = douyinTone(status);
-  return `<div class="page-stack douyin-page">
-    <section class="douyin-hero ${tone}">
-      <div class="douyin-hero-main">
-        <div class="douyin-hero-icon">音</div>
-        <div>
-          <div class="douyin-eyebrow">DOUYIN WORKER · 管理器原生</div>
-          <h2>抖音值班</h2>
-          <p>不依赖 DSH 插件。先只读采集，确认后再开启记忆与分享。</p>
-        </div>
+  const signedIn = douyinSignedIn(status);
+  const running = s.running || status.running;
+  const disabled = !s.status || s.busy ? 'disabled' : '';
+  const detail = running ? '正在值班' : status.lastRunAt ? `上次运行 ${esc(fmtTime(status.lastRunAt))}` : '尚未运行';
+  const sessionLabel = DOUYIN_SESSION_LABELS[status.account?.state] || '未登录';
+  const panel = s.tab === 'settings' ? douyinSettings(s, status) : s.tab === 'activity' ? douyinActivityPanel(s, status) : douyinDiscover(s, status);
+  return `<div class="douyin-page">
+    <section class="douyin-statusbar" aria-label="抖音值班状态">
+      <div class="douyin-session">
+        <span class="douyin-status-dot ${signedIn ? 'is-online' : ''}" aria-hidden="true"></span>
+        <strong>${s.status ? sessionLabel : s.error ? '状态读取失败' : '读取状态中'}</strong>
+        ${s.status ? `<span>${s.loginOpen ? '请在浏览器里扫码' : detail}</span>` : ''}
       </div>
-      <div class="douyin-hero-side">
-        <span class="douyin-state ${tone}">${status.running ? '运行中' : (status.lastError ? '异常' : '待机')}</span>
-        <div class="douyin-hero-actions">
-          <button class="btn" id="douyin-refresh" type="button" ${s.busy ? 'disabled' : ''}>刷新</button>
-          <button class="btn primary" id="douyin-run" type="button" ${s.busy ? 'disabled' : ''}>${s.busy ? '运行中…' : '现在跑一轮'}</button>
-        </div>
+      <div class="douyin-status-actions">
+        ${s.loginOpen
+          ? `<button class="btn" id="douyin-login-close" type="button" ${disabled}>关闭登录窗口</button><button class="btn primary" id="douyin-login-check" type="button" ${disabled}>我已扫码</button>`
+          : `<button class="btn" id="douyin-refresh" type="button" ${s.busy ? 'disabled' : ''}>刷新</button>${douyinCanRun(status)
+            ? `<button class="btn ${s.tab === 'settings' ? '' : 'primary'}" id="douyin-run" type="button" ${running || disabled ? 'disabled' : ''}>${running ? '正在运行…' : '现在跑一轮'}</button>`
+            : `<button class="btn primary" id="douyin-login-start" type="button" ${disabled}>${status.account?.state === 'expired' ? '重新扫码' : '扫码登录'}</button>`}`}
       </div>
-      <div class="douyin-facts">
-        <span><i></i>脚本：${esc(status.root ? '已就绪' : '未找到')}</span>
-        <span><i></i>Cookie：${status.cookieSaved ? '已加密保存' : '未登录'}</span>
-        <span><i></i>上次：${status.lastRunAt ? esc(fmtTime(status.lastRunAt)) : '—'}</span>
-      </div>
-      ${s.error ? `<div class="notice danger douyin-errors">${esc(s.error)}</div>` : ''}
-      ${status.lastError ? `<div class="notice danger douyin-errors">${esc(status.lastError)}</div>` : ''}
     </section>
-
-    <div class="douyin-grid">
-      <div class="douyin-col">
-        <section class="panel douyin-panel">
-          <div class="section-title"><h3>运行设置</h3><span>${s.dirty ? '有未保存修改' : ''}</span></div>
-          <div class="douyin-switches">
-            <label class="douyin-switch"><input type="checkbox" id="douyin-enabled" ${config.enabled ? 'checked' : ''}/><span><b>启用 worker</b><small>关闭后只能手动运行</small></span></label>
-            <label class="douyin-switch"><input type="checkbox" id="douyin-share-enabled" ${share.enabled ? 'checked' : ''}/><span><b>主动分享</b><small>只发给 ownerQQ</small></span></label>
-            <label class="douyin-switch"><input type="checkbox" id="douyin-schedule-enabled" ${config.schedule?.enabled ? 'checked' : ''}/><span><b>定时运行</b><small>按间隔自动跑</small></span></label>
-          </div>
-          <div class="douyin-fields two">
-            <label class="douyin-field"><span>ownerQQ</span><input class="input" id="douyin-ownerqq" value="${esc(share.ownerQQ || '')}" placeholder="留空读取 qqbridge"/></label>
-            <label class="douyin-field"><span>每次候选上限</span><input class="input" id="douyin-max-candidates" type="number" min="1" max="100" value="${esc(config.collector?.maxCandidates ?? 20)}"/></label>
-            <label class="douyin-field"><span>每天最多分享</span><input class="input" id="douyin-share-max" type="number" min="0" max="20" value="${esc(share.maxPerDay ?? 1)}"/></label>
-            <label class="douyin-field"><span>分享冷却（分钟）</span><input class="input" id="douyin-share-cooldown" type="number" min="0" max="1440" value="${esc(share.cooldownMinutes ?? 60)}"/></label>
-            <div class="douyin-wide">
-              <div class="douyin-contact-bar">
-                <button class="btn" id="douyin-contacts-refresh" type="button" ${s.busy ? 'disabled' : ''}>读取互关好友</button>
-                <span>${targetOptions.length ? `${targetOptions.length} 位可选` : '先读取互关好友'}</span>
-              </div>
-              <div class="douyin-target-list">
-                ${targetOptions.length ? targetOptions.map((c) => `<label class="douyin-target"><input type="checkbox" data-douyin-share-target data-id="${esc(c.secUid || '')}" data-nick="${esc(c.nickname || c.remark || '')}" ${selectedTargetIds.has(c.secUid) ? 'checked' : ''}/><span>${esc(c.nickname || c.remark || c.secUid)}</span></label>`).join('') : '<span class="douyin-note">还没有联系人；点上面按钮读取。</span>'}
-              </div>
-              <div class="douyin-fields two">
-                <label class="douyin-field"><span>抖音卡片每天最多/人</span><input class="input" id="douyin-douyin-share-max" type="number" min="0" max="20" value="${esc(share.douyin?.maxPerDay ?? 1)}"/></label>
-                <label class="douyin-field"><span>抖音卡片冷却（分钟）</span><input class="input" id="douyin-douyin-share-cooldown" type="number" min="0" max="1440" value="${esc(share.douyin?.cooldownMinutes ?? 120)}"/></label>
-              </div>
-              <label class="douyin-switch compact"><input type="checkbox" id="douyin-douyin-share-enabled" ${share.douyin?.enabled ? 'checked' : ''}/><span>把视频卡片分享给上面勾选的好友（可多选）</span></label>
-            </div>
-            <label class="douyin-field"><span>判断方式</span><select class="input" id="douyin-judge-provider"><option value="openai-compatible" ${judgeConfig.provider !== 'local' ? 'selected' : ''}>DeepSeek / OpenAI 兼容</option><option value="local" ${judgeConfig.provider === 'local' ? 'selected' : ''}>本地规则</option></select></label>
-            <label class="douyin-field"><span>模型</span><input class="input" id="douyin-judge-model" value="${esc(judgeConfig.model || '')}" placeholder="deepseek-chat"/></label>
-          </div>
-          <div class="btn-row">
-            <button class="btn primary" id="douyin-save-config" type="button" ${s.busy ? 'disabled' : ''}>保存设置</button>
-            <span class="douyin-note">自动复用 qqbridge 的 DeepSeek 配置；也可用 DAFIYU_DOUYIN_API_KEY 覆盖。</span>
-          </div>
-        </section>
-
-        <section class="panel douyin-panel">
-          <div class="section-title"><h3>登录</h3><span>Cookie 只在本机</span></div>
-          <div class="douyin-account ${status.account?.loggedIn ? 'ok' : 'bad'}">
-            <b>${status.account?.loggedIn ? '已登录' : '未登录'}</b>
-            <span>${status.account?.loggedIn ? '登录态有效 · Cookie 已加密' : '还没有可用登录态'}</span>
-          </div>
-          <p class="douyin-note">推荐扫码登录；登录成功后会加密保存 Cookie。也可以粘贴已登录网页的 Cookie。</p>
-          <div class="douyin-fields two">
-            <label class="douyin-field"><span>主人的抖音昵称</span><input class="input" id="douyin-owner-nick" value="${esc(config.owner?.douyinNick || '')}" placeholder="用于认出主人，例如 雪糕不要糖"/></label>
-            <label class="douyin-field"><span>主人的 sec_uid（可选）</span><input class="input" id="douyin-owner-secuid" value="${esc(config.owner?.douyinSecUid || '')}" placeholder="更稳，防止同名"/></label>
-          </div>
-          <textarea class="input douyin-cookie" id="douyin-cookie" rows="3" placeholder="粘贴抖音 Cookie（保存后不回显）"></textarea>
-          <div class="btn-row">
-            <button class="btn primary" id="douyin-login-start" type="button" ${s.busy ? 'disabled' : ''}>打开扫码登录</button>
-            <button class="btn" id="douyin-login-check" type="button" ${s.busy ? 'disabled' : ''}>我扫完了</button>
-            <button class="btn ghost" id="douyin-login-close" type="button" ${s.busy ? 'disabled' : ''}>关闭登录浏览器</button>
-          </div>
-          <div class="btn-row">
-            <button class="btn" id="douyin-save-cookie" type="button" ${s.busy ? 'disabled' : ''}>加密保存 Cookie</button>
-            <button class="btn ghost" id="douyin-clear-cookie" type="button" ${s.busy ? 'disabled' : ''}>清除 Cookie</button>
-            <span class="douyin-note">${status.cookieSaved ? '当前已保存登录态' : '当前未登录'}</span>
-          </div>
-        </section>
-
-        <section class="panel douyin-panel">
-          <div class="section-title"><h3>自主社交</h3><span>大肥鱼自己决定</span></div>
-          <p class="douyin-note">大肥鱼会在判断完内容后自己决定是否评论；收到互关好友私信时自己决定是否回复。不会再让你手动填评论和私信。</p>
-          <div class="douyin-contact-bar">
-            <button class="btn" id="douyin-chat-refresh" type="button" ${s.busy ? 'disabled' : ''}>刷新聊天会话</button>
-            <span>${status.socialRunning ? '大肥鱼正在监听私信' : '私信监听未启动'}</span>
-          </div>
-          ${Array.isArray(s.chatPeople) && s.chatPeople.length ? `<div class="douyin-chat-list">${s.chatPeople.slice(0, 8).map((p) => `<div class="douyin-chat-row"><b>${esc(p.nick || p.sec_uid || '未命名')}</b><span>${esc(p.preview || '')}</span>${Number(p.unread) ? `<em>${esc(p.unread)} 条未读</em>` : ''}</div>`).join('')}</div>` : '<p class="douyin-note">还没有聊天会话。分享卡片或收到私信后，这里会出现。</p>'}
-          <div class="douyin-switches">
-            <label class="douyin-switch"><input type="checkbox" id="douyin-auto-comment" ${writes.autoComment ? 'checked' : ''}/><span><b>自己评论</b><small>值得的视频，自己写一句发出去</small></span></label>
-            <label class="douyin-switch"><input type="checkbox" id="douyin-auto-dm" ${writes.autoDm ? 'checked' : ''}/><span><b>自己回私信</b><small>互关好友发来消息，自己判断回复</small></span></label>
-          </div>
-          <div class="douyin-fields two">
-            <label class="douyin-field"><span>每天最多评论</span><input class="input" id="douyin-comment-max" type="number" min="0" max="50" value="${esc(writes.maxCommentsPerDay ?? 3)}"/></label>
-            <label class="douyin-field"><span>每天最多私信</span><input class="input" id="douyin-dm-max" type="number" min="0" max="50" value="${esc(writes.maxDmsPerDay ?? 5)}"/></label>
-            <label class="douyin-field"><span>私信检查间隔（秒）</span><input class="input" id="douyin-dm-poll" type="number" min="5" max="300" value="${esc(writes.dmPollSeconds ?? 10)}"/></label>
-            <label class="douyin-field"><span>选择 @ 互关好友</span><select class="input" id="douyin-mention-friend"><option value="">— 不选 / 手填 —</option>${(s.contacts || []).map((c) => `<option value="${esc(c.secUid || '')}" data-uid="${esc(c.uid || '')}" data-nick="${esc(c.nickname || c.remark || '')}" ${writes.commentMention?.secUid === c.secUid ? 'selected' : ''}>${esc(c.nickname || c.remark || c.secUid)}</option>`).join('')}</select></label>
-            <label class="douyin-field"><span>@昵称</span><input class="input" id="douyin-mention-nick" value="${esc(writes.commentMention?.nick || '')}" placeholder="留空不@"/></label>
-            <label class="douyin-field"><span>@数字 uid</span><input class="input" id="douyin-mention-uid" value="${esc(writes.commentMention?.uid || '')}" placeholder="真实 @ 必需"/></label>
-          </div>
-          <p class="douyin-note">启用后每 3 分钟检查一次互关好友私信，每日上限、冷却和记录仍然生效。</p>
-        </section>
-      </div>
-
-      <div class="douyin-col">
-        <section class="panel douyin-panel">
-          <div class="section-title"><h3>最近一轮</h3><span>${status.lastSummary ? esc(status.lastSummary.trigger || '') : ''}</span></div>
-          ${douyinSummary(status.lastSummary)}
-        </section>
-
-        <section class="panel douyin-panel douyin-feed-panel">
-          <div class="section-title"><h3>发现</h3><span>${Array.isArray(status.lastSummary?.items) ? `${status.lastSummary.items.length} 条` : ''}</span></div>
-          <div class="douyin-tabs">
-            <button class="douyin-tab ${s.activityTab !== 'activity' ? 'active' : ''}" id="douyin-tab-findings" type="button">发现</button>
-            <button class="douyin-tab ${s.activityTab === 'activity' ? 'active' : ''}" id="douyin-tab-activity" type="button">评论 / 私信记录${s.activityTotal ? ` · ${esc(s.activityTotal)}` : ''}</button>
-          </div>
-          <div class="douyin-pager">
-            ${s.activityTab === 'activity'
-              ? `<button class="btn ghost" id="douyin-activity-prev" type="button">上一页</button><span>第 ${(s.activityPageIndex || 0) + 1} 页 / 共 ${Math.max(1, Math.ceil((s.activityTotal || 0) / 8))} 页</span><button class="btn ghost" id="douyin-activity-next" type="button">下一页</button>`
-              : `<button class="btn ghost" id="douyin-findings-prev" type="button">上一页</button><span>第 ${(s.findingsPage || 0) + 1} 页 / 共 ${Math.max(1, Math.ceil((status.lastSummary?.items?.length || 0) / 5))} 页</span><button class="btn ghost" id="douyin-findings-next" type="button">下一页</button>`}
-          </div>
-          <div class="douyin-feed-scroll">
-            ${s.activityTab === 'activity'
-              ? douyinActivityList(s.activityItems)
-              : douyinFindings((status.lastSummary?.items || []).slice((s.findingsPage || 0) * 5, (s.findingsPage || 0) * 5 + 5))}
-          </div>
-
-        </section>
-      </div>
-    </div>
+    ${s.error || (!status.lastSummary?.outcome && status.lastError) ? `<div class="notice danger" role="status">${esc(s.error || status.lastError)}</div>` : ''}
+    ${status.account?.state === 'unverified' ? '<div class="notice" role="status">已保存登录凭据，暂时无法向抖音确认。可刷新重试，也可尝试采集。</div>' : ''}
+    <nav class="douyin-tabs" aria-label="抖音值班页面">
+      ${Object.entries(DOUYIN_TABS).map(([id, label]) => `<button id="douyin-tab-${id}" class="douyin-tab" data-douyin-tab="${id}" aria-pressed="${s.tab === id}" type="button">${label}</button>`).join('')}
+    </nav>
+    <div class="douyin-tab-content" aria-label="${DOUYIN_TABS[s.tab]}">${panel}</div>
   </div>`;
 }

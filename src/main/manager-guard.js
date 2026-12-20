@@ -72,7 +72,7 @@ function createManagerGuard({ exePath, stateDir, log = () => {} } = {}) {
 
   async function ensureTask() {
     try {
-      writeFileAtomic(scriptFile, guardScript(exePath, heartbeatFile, stoppedFile));
+      writeFileAtomic(scriptFile, Buffer.from(`\uFEFF${guardScript(exePath, heartbeatFile, stoppedFile)}`, 'utf16le'));
     } catch (error) {
       log('guard', `script write failed: ${error.message}`);
       return { ok: false, reason: error.message };

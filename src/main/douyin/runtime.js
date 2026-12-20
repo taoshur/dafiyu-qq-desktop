@@ -11,9 +11,15 @@ const { createMemoryBridge } = require('./adapters/memory');
 const { createQqbridgeShare } = require('./adapters/share');
 const { createWebWriteExecutor } = require('./adapters/write');
 const { createOpenAIJudge, createLocalJudge } = require('./adapters/judge');
+const { createDouyinCommentReader } = require('./adapters/comments');
+const { createDouyinNoticeReader } = require('./adapters/notifications');
 const { createMockJudge, createMockCollector, createMockMemory, createMockShare } = require('./adapters/mock');
+
+const SESSION_VALID_MS = 5 * 60_000;
+const SESSION_RETRY_MS = 60_000;
 const { ShareQueue } = require('./share-queue');
 const { createActivityLog } = require('./activity-log');
+const { mentionReplyTarget, draftMentionReply, hasMentionReplyAttempt, sendMentionReply } = require('./mention-reply');
 const { isQuietNow } = require('./rate-limit');
 const { createOwnerMemory } = require('./owner-memory');
 const { createDouyinChatMemory } = require('./chat-memory');
@@ -29,10 +35,10 @@ function writeJson(file, value) {
   fs.renameSync(tmp, file);
 }
 
-function runNodeScript({ root, homeDir, script, args = [], timeoutMs = 45000 } = {}) {
+function runNodeScript({ root, homeDir, script, args = [], timeoutMs = 45000, input } = {}) {
   return new Promise((resolve) => {
     const env = { ...process.env, DOUYIN_HOME: homeDir, ELECTRON_RUN_AS_NODE: '1', PYTHONUTF8: '1' };
-    execFile(process.execPath, [path.join(root, script), ...args], {
+    const child = execFile(process.execPath, [path.join(root, script), ...args], {
       cwd: root, env, windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024
     }, (error, stdout, stderr) => {
       const text = String(stdout || '').trim();
@@ -42,10 +48,16 @@ function runNodeScript({ root, homeDir, script, args = [], timeoutMs = 45000 } =
       }
       resolve({ ok: !error, data, stdout: text, stderr: String(stderr || '') });
     });
+    if (input !== undefined && child.stdin) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
   });
 }
 
-function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, judgeOptions = {} } = {}) {
+function createDouyinRuntime({
+  paths, getSettings, safeStorage, log = () => {}, judgeOptions = {}, sessionRunner = runNodeScript
+} = {}) {
   const homeDir = path.join(paths.stateDir, 'douyin');
   const configFile = path.join(homeDir, 'config.json');
   const cookieEncFile = path.join(homeDir, 'cookie.bin');
@@ -53,6 +65,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
   const activityFile = path.join(homeDir, 'activity.jsonl');
   const lastSummaryFile = path.join(homeDir, 'last-summary.json');
   const dmStateFile = path.join(homeDir, 'dm-state.json');
+  const mentionStateFile = path.join(homeDir, 'mention-state.json');
   let activityLog = null;
   let service = null;
   let cachedAdapters = null;
@@ -60,9 +73,16 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
   let pythonPath = '';
   let shareQueue = null;
   let currentRoot = '';
+  let session = null;
+  let materializedCookieUsers = 0;
+  let manualRun = false;
   let socialTimer = null;
   let socialBusy = false;
+  let mentionTimer = null;
+  let mentionBusy = false;
+  const mentionDraftRetryAt = new Map();
   let dmState = readJson(dmStateFile, {});
+  let mentionState = readJson(mentionStateFile, {});
   let lastContacts = [];
 
   function loadConfig() {
@@ -84,7 +104,9 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     lastConfig = next;
     if (service) { service.stop(); service = null; cachedAdapters = null; }
     stopSocialLoop();
+    stopMentionLoop();
     if (next.enabled && next.writes.autoDm) ensureSocialLoop();
+    if (next.enabled && next.writes.commentMention?.enabled) ensureMentionLoop();
     return next;
   }
 
@@ -103,16 +125,19 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     if (!safeStorage || !safeStorage.isEncryptionAvailable()) throw new Error('当前系统无法加密保存 Cookie');
     fs.mkdirSync(homeDir, { recursive: true });
     fs.writeFileSync(cookieEncFile, safeStorage.encryptString(value));
+    if (session?.cookie !== value) session = null;
     return { ok: true };
   }
 
   function clearCookie() {
+    session = null;
     try { fs.rmSync(cookieEncFile, { force: true }); } catch { /* ignore */ }
     try { fs.rmSync(cookieFile, { force: true }); } catch { /* ignore */ }
     return { ok: true };
   }
 
   function importCookieFile() {
+    if (materializedCookieUsers) return false;
     try {
       if (!fs.existsSync(cookieFile)) return false;
       const raw = String(fs.readFileSync(cookieFile, 'utf8') || '').replace(/^\uFEFF/, '').trim();
@@ -132,10 +157,13 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     if (!cookie) return false;
     fs.mkdirSync(homeDir, { recursive: true });
     fs.writeFileSync(cookieFile, cookie, 'utf8');
+    materializedCookieUsers += 1;
     return true;
   }
 
   function removeMaterializedCookie() {
+    materializedCookieUsers -= 1;
+    if (materializedCookieUsers > 0) return;
     try { fs.rmSync(cookieFile, { force: true }); } catch { /* ignore */ }
   }
 
@@ -166,7 +194,8 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     const memory = createMemoryBridge({ dbFile: path.join(settings.repoRoot || '', 'state', 'memory.db'), ownerQQ: String(bridgeConfig.ownerQQ || config.owner?.qq || ''), log });
     const share = createQqbridgeShare({ repoRoot: settings.repoRoot, log });
     const executor = createWebWriteExecutor({ root: currentRoot, homeDir, nodePath: process.execPath, log });
-    return { collector, judge, memory, share, executor };
+    const commentReader = createDouyinCommentReader({ root: currentRoot, homeDir, nodePath: process.execPath, log });
+    return { collector, judge, memory, share, executor, commentReader };
   }
 
   function ensureService() {
@@ -182,6 +211,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       memory: adapters.memory,
       share: adapters.share,
       executor: adapters.executor,
+      commentReader: adapters.commentReader,
       activityLog,
       social: { tick: socialTick },
       shareQueue,
@@ -193,29 +223,50 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     return { config, adapters };
   }
 
-  async function runOnce() {
-    const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
-    if (root && !pythonPath) {
-      const prepared = await ensureDouyinPython({
-        homeDir,
-        requirementsFile: path.join(root, 'requirements.txt'),
-        log
-      });
-      if (!prepared.ok) return { ok: false, reason: prepared.reason };
-      pythonPath = prepared.python;
-      if (service) { service.stop(); service = null; cachedAdapters = null; }
+  function saveRunResult(result) {
+    const { summary } = result;
+    if (summary) {
+      try { writeJson(lastSummaryFile, { at: summary.at, summary }); }
+      catch (error) { log('douyin', `could not save run summary: ${error.code || 'error'}`); }
     }
-    ensureService();
-    ensureSocialLoop();
-    const hadCookie = materializeCookie();
+    return result;
+  }
+
+  async function runOnce() {
+    if (manualRun || service?.status().running) return { ok: false, reason: '已有一轮值班正在运行' };
+    manualRun = true;
+    const at = Date.now();
+    const fail = (outcome, reason) => saveRunResult({ ok: false, reason, summary: { at, outcome, errors: [reason] } });
+    let hadCookie = false;
     try {
-      const result = await service.runOnce({ trigger: 'manual' });
-      if (result?.summary) {
-        try { writeJson(lastSummaryFile, { at: result.summary.at, summary: result.summary }); } catch { /* ignore */ }
+      importCookieFile();
+      const accountState = (await account()).state;
+      if (accountState === 'missing') return fail('session-missing', '请先扫码登录抖音');
+      if (accountState === 'expired') return fail('session-expired', '抖音登录已过期，请重新扫码');
+
+      const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
+      if (!root) return fail('setup-failed', '安装包未包含抖音脚本目录');
+      if (!pythonPath) {
+        const prepared = await ensureDouyinPython({
+          homeDir,
+          requirementsFile: path.join(root, 'requirements.txt'),
+          log
+        });
+        if (!prepared.ok) return fail('setup-failed', prepared.reason);
+        pythonPath = prepared.python;
+        if (service) { service.stop(); service = null; cachedAdapters = null; }
       }
-      return result;
+      ensureService();
+      ensureSocialLoop();
+      ensureMentionLoop();
+      hadCookie = materializeCookie();
+      if (!hadCookie) return fail('session-missing', '请先扫码登录抖音');
+      return saveRunResult(await service.runOnce({ trigger: 'manual' }));
+    } catch (error) {
+      return fail('setup-failed', error.message);
     } finally {
       if (hadCookie) removeMaterializedCookie();
+      manualRun = false;
     }
   }
 
@@ -239,11 +290,150 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     socialTimer = null;
   }
 
-  function account() {
+  function mentionDayKey(now = Date.now()) {
+    const d = new Date(now);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  async function mentionTick() {
+    if (mentionBusy) return { replied: 0, reason: 'busy' };
+    mentionBusy = true;
+    try {
+      const { config, adapters } = ensureService();
+      if (!config.enabled || !config.writes.commentMention?.enabled) return { replied: 0 };
+      // 扫码刚导出的 cookie 先入加密库，再临时落盘给 Python 通知脚本；不登出、不清登录态。
+      importCookieFile();
+      if (config.writes.maxMentionRepliesPerDay <= 0) return { replied: 0, reason: 'limit' };
+      const root = currentRoot || findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
+      if (!root) return { replied: 0, reason: 'scripts-missing' };
+      if (!pythonPath) {
+        const prepared = await ensureDouyinPython({ homeDir, requirementsFile: path.join(root, 'requirements.txt'), log });
+        if (!prepared.ok) return { replied: 0, reason: prepared.reason };
+        pythonPath = prepared.python;
+      }
+      const now = Date.now();
+      const day = mentionDayKey(now);
+      if (!mentionState.startedAt) mentionState.startedAt = now;
+      if (mentionState.day !== day) { mentionState.day = day; mentionState.count = 0; }
+      const ownerUid = String(config.writes.commentMention?.uid || config.owner?.uid || '');
+      const hadCookie = materializeCookie();
+      let notices;
+      try {
+        notices = await createDouyinNoticeReader({ root, homeDir, pythonPath, log }).read();
+      } finally {
+        if (hadCookie) removeMaterializedCookie();
+      }
+      for (const [key, until] of mentionDraftRetryAt) {
+        if (now >= until) mentionDraftRetryAt.delete(key);
+      }
+      const items = (notices.items || []).filter((item) => {
+        if (![45, 46].includes(Number(item.type))) return false;
+        if (!item.comment_id || !item.aweme_id) return false;
+        if (ownerUid && String(item.uid || '') !== ownerUid) return false;
+        const created = Number(item.create_time) ? Number(item.create_time) * 1000 : 0;
+        if (created && created < Number(mentionState.startedAt) - 60000) return false;
+        const key = String(item.comment_id);
+        return !mentionDraftRetryAt.has(key) && !hasMentionReplyAttempt(mentionState, key);
+      });
+      if (!items.length) return { replied: 0 };
+      let replied = 0;
+      for (const item of items) {
+        if (mentionState.count >= config.writes.maxMentionRepliesPerDay) break;
+        const text = String(item.content || '').trim();
+        const target = mentionReplyTarget(item);
+        if (!text || !target) continue;
+        let reply = '';
+        try {
+          reply = await draftMentionReply({
+            item, target, judge: adapters.judge, commentReader: adapters.commentReader, log
+          });
+        } catch (error) {
+          log('douyin', `mention reply generation failed: ${error.message}`);
+        }
+        if (!reply) {
+          mentionDraftRetryAt.set(String(item.comment_id), Date.now() + 5 * 60_000);
+          continue;
+        }
+        try {
+          const result = await sendMentionReply({
+            target, text: reply, state: mentionState,
+            persist: () => writeJson(mentionStateFile, mentionState),
+            send: adapters.executor.commentDirect
+          });
+          if (!result) continue;
+          activityLog = activityLog || createActivityLog({ file: activityFile });
+          activityLog.append({
+            kind: 'comment-reply', auto: true, awemeId: target.awemeId,
+            root: target.root, replyTo: target.replyTo, text: reply,
+            ok: result.ok, delivery: result.delivery, receipt: result.receipt, error: result.error
+          });
+          if (result.ok) {
+            replied += 1;
+            log('douyin', `mention reply sent aweme=${target.awemeId} cid=${result.cid}`);
+          } else {
+            log('douyin', `mention reply ${result.delivery} aweme=${target.awemeId}: ${result.error}`);
+          }
+        } catch (error) {
+          log('douyin', `mention reply state failed aweme=${target.awemeId}: ${error.message}`);
+        }
+      }
+      return { replied };
+    } finally {
+      mentionBusy = false;
+    }
+  }
+
+  function ensureMentionLoop() {
+    if (mentionTimer) return;
+    const config = loadConfig();
+    if (!config.enabled || !config.writes.commentMention?.enabled) return;
+    const pollMs = Math.max(30, Number(config.writes.mentionPollSeconds) || 60) * 1000;
+    mentionTimer = setInterval(() => {
+      mentionTick().catch((error) => log('douyin', `mention loop failed: ${error?.message || error}`));
+    }, pollMs);
+    setTimeout(() => {
+      mentionTick().catch((error) => log('douyin', `mention initial check failed: ${error?.message || error}`));
+    }, 3000).unref?.();
+    if (mentionTimer.unref) mentionTimer.unref();
+    log('douyin', `comment mention loop started poll=${pollMs}ms`);
+  }
+
+  function stopMentionLoop() {
+    if (mentionTimer) clearInterval(mentionTimer);
+    mentionTimer = null;
+  }
+
+  async function account({ force = false } = {}) {
     const cookie = decryptCookie();
-    if (!cookie) return { loggedIn: false, uid: '', nickname: '' };
-    const match = /(?:^|;)\s*(?:uid_tt|uid_tt_ss)=([^;]+)/.exec(cookie);
-    return { loggedIn: true, uid: match ? decodeURIComponent(match[1]).slice(0, 32) : '', nickname: '' };
+    if (!/(^|;)\s*(?:sessionid|sessionid_ss)=[^;\s]+/.test(cookie)) {
+      return { state: 'missing', loggedIn: false };
+    }
+    if (session?.cookie === cookie) {
+      if (session.pending) return session.pending;
+      const lifetime = session.result.state === 'valid' ? SESSION_VALID_MS : SESSION_RETRY_MS;
+      if (!force && Date.now() - session.result.checkedAt < lifetime) return session.result;
+    }
+
+    const attempt = { cookie };
+    session = attempt;
+    attempt.pending = (async () => {
+      let state = 'unverified';
+      const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
+      if (root) {
+        try {
+          const result = await sessionRunner({
+            root, homeDir, script: 'tools/contacts-http.mjs',
+            args: ['--check-session'], timeoutMs: 8000, input: cookie
+          });
+          if (result.ok && result.data?.ok === true && result.data.state === 'valid') state = 'valid';
+          else if (result.data?.state === 'expired') state = 'expired';
+        } catch (error) { log('douyin', `session check failed: ${error.code || 'error'}`); }
+      }
+      if (session !== attempt) return account();
+      attempt.result = { state, loggedIn: state === 'valid', checkedAt: Date.now() };
+      return attempt.result;
+    })().finally(() => { attempt.pending = null; });
+    return attempt.pending;
   }
 
   async function socialTick() {
@@ -258,7 +448,10 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     if (isQuietNow(new Date(), config.share.quietHours)) return { dms: 0 };
     const listed = await dmContacts({ includeContacts: false });
     if (!listed.ok) return { dms: 0, reason: listed.reason };
-    const candidates = (listed.people || []).filter((p) => p && p.sec_uid && Number(p.unread) > 0);
+    // 不能只看 unread：DSH/控制台可能先把消息标成已读，
+    // 这时未回复的消息会永远错过。近期会话都检查，靠 dm-state 防止重复回复。
+    // 恢复原频率：近期会话每轮都检查，不只依赖 unread。
+    const candidates = (listed.people || []).filter((p) => p && p.sec_uid);
     if (!candidates.length) return { dms: 0 };
     for (const friend of candidates) {
       const read = await runNodeScript({ root: currentRoot, homeDir, script: 'tools/im-send.mjs', args: ['--to-id', friend.sec_uid, '--read'], timeoutMs: 90000 });
@@ -267,7 +460,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
         continue;
       }
       const messages = Array.isArray(read.data.messages) ? read.data.messages : [];
-      const nonEmpty = messages.filter((m) => m && String(m.text || m.content || '').trim());
+      const nonEmpty = messages.filter((m) => m && (String(m.text || m.content || '').trim() || m.item));
       if (!nonEmpty.length) continue;
       try {
         const settings = getSettings() || {};
@@ -288,7 +481,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
       if (lastAny.from !== 'them' && lastAny.from !== 'unknown') continue;
       const last = lastAny;
       const stateKey = friend.sec_uid;
-      const signature = String(last.text || last.content || '').slice(0, 120);
+      const signature = `${String(last.text || last.content || '').slice(0, 100)}|${last.item || ''}`;
       const previous = dmState[stateKey];
       const previousState = typeof previous === 'string' ? { signature: previous, reply: '' } : (previous || {});
       if (previousState.signature === signature) continue;
@@ -311,12 +504,27 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
         }).get();
         log('douyin', `owner memory injected facts=${memory.facts} events=${memory.events}`);
       }
+      let latestShare = null;
+      if (last.item && adapters.commentReader) {
+        try {
+          const pageUrl = String(last.url || last.share_url || '');
+          const read = await adapters.commentReader.read({ awemeId: String(last.item), url: pageUrl, limit: 6 });
+          latestShare = {
+            awemeId: String(last.item),
+            title: String(last.text || '').slice(0, 200),
+            comments: Array.isArray(read.comments) ? read.comments.slice(0, 6) : []
+          };
+          log('douyin', `dm share comments aweme=${last.item} count=${latestShare.comments.length}`);
+        } catch (error) {
+          log('douyin', `dm share comments failed aweme=${last.item}: ${error.message}`);
+        }
+      }
       let reply = '';
-      try { reply = await adapters.judge.reply({ friend, messages, memory, latestText: signature, previousReply: previousState.reply || '' }); } catch (error) { log('douyin', `social reply failed for ${friend.nick || friend.sec_uid}: ${error.message}`); continue; }
+      try { reply = await adapters.judge.reply({ friend, messages, memory, latestText: signature, latestShare, previousReply: previousState.reply || '' }); } catch (error) { log('douyin', `social reply failed for ${friend.nick || friend.sec_uid}: ${error.message}`); continue; }
       if (!reply) continue;
       if (previousState.reply && reply.trim() === String(previousState.reply).trim()) {
         try {
-          reply = await adapters.judge.reply({ friend, messages, memory, latestText: signature, previousReply: reply });
+          reply = await adapters.judge.reply({ friend, messages, memory, latestText: signature, latestShare, previousReply: reply });
         } catch { /* keep duplicate and skip */ }
       }
       if (!reply || (previousState.reply && reply.trim() === String(previousState.reply).trim())) {
@@ -353,27 +561,34 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     return { dms: 0 };
   }
 
-  function status() {
+  async function status({ checkSession = false } = {}) {
     importCookieFile();
+    const sessionStatus = await account({ force: checkSession });
     ensureSocialLoop();
+    ensureMentionLoop();
     activityLog = activityLog || createActivityLog({ file: activityFile });
     const config = loadConfig();
     const cookie = Boolean(decryptCookie());
     const base = service?.status() || {};
     const saved = readJson(lastSummaryFile, null);
+    const liveSummary = base.lastSummary;
+    const savedSummary = saved?.summary;
+    const lastSummary = (savedSummary?.at ?? 0) > (liveSummary?.at ?? 0) ? savedSummary : liveSummary ?? savedSummary;
     return {
       ...base,
-      lastSummary: base.lastSummary || saved?.summary || null,
-      lastRunAt: base.lastRunAt || saved?.at || 0,
+      running: manualRun || Boolean(base.running),
+      lastSummary: lastSummary || null,
+      lastRunAt: lastSummary?.at || base.lastRunAt || saved?.at || 0,
       config,
       cookieSaved: cookie,
-      account: account(),
+      account: sessionStatus,
       root: currentRoot || findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') }),
       homeDir,
       queuedShares: shareQueue ? shareQueue.list().length : 0,
       activity: activityLog ? activityLog.list(30) : [],
       contactsCount: lastContacts.length,
-      socialRunning: Boolean(socialTimer)
+      socialRunning: Boolean(socialTimer),
+      mentionRunning: Boolean(mentionTimer)
     };
   }
 
@@ -490,8 +705,18 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
     if (!root) return { ok: false, reason: '抖音脚本未安装' };
     log('douyin', 'opening QR login browser');
-    const result = await runNodeScript({ root, homeDir, script: 'tools/qr-login.mjs', args: ['start'], timeoutMs: 45000 });
-    if (!result.ok) return { ok: false, reason: (result.stderr || result.stdout || '启动登录浏览器失败').slice(-500) };
+    let result = await runNodeScript({ root, homeDir, script: 'tools/qr-login.mjs', args: ['start'], timeoutMs: 45000 });
+    // 后台无头浏览器占着同一个 Chrome profile 时，start 会返回 profile_in_use。
+    // 先正常关掉插件自己的后台浏览器，再重开登录窗口；不要假装“已打开”。
+    if (result.data?.conflict === 'profile_in_use') {
+      log('douyin', 'QR profile busy; closing background browser and retrying');
+      await loginClose();
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      result = await runNodeScript({ root, homeDir, script: 'tools/qr-login.mjs', args: ['start'], timeoutMs: 45000 });
+    }
+    if (!result.ok || result.data?.ok === false) {
+      return { ok: false, reason: result.data?.error || result.data?.hint || (result.stderr || result.stdout || '启动登录浏览器失败').slice(-500), data: result.data };
+    }
     return { ok: true, data: result.data };
   }
 
@@ -499,18 +724,15 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
     const root = findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
     if (!root) return { ok: false, reason: '抖音脚本未安装' };
     const result = await runNodeScript({ root, homeDir, script: 'tools/qr-login.mjs', args: ['check'], timeoutMs: 30000 });
-    // The login browser may already be closed after a successful scan. The
-    // exported cookie file is the authoritative result; do not require CDP.
-    try {
-      const raw = fs.readFileSync(cookieFile, 'utf8').replace(/^\uFEFF/, '').trim();
-      if (raw && /(^|;)\s*(sessionid|sessionid_ss)=/.test(raw)) {
-        setCookie(raw);
-        removeMaterializedCookie();
-        return { ok: true, data: result.data || { ok: true, cookie: 'imported' } };
-      }
-    } catch { /* fall through to the browser check */ }
-    if (!result.ok || result.data?.ok !== true) return { ok: false, reason: result.data?.error || result.stderr || '未检测到登录态', data: result.data };
-    return { ok: true, data: result.data };
+    // The browser can close itself after exporting the scanned credentials.
+    const imported = importCookieFile();
+    if (!imported && (!result.ok || result.data?.ok !== true)) {
+      return { ok: false, reason: result.data?.error || result.stderr || '未检测到登录态', data: result.data };
+    }
+    const sessionStatus = await account({ force: true });
+    if (sessionStatus.state === 'missing') return { ok: false, reason: '未收到扫码登录凭据' };
+    if (sessionStatus.state === 'expired') return { ok: false, reason: '扫码凭据已失效，请重新扫码' };
+    return { ok: true, account: sessionStatus };
   }
 
   async function loginClose() {
@@ -522,6 +744,7 @@ function createDouyinRuntime({ paths, getSettings, safeStorage, log = () => {}, 
 
   function stop() {
     stopSocialLoop();
+    stopMentionLoop();
     service?.stop();
     service = null;
   }

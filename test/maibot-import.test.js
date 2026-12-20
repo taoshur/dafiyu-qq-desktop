@@ -21,10 +21,10 @@ function sourceDb(dir, version = 'legacy') {
   const db = new DatabaseSync(path.join(dir, 'MaiBot.db'));
   if (version === 'legacy') {
     db.exec('CREATE TABLE chat_history (id INTEGER PRIMARY KEY, chat_id TEXT, start_time INTEGER, end_time INTEGER, participants TEXT, theme TEXT, keywords TEXT, summary TEXT)');
-    db.prepare('INSERT INTO chat_history VALUES(1,?,?,?,?,?,?,?)').run('group:1125866001', 1793315961000, 1793316000000, '["2608855988"]', '运动会', '学校', '明天开运动会，没有报项目，相当于放假');
+    db.prepare('INSERT INTO chat_history VALUES(1,?,?,?,?,?,?,?)').run('group:987654321', 1793315961000, 1793316000000, '["1234567890"]', '运动会', '学校', '明天开运动会，没有报项目，相当于放假');
   } else {
     db.exec('CREATE TABLE chat_history (id INTEGER PRIMARY KEY, session_id TEXT, start_timestamp INTEGER, end_timestamp INTEGER, participants TEXT, theme TEXT, keywords TEXT, summary TEXT)');
-    db.prepare('INSERT INTO chat_history VALUES(1,?,?,?,?,?,?,?)').run('session-1', 1793315961000, 1793316000000, '["2608855988"]', '周末', '计划', '周末去公园');
+    db.prepare('INSERT INTO chat_history VALUES(1,?,?,?,?,?,?,?)').run('session-1', 1793315961000, 1793316000000, '["1234567890"]', '周末', '计划', '周末去公园');
   }
   db.close();
 }
@@ -37,7 +37,7 @@ test('preview detects MaiBot chat_history and samples rows', async () => {
   assert.equal(result.total, 1);
   assert.equal(result.sample.length, 1);
   assert.match(result.sample[0].summary, /运动会/);
-  assert.equal(result.sample[0].scope, 'group:1125866001');
+  assert.equal(result.sample[0].scope, 'group:987654321');
 });
 
 test('import creates pending event candidates without touching facts or events', async () => {
@@ -60,8 +60,8 @@ test('import creates pending event candidates without touching facts or events',
     assert.equal(row.status, 'pending');
     assert.equal(row.source_type, 'maibot');
     assert.match(row.summary, /运动会/);
-    assert.equal(row.scope, 'group:1125866001');
-    assert.equal(row.participants, '["2608855988"]');
+    assert.equal(row.scope, 'group:987654321');
+    assert.equal(row.participants, '["1234567890"]');
     assert.ok(row.happened_at);
     const again = importMaiBot({ sourcePath: path.join(dir, 'MaiBot.db'), targetPath: path.join(dir, 'memory.db') });
     assert.equal(again.imported, 0);

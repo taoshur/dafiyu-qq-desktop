@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>歌曲海导入大肥鱼</title>
+  <style>
+    :root { color-scheme: light dark; font: 17px/1.65 system-ui, sans-serif; }
+    main { max-width: 36rem; margin: 12vh auto 0; padding: 0 1.25rem; }
+    h1 { line-height: 1.2; }
+    a { color: inherit; }
+    #bookmark { display: inline-block; padding: .5rem 1rem; border: 1px solid; border-radius: .45rem; font-weight: 650; }
+    button, textarea { font: inherit; }
+    button { padding: .5rem 1rem; cursor: pointer; }
+    textarea { box-sizing: border-box; width: 100%; }
+    kbd { font: inherit; white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>歌曲海导入大肥鱼</h1>
+    <p>把「导入大肥鱼」拖到 Chrome 书签栏。书签栏没显示时，按 <kbd>Ctrl + Shift + B</kbd>。</p>
+    <a id="bookmark">导入大肥鱼</a>
+    <p>拖放没成功时，点下面的按钮。右键书签栏空白处，选「添加网页」，名称填「导入大肥鱼」，把复制的内容粘贴到网址栏，再保存。</p>
+    <p>已有书签时，右键「导入大肥鱼」选「修改」，替换里面的网址后保存。</p>
+    <button type="button" id="copy-bookmark">复制书签地址</button>
+    <span id="copy-status" role="status"></span>
+    <textarea id="bookmark-address" rows="3" readonly hidden aria-label="书签地址"></textarea>
+    <p>在歌曲海打开想翻唱的版本，点播放。显示总时长后，点书签栏里的「导入大肥鱼」，再把复制的点歌消息发给大肥鱼的 QQ 私聊。</p>
+  </main>
+  <script>
+    async function prepareGequhaiImport() {
+      if (!['www.gequhai.com', 'gequhai.com'].includes(location.hostname) ||
+          location.protocol !== 'https:' || !/^\/play\/\d+\/?$/u.test(location.pathname)) {
+        alert('请先打开歌曲海的歌曲详情页。');
+        return;
+      }
+      const clean = text => text?.replace(/[\p{Cc}\p{Cf}《》<>:"/\\|?*]+/gu, ' ').trim();
+      const title = clean(document.querySelector('.aplayer-title')?.textContent);
+      const artist = clean(document.querySelector('.aplayer-author')?.textContent?.replace(/^\s*[-–—]\s*/u, ''));
+      const duration = document.querySelector('.aplayer-dtime')?.textContent?.trim();
+      const time = duration?.match(/^(\d{1,3}):([0-5]\d)$/u);
+      const seconds = time ? Number(time[1]) * 60 + Number(time[2]) : 0;
+      if (!title || !artist || title.length > 80 || artist.length > 80 || seconds < 45) {
+        alert('请先在歌曲详情页点播放，等显示完整歌曲的时长后再试。');
+        return;
+      }
+      const extensions = new Set(['.mp3', '.aac', '.m4a', '.flac', '.wav', '.ogg', '.opus']);
+      const publicAudio = value => {
+        if (typeof value !== 'string' || !value) return null;
+        const url = URL.parse(value, location.href);
+        if (url?.protocol !== 'https:' || url.port || url.username || url.password || url.hash ||
+            !url.hostname.includes('.') || /^[\d.]+$/u.test(url.hostname) ||
+            url.hostname.endsWith('.localhost') || url.href.length > 1000) return null;
+        const name = url.pathname.split('/').at(-1);
+        const extension = name.lastIndexOf('.') > 0 ? name.slice(name.lastIndexOf('.')).toLowerCase() : '';
+        return !extension || extensions.has(extension) ? url : null;
+      };
+      // The player also uses this address for the site's standard-quality download button.
+      let link = [window.ap?.audio?.currentSrc, window.mp3_url].map(publicAudio).find(Boolean)?.href;
+      if (!link) {
+        const tracks = new Set();
+        for (const resource of performance.getEntriesByType('resource')) {
+          const url = publicAudio(resource.name);
+          if (url && (resource.initiatorType === 'audio' ||
+              (url.origin === 'https://car-er.kuwo.cn' && url.pathname.toLowerCase().endsWith('.mp3')) ||
+              (url.origin === 'https://car-bj.kuwo.cn' && url.pathname.toLowerCase().endsWith('.aac')))) tracks.add(url.href);
+        }
+        if (tracks.size !== 1) {
+          alert(tracks.size ? '检测到多个音源。请刷新后只播放当前这首歌。' : '当前播放器没有可导入的直链。可以试试歌曲海的「下载歌曲」。');
+          return;
+        }
+        [link] = tracks;
+      }
+      const message = '歌曲海翻唱《' + title + '》《' + artist + '》 ' + seconds + '秒 ' + link;
+      try {
+        await navigator.clipboard.writeText(message);
+        alert('已复制点歌消息。发给大肥鱼的 QQ 私聊就能翻唱。');
+      } catch {
+        prompt('复制这条消息，发给大肥鱼的 QQ 私聊。', message);
+      }
+    }
+
+    const bookmark = document.querySelector('#bookmark');
+    bookmark.href = 'javascript:(' + encodeURIComponent(prepareGequhaiImport.toString()) + ')()';
+    bookmark.addEventListener('click', event => {
+      event.preventDefault();
+      alert('请把这个按钮拖到 Chrome 书签栏。然后在歌曲海详情页使用书签。');
+    });
+    document.querySelector('#copy-bookmark').addEventListener('click', async () => {
+      const status = document.querySelector('#copy-status');
+      try {
+        await navigator.clipboard.writeText(bookmark.href);
+        status.textContent = '已复制，粘贴到新书签的网址栏。';
+      } catch {
+        const address = document.querySelector('#bookmark-address');
+        address.value = bookmark.href;
+        address.hidden = false;
+        address.select();
+        status.textContent = '已选中书签地址，按 Ctrl + C 复制。';
+      }
+    });
+  </script>
+</body>
+</html>

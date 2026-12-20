@@ -93,3 +93,7 @@ states that this artwork is publicly usable for this project and does not
 infringe third-party rights. They are not covered by the source-code license;
 downstream users should not assume a separate right to reuse the character in
 unrelated products.
+
+## Optional singing engine dependencies
+
+The optional Windows singing integration loads [Seed-VC](https://github.com/Plachtaa/seed-vc) from a separate installation. Its upstream repository contains the GNU GPL version 3 license. This distribution omits that repository, its checkpoints, third-party separation binaries, model weights and voice references. See the upstream projects for their own licenses and terms. See [setup instructions](engines/singing/README.md) for the tested integration point.

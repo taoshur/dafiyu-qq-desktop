@@ -13,13 +13,20 @@ const out = (value) => {
   process.exitCode = value.ok ? 0 : 1
 }
 
+const checkSession = process.argv.includes('--check-session')
 const HOME = process.env.DOUYIN_HOME || ''
 const cookie = (() => {
-  try { return readFileSync(join(HOME, 'douyin_cookie.txt'), 'utf8').replace(/^\uFEFF/, '').trim() } catch { return '' }
+  try {
+    return readFileSync(checkSession ? 0 : join(HOME, 'douyin_cookie.txt'), 'utf8').replace(/^\uFEFF/, '').trim()
+  } catch { return '' }
 })()
-if (!cookie || !/(^|;)\s*(sessionid|sessionid_ss)=/.test(cookie)) {
-  out({ ok: false, error: '还没有登录（没有有效的 douyin_cookie.txt）' })
-  process.exit(0)
+if (!/(^|;)\s*(?:sessionid|sessionid_ss)=[^;\s]+/.test(cookie)) {
+  out({ ok: false, state: 'missing', error: '还没有可用的登录凭据' })
+  process.exit()
+}
+
+function readFailure(error, state = 'unverified') {
+  out({ ok: false, state, error })
 }
 
 const PAGE_SIZE = 50
@@ -36,8 +43,8 @@ for (let page = 0; page < MAX_PAGES; page += 1) {
     cursor: String(cursor),
     vcd_count: '0',
     hotsoon_has_more: '0',
-    only_total: '0',
-    count: String(PAGE_SIZE),
+    only_total: checkSession ? '1' : '0',
+    count: checkSession ? '1' : String(PAGE_SIZE),
     order_by: '1',
     need_all_friend: '1',
     recommend_type: '22',
@@ -54,16 +61,32 @@ for (let page = 0; page < MAX_PAGES; page += 1) {
         Accept: 'application/json, text/plain, */*',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36'
       },
-      signal: AbortSignal.timeout(15000)
+      redirect: 'error',
+      signal: AbortSignal.timeout(checkSession ? 6000 : 15000)
     })
   } catch (error) {
-    out({ ok: false, error: `联系人请求失败：${error.message}` })
+    readFailure(`联系人请求失败：${error.message}`)
     break
   }
-  if (!response.ok) { out({ ok: false, error: `联系人接口 HTTP ${response.status}` }); break }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    readFailure(`联系人接口 HTTP ${response.status}`, response.status === 401 ? 'expired' : 'unverified')
+    break
+  }
   let body
-  try { body = await response.json() } catch { out({ ok: false, error: '联系人接口不是 JSON' }); break }
-  if (Number(body.status_code) !== 0) { out({ ok: false, error: body.status_msg || `status_code=${body.status_code}` }); break }
+  try { body = await response.json() } catch { readFailure('联系人接口不是 JSON'); break }
+  if (body?.status_code !== 0 && body?.status_code !== '0') {
+    const message = String(body?.status_msg || `status_code=${body?.status_code}`)
+    const expired = /未登录|请(?:先|重新)?登录|登录(?:状态)?(?:已)?(?:过期|失效)|not logged in|login required|session expired/i.test(message)
+    readFailure(message, expired ? 'expired' : 'unverified')
+    break
+  }
+  if (checkSession) {
+    const hasTotal = body.total != null && String(body.total).trim() !== '' && Number.isFinite(Number(body.total))
+    if (hasTotal || Array.isArray(body.user_list)) out({ ok: true, state: 'valid' })
+    else readFailure('联系人接口缺少会话校验结果')
+    break
+  }
   total = Number(body.total || 0)
   const friendSet = new Set((body.friend_list || []).map(String))
   for (const user of body.user_list || []) {
@@ -86,4 +109,4 @@ for (let page = 0; page < MAX_PAGES; page += 1) {
   cursor = Number(next) || 0
 }
 
-out({ ok: true, total, pages, contacts: all })
+if (!checkSession && !process.exitCode) out({ ok: true, total, pages, contacts: all })

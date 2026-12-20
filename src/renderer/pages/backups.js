@@ -13,17 +13,17 @@ function backupsPage() {
       <td><span class="meta-pill">${esc(item.root.includes('D:') ? 'D 盘' : '备份目录')}</span></td>
       <td class="row-actions">
         ${item.desktop ? `<button class="btn" data-verify="${esc(item.dir)}" type="button">校验</button>
-        <button class="btn ghost" data-restore="${esc(item.dir)}" type="button">恢复演练</button>
+        ${item.manifest?.sqlite ? `<button class="btn ghost" data-restore="${esc(item.dir)}" type="button">恢复演练</button>` : ''}
         <button class="btn" data-export-backup="${esc(item.dir)}" type="button">导出数据包</button>` : ''}
         ${item.desktop ? '' : '<button class="btn ghost" disabled title="只支持桌面备份的恢复演练">恢复</button>'}
       </td>
     </tr>`).join('');
   return `
-    <div class="notice">备份使用 SQLite <code>VACUUM INTO</code> 一致性快照（包含 WAL 中已提交的数据），<b>不会</b>直接复制运行中的 memory.db；不包含日志、模型与音频。恢复功能暂未开放。</div>
+    <div class="notice">记忆数据库使用一致性快照备份。翻唱备份包含音色参考和曲库索引。原唱、生成的翻唱、模型和运行环境需另行迁移。</div>
     <div class="backup-toolbar">
       <button class="btn primary" id="backup-create" type="button" ${state.backupBusy ? 'disabled' : ''}>${state.backupBusy ? '备份中…' : '立即备份'}</button>
       <button class="btn" id="backup-refresh" type="button">刷新列表</button>
-      <span class="backup-hint">${esc(state.backupHint || '建议在改动配置或升级前备份一次')}</span>
+      <span class="backup-hint">${esc(state.backupHint || '已配置固定音色时，备份同时保存参考音色和曲库索引')}</span>
     </div>
     <section class="card" style="padding:6px 14px 10px">
       <table class="table">
@@ -45,7 +45,7 @@ function componentPanel() {
       </div>
       ${c.error ? `<div class="notice danger">检查组件更新失败：${esc(c.error)}</div>` : ''}
       ${check && !check.available ? '<p class="embed-hint">当前没有可用的 qqbridge 组件更新。</p>' : ''}
-      ${check?.available ? `<p class="embed-hint">会先备份代码和运行配置，停止 qqbridge，替换程序后重新启动并检查 3100；失败自动回滚。</p>` : ''}
+      ${check?.available ? `<p class="embed-hint">先验证更新包和现用翻唱能力，确认桥接空闲后再替换。正在运行的自管桥接会重启并检查业务状态。</p>` : ''}
       <div class="backup-toolbar">
         <button class="btn" id="component-check-qqbridge" type="button" ${c.busy ? 'disabled' : ''}>${c.busy ? '检查中…' : '检查组件更新'}</button>
         ${check?.available ? `<button class="btn primary" id="component-update-qqbridge" type="button" ${c.busy ? 'disabled' : ''}>一键更新 qqbridge</button>` : ''}

@@ -10,7 +10,7 @@ const { catalogFor, planFor, defaultInstallRoot } = require('./install-catalog')
 
 function findBundledBridge() {
   const candidates = [
-    path.join(process.resourcesPath || '', 'qq-bridge'),
+    ...(process.resourcesPath ? [path.join(process.resourcesPath, 'qq-bridge')] : []),
     path.join(__dirname, '..', '..', 'vendor', 'qq-bridge')
   ];
   return candidates.find((dir) => fs.existsSync(path.join(dir, 'package.json'))) || null;
@@ -406,4 +406,4 @@ function createInstallManager({ paths, settings = {}, log = () => {}, component 
   };
 }
 
-module.exports = { createInstallManager, TASK_STATUS, ACTIVITY: ACTIVE };
+module.exports = { findBundledBridge, createInstallManager, TASK_STATUS, ACTIVITY: ACTIVE };

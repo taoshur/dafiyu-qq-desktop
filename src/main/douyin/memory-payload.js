@@ -19,7 +19,10 @@ function buildCandidate(finding, decision, options = {}) {
       title ? `标题：${title}` : '',
       author ? `作者：${author}` : '',
       url ? `链接：${url}` : '',
-      reason ? `判断理由：${reason}` : ''
+      reason ? `判断理由：${reason}` : '',
+      Array.isArray(finding?.comments) && finding.comments.length
+        ? `评论区：${finding.comments.slice(0, 3).map((c) => String(c.text || '').slice(0, 80)).filter(Boolean).join(' / ')}`
+        : ''
     ].filter(Boolean).join('\n'),
     participants: ['大肥鱼', ownerTitle],
     confidence,

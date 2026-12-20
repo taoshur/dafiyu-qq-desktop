@@ -21,7 +21,7 @@ function createQqbridgeShare({ repoRoot, port = 3100, log = () => {} } = {}) {
         'content-type': 'application/json',
         'x-console-token': token
       },
-      body: JSON.stringify({ kind: 'private', id: Number(ownerQQ), message: String(text || '').slice(0, 450) }),
+      body: JSON.stringify({ kind: 'private', id: Number(ownerQQ), message: String(text || '').slice(0, 520) }),
       signal: AbortSignal.timeout(10000)
     });
     const data = await response.json().catch(() => ({}));

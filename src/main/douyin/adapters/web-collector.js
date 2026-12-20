@@ -36,10 +36,24 @@ function run(cmd, args, { cwd, env, timeoutMs = 120000 } = {}) {
   });
 }
 
+function readFeedDiagnostics(data) {
+  const sources = Array.isArray(data.meta) ? data.meta : [];
+  const available = sources.filter((source) => source &&
+    (source.status === 0 || source.status === '0' || (source.status == null && source.new > 0))
+  );
+  if (!available.length) throw new Error('推荐流和热榜均未返回有效数据');
+  const rawCount = available.reduce((total, source) => total + (Number(source.new) || 0), 0);
+  return {
+    fetched: Math.max(rawCount, data.rows.length),
+    // forward-pick requests three feed pages and one hot-list page.
+    sourcesFailed: Math.max(0, 4 - available.length)
+  };
+}
+
 function createDouyinWebCollector({ root, homeDir, cookieFile, config = {}, log = () => {} } = {}) {
   const rootDir = root || findDouyinRoot();
   const home = homeDir;
-  async function collect({ limit = 20 } = {}) {
+  async function collect({ limit = 20, report = () => {} } = {}) {
     if (!rootDir) throw new Error('douyin upstream scripts not installed');
     if (!home) throw new Error('douyin home directory missing');
     fs.mkdirSync(home, { recursive: true });
@@ -57,10 +71,11 @@ function createDouyinWebCollector({ root, homeDir, cookieFile, config = {}, log 
       const result = await run(python, ['tools/forward-pick.py', '--limit', String(Math.max(1, Math.min(50, Number(limit) || 20)))], {
         cwd: rootDir, env, timeoutMs: Number(config.collectorTimeoutMs) || 120000
       });
-      if (result.ok || fs.existsSync(output)) {
+      if (result.ok) {
         let data;
         try { data = JSON.parse(fs.readFileSync(output, 'utf8')); } catch { data = null; }
         if (data && Array.isArray(data.rows)) {
+          report(readFeedDiagnostics(data));
           log('douyin', `collector ok rows=${data.rows.length} via=${python}`);
           return data.rows.map((row) => ({
             awemeId: String(row.aweme_id || ''),
@@ -80,22 +95,22 @@ function createDouyinWebCollector({ root, homeDir, cookieFile, config = {}, log 
             source: 'douyin-web'
           }));
         }
-        const structured = String(result.stdout || '').trim().split(/\r?\n/).find((line) => line.trim().startsWith('{'));
-        if (structured) {
-          try {
-            const error = JSON.parse(structured);
-            lastError = error.hint || error.error || 'douyin collector failed';
-          } catch { /* ignore */ }
-        }
-        lastError = lastError || (result.stderr || '').split(/\r?\n/).filter(Boolean).slice(-2).join(' ') || 'douyin collector failed';
-        break;
+        throw new Error('采集脚本未生成可读取的结果');
       }
-      lastError = (result.stderr || result.stdout || '').trim().split(/\r?\n/).slice(-3).join(' ') || `python failed: ${python}`;
-      if (!/No module named|ModuleNotFoundError|ENOENT/i.test(lastError)) break;
+      lastError = (result.stderr || result.stdout).trim().split(/\r?\n/).slice(-3).join(' ')
+        || result.error?.message || `python failed: ${python}`;
+      const structured = result.stdout.trim().split(/\r?\n/).find((line) => line.trim().startsWith('{'));
+      if (structured) {
+        try {
+          const failure = JSON.parse(structured);
+          lastError = failure.hint || failure.error || lastError;
+        } catch { /* keep the process error */ }
+      }
+      if (!/No module named|ModuleNotFoundError|ENOENT/i.test(lastError) && result.error?.code !== 'ENOENT') break;
     }
     throw new Error(lastError || 'douyin collector failed');
   }
   return { collect, root: rootDir };
 }
 
-module.exports = { createDouyinWebCollector, findDouyinRoot, pythonCandidates, run };
+module.exports = { createDouyinWebCollector, findDouyinRoot, pythonCandidates, run, readFeedDiagnostics };

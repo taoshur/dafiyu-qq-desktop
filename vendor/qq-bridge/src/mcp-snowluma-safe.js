@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { ANIME_LORA_FILE, DRAW_ASPECTS } from './local-drawing.js';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -21,6 +22,10 @@ import { z } from 'zod';
 import { SENSITIVE_RE } from './sensitive.js';
 import { serializeModelData } from './qq-model-view.js';
 import { rvcCachePath } from './rvc-cache.js';
+import { makeDafiyuCover, singingAudioLimits } from './dafiyu-cover.js';
+import { artistFromSongRequest, findLibraryTrack, musicName, resolveOwnerSongSource } from './music-source.js';
+import { AUDIO_EXTS } from './voice-core.js';
+import { randomUUID } from 'node:crypto';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -39,6 +44,19 @@ const cfg = loadConfig();
 
 function getConfig() {
   return loadConfig();
+}
+
+function recordSingingResult(stage, ok) {
+  const directory = path.join(ROOT, 'state');
+  const temporary = path.join(directory, `.singing-${randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(temporary, JSON.stringify({ at: Date.now(), stage, ok }), 'utf8');
+    fs.renameSync(temporary, path.join(directory, 'singing-last.json'));
+  } catch {
+    // Diagnostics are optional and must not change the result of a cover.
+  } finally {
+    try { fs.rmSync(temporary, { force: true }); } catch {}
+  }
 }
 
 function getAccess() {
@@ -327,6 +345,8 @@ const TOOL_CONFIG_FLAGS = {
   qq_memory_query: 'memory',
   qq_memory_remove: 'memory',
   qq_memory_clear: 'memory',
+  qq_diary_context: 'diary',
+  qq_diary_write: 'diary',
   qq_slang_query: 'slangQuery',
   qq_slang_submit: 'slangSubmit',
   qq_send_voice: 'sendVoice',
@@ -339,6 +359,7 @@ const TOOL_CONFIG_FLAGS = {
   qq_send_poke: 'sendPoke',
   qq_get_message_images: 'getImages',
   qq_get_forward_msg: 'getForwardMsg',
+  douyin_comments: 'douyinComments',
   qq_list_stickers: 'listStickers',
   qq_get_sticker_image: 'getStickerImage',
   qq_send_sticker: 'sendSticker',
@@ -347,6 +368,69 @@ const TOOL_CONFIG_FLAGS = {
   qq_sticker_note: 'stickerNote',
   qq_set_sticker_remark: 'setStickerRemark',
 };
+function douyinRootCandidates() {
+  const env = process.env.DAFIYU_DOUYIN_ROOT || '';
+  const appData = process.env.APPDATA || '';
+  const localAppData = process.env.LOCALAPPDATA || '';
+  return [
+    env,
+    localAppData ? path.join(localAppData, 'Programs', 'Dafiyu Control Center', 'resources', 'douyin') : '',
+    path.join(ROOT, '..', 'dafiyu-desktop-open-source', 'vendor', 'douyin'),
+    path.join(ROOT, '..', 'dafiyu-update-staging', 'qqbridge', 'vendor', 'douyin'),
+    appData ? path.join(appData, 'dafiyu-desktop', 'state', 'douyin') : ''
+  ].filter(Boolean);
+}
+
+function findDouyinScript() {
+  for (const root of douyinRootCandidates()) {
+    const script = path.join(root, 'tools', 'comments-read.mjs');
+    if (fs.existsSync(script)) return { root, script };
+  }
+  return null;
+}
+
+function douyinHome() {
+  const env = process.env.DAFIYU_DOUYIN_HOME || '';
+  const appData = process.env.APPDATA || '';
+  return env || (appData ? path.join(appData, 'dafiyu-desktop', 'state', 'douyin') : '');
+}
+
+async function resolveDouyinAwemeId(input) {
+  const raw = String(input || '').trim();
+  const direct = raw.match(/(?:video|note)\/(\d{10,})/);
+  if (direct) return { id: direct[1], url: /^https?:\/\//i.test(raw) ? raw : `https://www.douyin.com/video/${direct[1]}` };
+  if (/^\d{10,}$/.test(raw)) return { id: raw, url: `https://www.douyin.com/video/${raw}` };
+  let url = raw;
+  if (!/^https?:\/\//i.test(url)) throw new Error('请提供抖音链接或 aweme_id');
+  let host = '';
+  try { host = new URL(url).hostname.toLowerCase(); } catch { throw new Error('抖音链接格式不正确'); }
+  if (!/(^|\.)douyin\.com$|(^|\.)iesdouyin\.com$/.test(host)) throw new Error('只支持抖音链接');
+  const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10000) });
+  const finalUrl = String(response.url || url);
+  const m = finalUrl.match(/(?:video|note)\/(\d{10,})/);
+  if (!m) throw new Error('无法从链接解析 aweme_id');
+  return { id: m[1], url: finalUrl };
+}
+
+function runCommentsReader(scriptInfo, awemeId, count, pageUrl = '') {
+  return new Promise((resolve, reject) => {
+    const env = {
+      ...process.env,
+      DOUYIN_HOME: douyinHome(),
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONUTF8: '1'
+    };
+    const args = [scriptInfo.script, '--aweme', awemeId, '--limit', String(count)];
+    if (pageUrl) args.push('--url', pageUrl);
+    execFile(process.execPath, args, {
+      cwd: scriptInfo.root, env, windowsHide: true, timeout: 90000, maxBuffer: 8 * 1024 * 1024
+    }, (error, stdout, stderr) => {
+      if (error) return reject(new Error(String(stderr || stdout || error.message).split(/\r?\n/).slice(-2).join(' ')));
+      try { resolve(JSON.parse(String(stdout || '').trim())); } catch { reject(new Error('评论读取返回不是 JSON')); }
+    });
+  });
+}
+
 const disabledTools = [];
 {
   const registerTool = server.tool.bind(server);
@@ -969,6 +1053,52 @@ server.tool(
 );
 
 server.tool(
+  'qq_diary_context',
+  '读取今天的日记上下文（只读）：今天大致聊了什么、有哪些记忆事件和事实。用于决定是否写日记；不返回 token/QQ号。写日记前先调用。',
+  {
+    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）')
+  },
+  async ({ key, token }) => {
+    try {
+      const data = await agentApi(`/api/socialV2/diary-context?key=${encodeURIComponent(key)}`, { headers: { 'x-agent-token': token } });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `读取日记上下文失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_diary_write',
+  '写入或更新当天日记。只有你真的有想记录的感受时才调用；同一天只保留一篇，重复调用是更新。不会发送到 QQ，也不写入事实/事件。',
+  {
+    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    date: z.string().describe('日期 YYYY-MM-DD'),
+    title: z.string().optional().describe('短标题，最多 120 字'),
+    body: z.string().describe('日记正文，建议 200~500 字'),
+    mood: z.array(z.string()).optional().describe('最多 3 个心情标签，例如 ["平静","有点累"]'),
+    highlights: z.array(z.string()).optional().describe('最多 8 条当天片段'),
+    sourceMessages: z.number().optional().describe('当天消息数量'),
+    sourceEvents: z.number().optional().describe('当天记忆事件数量'),
+    sourceFacts: z.number().optional().describe('当天记忆事实数量')
+  },
+  async ({ key, token, date, title, body, mood, highlights, sourceMessages, sourceEvents, sourceFacts }) => {
+    try {
+      const data = await agentApi('/api/socialV2/diary-write', {
+        method: 'POST',
+        body: JSON.stringify({ key, date, title, body, mood: mood || [], highlights: highlights || [], sourceMessages, sourceEvents, sourceFacts }),
+        headers: { 'x-agent-token': token }
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `日记写入失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
   'qq_slang_query',
   '查看当前已确认的群聊黑话/梗/网络表达（只读）。返回已确认词条列表和格式化黑话表；遇到不熟悉的词可先查这里，再决定是否搜索/使用。',
   {
@@ -1053,6 +1183,38 @@ if (cfg.socialV2?.tools?.getImages !== false) {
 }
 
 // ── 表情包体系工具（二代仿真模式） ─────────────────────────────────────────
+server.tool(
+  'douyin_comments',
+  '读取一条抖音视频/图文的评论区（只读）。当主人发来抖音链接让你分析视频、或你想知道观众在说什么时使用；返回标题和按热度排序的评论。',
+  {
+    url: z.string().describe('抖音链接、分享短链，或 aweme_id'),
+    count: z.number().int().min(1).max(20).optional().describe('读取评论数量，默认 8')
+  },
+  async ({ url, count = 8 }) => {
+    try {
+      const scriptInfo = findDouyinScript();
+      if (!scriptInfo) throw new Error('没有找到管理器内置的抖音评论读取脚本');
+      const resolved = await resolveDouyinAwemeId(url);
+      const data = await runCommentsReader(scriptInfo, resolved.id, count, resolved.url);
+      const comments = Array.isArray(data.comments) ? data.comments.slice(0, count) : [];
+      return {
+        content: [{
+          type: 'text',
+          text: serializeModelData({
+            ok: true,
+            aweme_id: resolved.id,
+            title: data.desc || '',
+            total: data.total ?? null,
+            comments: comments.map((c) => ({ text: c.text, digg: c.digg, replies: c.replies, nick: c.nick }))
+          })
+        }]
+      };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `读取抖音评论失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
 if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.listStickers !== false) {
   server.tool(
     'qq_list_stickers',
@@ -1460,28 +1622,76 @@ function resolveLibraryAudio(file) {
   const dir = path.resolve(ROOT, 'audio');
   const raw = String(file || '').trim();
   if (!raw) throw new Error('file 不能为空');
-  const ext = path.extname(raw);
-  const candidates = ext ? [raw] : [raw, `${raw}.mp3`, `${raw}.wav`];
+  const ext = path.extname(raw).toLowerCase();
+  const candidates = AUDIO_EXTS.includes(ext) ? [raw] : [raw, ...AUDIO_EXTS.map(suffix => `${raw}${suffix}`)];
   for (const cand of candidates) {
     const full = path.resolve(dir, cand);
     if (full !== dir && !full.startsWith(dir + path.sep)) continue;
     if (fs.existsSync(full) && fs.statSync(full).isFile()) return full;
   }
-  throw new Error(`语音库里找不到 ${raw}（先用 qq_list_voices 看有哪些文件）`);
+  return null;
+}
+
+async function resolveDafiyuSong({ key, token, file, artist, sourceUrl }, config) {
+  const library = path.join(ROOT, 'audio');
+  const requested = String(file).trim();
+  const extension = path.extname(requested);
+  const title = (AUDIO_EXTS.includes(extension.toLowerCase()) ? requested.slice(0, -extension.length) : requested)
+    .replace(/^《(.+)》$/u, '$1').trim();
+  const plainTitle = title === path.basename(title) && !title.includes('\\') && !title.includes(':');
+  const singing = config.socialV2?.singing;
+  const ownerPrivate = Boolean(config.ownerQQ) && key === `private:${config.ownerQQ}`;
+  if (singing?.enabled === true && ownerPrivate && token && plainTitle && artist && !sourceUrl) {
+    try {
+      const recent = await agentApi(`/api/socialV2/recent?key=${encodeURIComponent(key)}&limit=12`, {
+        headers: { 'x-agent-token': token }
+      });
+      artist = artistFromSongRequest(title, artist, recent?.messages);
+    } catch {
+      // The local library and explicitly supplied artist still work if history is unavailable.
+    }
+  }
+  if (!sourceUrl) {
+    const named = !plainTitle || !artist || requested !== title ? resolveLibraryAudio(requested) : null;
+    const local = named ?? (plainTitle ? await findLibraryTrack(library, title, artist) : null);
+    if (local) {
+      const stem = path.basename(title);
+      const suffixed = stem.match(/^(.+?)\s+[-–—]\s+(.+)$/u);
+      const displayTitle = artist && suffixed && musicName(suffixed[2]) === musicName(artist) ? suffixed[1] : stem;
+      return { source: local, title: displayTitle };
+    }
+  }
+  if (singing?.enabled !== true || singing.onlineMusic !== true) {
+    throw new Error(sourceUrl ? '直链导入未启用' : `语音库里找不到 ${title}，联网找歌未启用`);
+  }
+  if (!ownerPrivate) {
+    throw new Error(key.startsWith('private:') && !sourceUrl
+      ? '通用曲库没找到这首歌。QQ 好友可以在私聊直接发「唱《歌名》」触发联网点歌'
+      : '音源直链仅在主人私聊可用，群聊点歌使用通用曲库');
+  }
+  if (!plainTitle || !title) throw new Error('点歌请填写歌名，音源链接请单独传入');
+  if (!token) throw new Error('联网取歌需要有效会话令牌');
+  await agentApi(`/api/socialV2/state?key=${encodeURIComponent(key)}`, {
+    headers: { 'x-agent-token': token }
+  });
+  const selection = await resolveOwnerSongSource(ROOT, title, singing,
+    singingAudioLimits(singing, config.socialV2.voice), { artist, sourceUrl });
+  return { ...selection, title };
 }
 
 if (cfg.socialV2?.voice?.enabled !== false && cfg.socialV2?.tools?.say !== false) {
   server.tool(
     'qq_say',
-    '用你自己的声音说一句话（云端 TTS 合成后作为语音条发出）。适合撒娇、晚安、惊叹等情绪强的场景，平时优先打字。text 最多 60 字。timbre="vox" 时会把 TTS 干声再走一遍 RVC 转成你训练好的音色（慢 10~40 秒，但更像「你自己」的声音）。',
+    '用自己的声音发一条 QQ 语音。text 最多 60 字，只写要说的话。默认根据语境选语气，也可用 emotion 指定。平时优先打字。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       token: z.string().describe('会话令牌'),
       text: z.string().describe('要说的内容，最多 60 字'),
-      timbre: z.enum(['qwen', 'vox']).optional().describe('音色：qwen=默认云端音色（快）。vox=RVC 训练音色，默认只给唱歌用（qq_sing）；除非配置里 speechEnabled=true，否则说话一律走 qwen'),
+      emotion: z.enum(['auto','caring','playful','sleepy','soothing','excited','aggrieved']).optional().describe('auto 自动，caring 日常关心，playful 俏皮撒娇，sleepy 刚睡醒，soothing 安慰晚安，excited 惊喜，aggrieved 委屈'),
+      timbre: z.enum(['qwen', 'vox']).optional().describe('默认使用已配置的说话音色。vox 仅在启用说话变声时额外执行 RVC。'),
       pitch: z.number().int().min(-24).max(24).optional().describe('音高半音，仅 timbre=vox 有效：原调 0，男声偏女声 +12 左右')
     },
-    async ({ key, token, text, timbre, pitch }) => {
+    async ({ key, token, text, emotion, timbre, pitch }) => {
       const stamp = Date.now();
       const ttsName = `say-${stamp}.mp3`;
       const ttsPath = path.join(ROOT, 'audio', ttsName);
@@ -1491,7 +1701,7 @@ if (cfg.socialV2?.voice?.enabled !== false && cfg.socialV2?.tools?.say !== false
         await new Promise((resolve, reject) => {
           execFile(
             process.env.RVC_PYTHON || path.join(ROOT, 'tools', 'rvc-venv', 'Scripts', 'python.exe'),
-            [path.join(ROOT, 'tools', 'qwen_say.py'), clean, ttsPath],
+            [path.join(ROOT, 'tools', 'qwen_say.py'), clean, ttsPath, ...(emotion ? [emotion] : [])],
             { timeout: 120000, windowsHide: true },
             (error, stdout, stderr) => {
               if (error) reject(new Error(String(stderr || stdout || error.message).slice(-200)));
@@ -1499,7 +1709,7 @@ if (cfg.socialV2?.voice?.enabled !== false && cfg.socialV2?.tools?.say !== false
             }
           );
         });
-        // RVC 音色默认只给「唱歌」用：说话走云端 TTS 更快更稳。
+        // 说话使用配置的 TTS，额外变声需要显式启用。
       // 想让她说话也用自己的音色，把 config.json 的 socialV2.rvc.speechEnabled 设成 true。
       const rvcCfg = getConfig()?.socialV2?.rvc ?? {};
       const wantVox = String(timbre || '').toLowerCase() === 'vox';
@@ -1536,18 +1746,63 @@ if (cfg.socialV2?.voice?.enabled !== false && cfg.socialV2?.tools?.say !== false
 
   server.tool(
     'qq_sing',
-    '用训练好的 RVC 音色唱一段：把语音库（qq-bridge/audio）里的歌或干声转成你自己的音色，再作为语音条发出去。想唱歌时用这个。输入必须是语音库里已有的文件（先用 qq_list_voices 看有哪些），不能是任意本地路径或 URL。转换要 10~60 秒，别连着催。',
+    cfg.socialV2?.singing?.enabled === true
+      ? '收到明确的点歌请求时调用本工具，file 填歌名，用户指定歌手时填 artist。本工具支持通用曲库及主人私聊联网，主人提供完整音频直链时才填 sourceUrl。QQ 好友私聊直接发「唱《歌名》」可触发桥接联网点歌。用固定音色翻唱，按配置发语音或文件。用户明确要 MP3 时传 delivery="file"。根据工具结果回答，发送成功后才能说已送出。'
+      : '用训练好的 RVC 音色唱一段：把语音库（qq-bridge/audio）里的歌或干声转成你自己的音色，再作为语音条发出去。想唱歌时用这个。输入必须是语音库里已有的文件（先用 qq_list_voices 看有哪些），不能是任意本地路径或 URL。转换要 10~60 秒，别连着催。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       token: z.string().describe('会话令牌'),
-      file: z.string().describe('语音库里的文件名（来自 qq_list_voices），不带扩展名也能匹配'),
-      pitch: z.number().int().min(-24).max(24).optional().describe('音高半音：原调 0；男声唱女声约 +12，女声唱男声约 -12'),
-      model: z.string().optional().describe('RVC 模型文件名，默认用 config.json 里 socialV2.rvc.model（现在是 vox.pth）')
+      file: z.string().describe('语音库中的文件名，或主人私聊里要查找的歌名'),
+      artist: z.string().optional().describe('仅填写用户明确指定的歌手，用于区分同名版本'),
+      sourceUrl: z.string().url().max(2048).optional().describe('主人在本次私聊中提供的、允许下载的完整音频 HTTPS 直链'),
+      delivery: z.enum(['file', 'voice']).optional().describe('翻唱交付方式：文件保留立体声，语音条方便在 QQ 内直接试听'),
+      pitch: z.number().int().min(-24).max(24).optional().describe('旧版 RVC 使用；大肥鱼固定音色翻唱按本地歌曲配置决定调性'),
+      model: z.string().optional().describe('旧版 RVC 使用；大肥鱼固定音色由本地配置指定')
     },
-    async ({ key, token, file, pitch, model }) => {
+    async ({ key, token, file, artist, sourceUrl, delivery, pitch, model }) => {
       const startedAt = Date.now();
+      let stage = null;
       try {
-        const src = resolveLibraryAudio(file);
+        const bridgeConfig = getConfig();
+        const config = bridgeConfig.socialV2 ?? {};
+        if (config.singing?.enabled === true && bridgeConfig.ownerQQ && key === `private:${bridgeConfig.ownerQQ}`) {
+          stage = 'source';
+        }
+        const { source: src, title, imported, privateSource } = await resolveDafiyuSong({ key, token, file, artist, sourceUrl }, bridgeConfig);
+        if (config.singing?.enabled === true) {
+          stage = 'render';
+          const format = delivery ?? (config.singing.delivery === 'file' ? 'file' : 'voice');
+          const { name, output, cached } = await makeDafiyuCover(ROOT, src, config.singing,
+            singingAudioLimits(config.singing, config.voice), { title, privateSource });
+          stage = 'delivery';
+          const deliveryName = privateSource ? `sing-dafiyu-${randomUUID().replace(/-/g, '').slice(0, 20)}.mp3` : name;
+          const deliveryPath = privateSource ? path.join(ROOT, 'audio', deliveryName) : null;
+          if (deliveryPath) await fs.promises.copyFile(output, deliveryPath, fs.constants.COPYFILE_EXCL);
+          let data;
+          const sendCover = format => agentApi('/api/socialV2/send-voice', {
+            method: 'POST',
+            headers: { 'x-agent-token': token },
+            body: JSON.stringify({ key, voice: deliveryName, token, label: '大肥鱼翻唱', delivery: format, title,
+              ...(privateSource ? { coverCacheFile: name } : {}) }),
+            timeoutMs: 300000
+          });
+          try {
+            try {
+              data = await sendCover(format);
+            } catch (error) {
+              if (format !== 'voice') throw error;
+              data = await sendCover('file');
+            }
+          } finally {
+            if (deliveryPath) await fs.promises.unlink(deliveryPath).catch(() => {});
+          }
+          const head = imported === 'link' ? '已从你提供的音源导入，并生成翻唱。'
+            : imported === 'official' ? '已从已验证的官方发布音轨取歌，并生成翻唱。'
+            : imported ? '已从公开曲库取歌入库，并生成翻唱。'
+            : cached ? '使用大肥鱼固定音色的缓存。' : '已生成大肥鱼固定音色翻唱。';
+          recordSingingResult(stage, data?.ok !== false);
+          return { content: [{ type: 'text', text: `${head}\n${serializeModelData(data)}` }] };
+        }
         const s = rvcSettings();
         // 同一首歌 + 同一套参数只转一次：缓存文件名带内容指纹，命中就直接发，秒出。
         // 参数（模型/升调/索引率/protect/分段）或源文件改动都会换新指纹，不会误用旧音频。
@@ -1577,6 +1832,7 @@ if (cfg.socialV2?.voice?.enabled !== false && cfg.socialV2?.tools?.say !== false
         const head = cached ? `缓存命中，直接发送（耗时 ${seconds}s）\n` : `转换耗时 ${seconds}s（已缓存，下次同一首直接发）\n`;
         return { content: [{ type: 'text', text: `${head}${serializeModelData(data)}` }] };
       } catch (error) {
+        if (stage) recordSingingResult(stage, false);
         return { content: [{ type: 'text', text: `唱歌失败：${error?.message ?? error}` }], isError: true };
       }
     }
@@ -1656,23 +1912,50 @@ if (cfg.socialV2?.tools?.sendImageData !== false) {
   );
 }
 if (cfg.socialV2?.tools?.draw !== false) {
+  const selfReferenceAvailable = cfg.socialV2?.imageGen?.provider === 'local' &&
+    cfg.socialV2.imageGen.model === 'z-image-turbo';
+  const drawingDir = cfg.socialV2?.imageGen?.installDir;
+  const animeStyleAvailable = selfReferenceAvailable && typeof drawingDir === 'string' &&
+    path.isAbsolute(drawingDir) && fs.existsSync(path.join(drawingDir, ANIME_LORA_FILE));
+  const animeStyleHint = animeStyleAvailable
+    ? '用户要二次元或日系动漫插画时传 style="anime"，提示词写清画面、镜头和光线。预览时确认画风也符合要求。'
+    : '';
+  const selfPortraitHint = selfReferenceAvailable
+    ? '画自己时，保留原图Q版姿态用 reference="self"。正常比例、换装、动作场景或生活近景用 reference="self-design"，按大肥鱼的角色特征重画。横幅动作或壁纸用 aspect="landscape"，竖幅立绘或自拍用 aspect="portrait"。鲸尾露出时只画一条，核对尾根连接与人物轮廓。'
+    : '';
+  const promptLanguage = cfg.socialV2?.imageGen?.model === 'z-image-turbo'
+    ? '支持中文提示词，用户指定要画在图里的文字保留原文。'
+    : '画面描述请写成英文。';
   server.tool(
     'qq_draw',
-    '让画图模型画一张图并发到当前会话。prompt 要写清楚主体/风格/氛围（中文可以）。没配置画图服务时会明确报错——那就老实说画不了，别假装画好了。',
+    cfg.socialV2?.imageGen?.provider === 'local'
+      ? '用户明确要求画图才用。只问能不能画就用文字回答。先传 prompt，按用户要求写清主体、动作、位置和风格。' + promptLanguage + selfPortraitHint + animeStyleHint + '工具返回未发送的实际预览。查看预览，符合要求才用 draftId 再调用本工具发送；如果主体或动作明显不符，调整提示重画一次，仍不符就如实说明。只有 sent:true 表示已发到 QQ。delivery=failed 时用同一 draftId 重试一次；delivery=unknown 时先确认对方是否收到，避免重复发送。'
+      : '让画图模型画一张图并发到当前会话。prompt 要写清楚主体/风格/氛围（中文可以）。没配置画图服务时会明确报错——那就老实说画不了，别假装画好了。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      prompt: z.string().describe('画面描述，最多 500 字')
+      prompt: z.string().optional().describe('首次调用填写画面描述，最多 500 字。'),
+      draftId: z.string().optional().describe('本机预览符合要求时，填写返回的 draftId 发送；此时只传会话参数和 draftId。'),
+      ...(selfReferenceAvailable ? {
+        reference: z.enum(['self', 'self-design']).optional().describe('self 参考默认Q版原图；self-design 按角色设计重画，适合换装、新姿势、全身场景和近景。'),
+        aspect: z.enum(Object.keys(DRAW_ASPECTS)).optional().describe('画幅：square 方图，landscape 宽幅场景，portrait 竖幅插画。只在生成时填写。')
+      } : {}),
+      ...(animeStyleAvailable ? {
+        style: z.literal('anime').optional().describe('日系二次元插画风格，只在生成时填写，可与自画像参考图一起用。')
+      } : {})
     },
-    async ({ key, token, prompt }) => {
+    async ({ key, token, prompt, draftId, reference, style, aspect }) => {
       try {
         const data = await agentApi('/api/socialV2/draw', {
           method: 'POST',
-          body: JSON.stringify({ key, prompt }),
+          body: JSON.stringify({ key, prompt, draftId, reference, style, aspect, includePreview: true }),
           headers: { 'x-agent-token': token },
-          timeoutMs: 180000
+          timeoutMs: draftId ? 90000 : 330000
         });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+        const { preview, ...result } = data;
+        const content = [{ type: 'text', text: serializeModelData(result) }];
+        if (preview?.data && preview.mimeType) content.push({ type: 'image', mimeType: preview.mimeType, data: preview.data });
+        return { content };
       } catch (error) {
         return { content: [{ type: 'text', text: `画图失败：${error?.message ?? error}` }], isError: true };
       }

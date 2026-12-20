@@ -16,7 +16,7 @@
         </div>
         <div class="brand-text">
           <h1>大肥鱼</h1>
-          <p>QQ 机器人 · 桌面控制台</p>
+          <p id="side-greeting">QQ 机器人控制台</p>
         </div>
       </div>
 
@@ -25,72 +25,29 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 12 5l8 7.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1z"/></svg>
           <span>总览</span>
         </button>
-        <div class="nav-group-label">机器人</div>
         <button class="nav-item" data-page="services" data-guide-target="services-nav" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="2"/></svg>
           <span>服务</span>
         </button>
-        <button class="nav-item" data-page="embed" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M7 7h.01M10 7h.01"/></svg>
-          <span>服务网页</span>
+        <button class="nav-item" data-page="memory" data-guide-target="memory-nav" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4a3 3 0 0 0-3 3v1a3 3 0 0 0-2 2.8v2.4A3 3 0 0 0 6 16v1a3 3 0 0 0 3 3h1V4z"/><path d="M15 4a3 3 0 0 1 3 3v1a3 3 0 0 1 2 2.8v2.4A3 3 0 0 1 18 16v1a3 3 0 0 1-3 3h-1V4z"/><path d="M9 9h6M9 15h6"/></svg>
+          <span>记忆</span>
         </button>
-        <div class="nav-group-label">设置与启动</div>
-        <button class="nav-item" data-page="setup" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.3 5.7 6.2.5-4.7 4 1.4 6.1-5.2-3.2-5.2 3.2 1.4-6.1-4.7-4 6.2-.5z"/></svg>
-          <span>首次设置</span>
+        <button class="nav-item" data-page="singing" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6"/></svg>
+          <span>翻唱</span>
         </button>
-        <button class="nav-item" data-page="environment" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h10M4 17h7"/><path d="m16 15 2 2 3-4"/></svg>
-          <span>环境安装</span>
-        </button>
-        <button class="nav-item" data-page="startup" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/></svg>
-          <span>启动与恢复</span>
-        </button>
-        <button class="nav-item" data-page="logs" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 10h8M8 14h8M8 18h5"/></svg>
-          <span>运行日志</span>
-        </button>
-        <button class="nav-item" data-page="env" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7v6c0 4.4 3.4 7.5 8 8 4.6-.5 8-3.6 8-8V7z"/><path d="m9 12 2 2 4-4"/></svg>
-          <span>环境检查</span>
+        <button class="nav-item" data-page="douyin" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l9-3v12"/><circle cx="6" cy="18" r="3"/><circle cx="15" cy="15" r="3"/></svg>
+          <span>活动</span><span class="nav-badge" id="nav-bili-badge" aria-label="B站未读活动"></span>
         </button>
         <button class="nav-item" data-page="config" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg>
-          <span>配置</span>
-        </button>
-        <div class="nav-group-label">记忆</div>
-        <button class="nav-item" data-page="memory" data-guide-target="memory-nav" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4a3 3 0 0 0-3 3v1a3 3 0 0 0-2 2.8v2.4A3 3 0 0 0 6 16v1a3 3 0 0 0 3 3h1V4z"/><path d="M15 4a3 3 0 0 1 3 3v1a3 3 0 0 1 2 2.8v2.4A3 3 0 0 1 18 16v1a3 3 0 0 1-3 3h-1V4z"/><path d="M9 9h6M9 15h6"/></svg>
-          <span>长期记忆</span>
-        </button>
-        <button class="nav-item" data-page="diary" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h11l3 3v15H6z"/><path d="M9 8h7M9 12h7M9 16h5"/></svg>
-          <span>日记</span>
-        </button>
-        <button class="nav-item" data-page="bilibili" type="button" id="nav-bilibili">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="m8 6 2-3M16 6l-2-3M8 12l3 2-3 2M13 16h3"/></svg>
-          <span>B站活动</span><span class="nav-badge" id="nav-bili-badge"></span>
-        </button>
-        <button class="nav-item" data-page="douyin" type="button" id="nav-douyin">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l9-3v12"/><circle cx="6" cy="18" r="3"/><circle cx="15" cy="15" r="3"/></svg>
-          <span>抖音</span>
-        </button>
-        <div class="nav-group-label">数据</div>
-        <button class="nav-item" data-page="backups" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3z"/><path d="M4 7v5c0 1.7 3.6 3 8 3s8-1.3 8-3V7"/><path d="M4 12v5c0 1.7 3.6 3 8 3s8-1.3 8-3v-5"/></svg>
-          <span>数据备份</span>
-        </button>
-        <div class="nav-group-label">其他</div>
-        <button class="nav-item" data-page="about" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>
-          <span>关于</span>
+          <span>设置</span>
         </button>
       </nav>
 
       <div class="side-foot">
-        <div class="phase-pill">第三阶段 · 服务控制</div>
-        <div class="bubble" id="side-bubble">今天也要好好看着家哦～</div>
         <div class="foot-note" data-guide-target="close-hint">关闭窗口 → 隐藏到托盘；不会停止机器人</div>
       </div>
     </aside>
@@ -110,6 +67,31 @@
         </div>
       </header>
 
+      <nav class="section-nav" id="section-nav" aria-label="分区导航" hidden>
+        <div class="section-links" data-nav-section="services" hidden>
+          <button class="section-link" data-open-page="services" type="button">服务控制</button>
+          <button class="section-link" data-open-page="embed" type="button">服务网页</button>
+          <button class="section-link" data-open-page="logs" type="button">运行日志</button>
+          <button class="section-link" data-open-page="env" type="button">环境检查</button>
+        </div>
+        <div class="section-links" data-nav-section="memory" hidden>
+          <button class="section-link" data-open-page="memory" type="button">长期记忆</button>
+          <button class="section-link" data-open-page="diary" type="button">日记</button>
+        </div>
+        <div class="section-links" data-nav-section="douyin" hidden>
+          <button class="section-link" data-open-page="douyin" type="button">抖音</button>
+          <button class="section-link" data-open-page="bilibili" type="button">B站活动</button>
+        </div>
+        <div class="section-links" data-nav-section="config" hidden>
+          <button class="section-link" data-open-page="config" type="button">常用设置</button>
+          <button class="section-link" data-open-page="setup" type="button">首次设置</button>
+          <button class="section-link" data-open-page="environment" type="button">环境安装</button>
+          <button class="section-link" data-open-page="startup" type="button">启动与恢复</button>
+          <button class="section-link" data-open-page="backups" type="button">数据备份</button>
+          <button class="section-link" data-open-page="about" type="button">关于</button>
+        </div>
+      </nav>
+
       <section id="view" class="view" aria-live="polite"></section>
     </main>
   </div>
@@ -121,7 +103,9 @@
   <script src="core/format.js"></script>
   <script src="components/progress.js"></script>
   <script src="components/guide.js"></script>
+  <script src="components/migration.js"></script>
   <script src="pages/overview.js"></script>
+  <script src="pages/singing.js"></script>
   <script src="pages/setup.js"></script>
   <script src="pages/environment.js"></script>
   <script src="pages/embed.js"></script>

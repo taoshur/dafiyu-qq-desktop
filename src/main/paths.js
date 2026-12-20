@@ -38,7 +38,7 @@ function createPaths(userDataDir) {
 
 function readJsonSafe(file, fallback) {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   } catch {
     return fallback;
   }
@@ -59,6 +59,7 @@ function loadSettings(paths) {
     dshExe: path.resolve(String(merged.dshExe || DEFAULT_PATHS.dshExe)),
     ownerTitle: normalizeOwnerTitle(merged.ownerTitle),
     theme: ['dark', 'light', 'auto'].includes(merged.theme) ? merged.theme : 'dark',
+    onboardingDismissed: merged.onboardingDismissed === true,
     controlEnabled: merged.controlEnabled === true,
     // 三个开关完全独立，默认全部关闭；读取时只认显式 true。
     managerAutostart: merged.managerAutostart === true,
@@ -86,6 +87,7 @@ function saveSettings(paths, settings) {  const existing = readJsonSafe(paths.co
     dshExe: String(settings.dshExe || ''),
     ownerTitle: normalizeOwnerTitle(settings.ownerTitle),
     theme: ['dark', 'light', 'auto'].includes(settings.theme) ? settings.theme : 'dark',
+    onboardingDismissed: settings.onboardingDismissed === true,
     controlEnabled: settings.controlEnabled === true,
     managerAutostart: settings.managerAutostart === true,
     botAutostart: settings.botAutostart === true,

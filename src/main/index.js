@@ -7,7 +7,6 @@ const { createPaths, loadSettings, migrateSettings } = require('./paths');
 const { registerIpc } = require('./ipc');
 const { createEmbedder } = require('./embed');
 const { buildWindowPreferences, applyGlobalGuards } = require('./security');
-const { provisionBundledSnowLuma } = require('./bundled-snowluma');
 const { createManagerGuard } = require('./manager-guard');
 
 const SAFE_MODE = process.argv.includes('--safe-mode') || process.env.DAFIYU_SAFE_MODE === '1';
@@ -229,7 +228,7 @@ function createWindow() {
       const deadline = Date.now() + 12000;
       const tryCapture = async () => {
         const ready = await win.webContents.executeJavaScript(
-          'Boolean(document.querySelector(".hero, .check-row, .flow-card, .log-panel"))'
+          'Boolean(document.querySelector(".overview-banner, .check-row, .flow-card, .log-panel"))'
         ).catch(() => false);
         if (!ready && Date.now() < deadline) {
           setTimeout(tryCapture, 250);
@@ -324,8 +323,6 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
-    const snowProvision = provisionBundledSnowLuma(settings.snowlumaRoot, { log: desktopLog });
-    if (!snowProvision.ok) desktopLog('selfcheck', `bundled SnowLuma unavailable: ${snowProvision.reason || 'unknown'}`);
     managerGuard = createManagerGuard({ exePath: process.execPath, stateDir: paths.stateDir, log: desktopLog });
     managerGuard.start().catch((error) => desktopLog('guard', `start failed: ${error.message}`));
     nativeTheme.themeSource = settings.theme === 'light' ? 'light' : settings.theme === 'auto' ? 'system' : 'dark';

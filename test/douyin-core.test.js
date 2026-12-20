@@ -88,7 +88,8 @@ test('服务完成一轮：记忆候选、分享和去重', async () => {
     collector: createMockCollector(),
     judge: createMockJudge(),
     memory,
-    share
+    share,
+    commentReader: { read: async () => ({ comments: [{ text: '这个真的有用', digg: 12 }, { text: '求教程', digg: 3 }] }) }
   });
   const result = await service.runOnce({ trigger: 'manual' });
   assert.equal(result.ok, true);
@@ -99,6 +100,8 @@ test('服务完成一轮：记忆候选、分享和去重', async () => {
   assert.equal(memory.candidates[0].source_type, 'douyin');
   assert.equal(memory.candidates[0].status, 'pending');
   assert.match(memory.candidates[0].detail, /7401234567890123401/);
+  assert.match(share.sent[0].text, /评论区/);
+  assert.match(share.sent[0].text, /这个真的有用/);
 });
 
 

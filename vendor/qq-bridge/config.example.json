@@ -142,6 +142,11 @@
       "getSelfImage": true,
       "sendVoice": false
     },
+    "imageGen": {
+      "enabled": false,
+      "provider": "local",
+      "installDir": ""
+    },
     "wake": {
       "defaultMode": "diving",
       "preSleepWaitEnabled": true,
@@ -229,6 +234,15 @@
       "loudness": "normal",
       "ffmpegPath": "",
       "autoReadback": true
+    },
+    "singing": {
+      "enabled": false,
+      "installDir": "",
+      "reference": "voice.wav",
+      "engine": "rvc-v4",
+      "ffmpegDir": "",
+      "delivery": "file",
+      "onlineMusic": false
     },
     "proactive": {
       "enabled": true,

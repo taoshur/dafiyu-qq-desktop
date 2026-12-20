@@ -110,6 +110,7 @@ function configPage(snapshot) {
         <span class="field-caption">DSH 可执行文件</span><input class="input" id="cfg-dshExe" style="min-width:360px" value="${esc(state.settings?.dshExe || snapshot.paths.dshExe)}" />
         <button class="btn primary" id="cfg-save-paths" type="button">保存桌面设置</button>
       </div>
+      <div id="cfg-path-discovery">${pathDiscoveryPanel()}</div>
       <p class="service-detail">修改后可重新检测环境；不会自动启动或重启任何服务。</p>
     </section>
     <section class="card panel" style="margin-top:14px">
@@ -161,4 +162,37 @@ function configPage(snapshot) {
       <div class="kv"><span>语音目录</span><b>${esc(paths.voiceDir || '—')}</b></div>
       <div class="kv"><span>项目根目录</span><b>${esc(snapshot.paths.repoRoot)}</b></div>
     </div>`;
+}
+
+function pathDiscoveryPanel() {
+  const search = state.pathDiscovery;
+  const labels = { snowlumaRoot: 'SnowLuma', repoRoot: 'qq-bridge', dshExe: 'DeepSeek Harness' };
+  const rows = search.results.map((item, index) => ({ item, index }));
+  const row = ({ item, index }) => `
+    <div class="installation-result">
+      <div>
+        ${item.running ? '<span class="tag ok">正在运行</span>' : ''}
+        ${item.hasData ? '<span class="tag">已有配置</span>' : ''}
+        <span class="installation-path">${esc(item.location)}</span>
+      </div>
+      <button class="btn" type="button" data-use-installation="${index}">填入路径</button>
+    </div>`;
+  const groups = Object.entries(labels).map(([key, label]) => {
+    const [first, ...others] = rows.filter(({ item }) => item.key === key);
+    if (!first) return '';
+    return `<section class="installation-group"><h4>${label}</h4>
+      ${row(first)}
+      ${others.length ? `<details><summary>其他候选（${others.length}）</summary>${others.map(row).join('')}</details>` : ''}
+    </section>`;
+  });
+  const canFillRunning = Object.keys(labels).some((key) => search.results.filter((item) => item.key === key && item.running).length === 1);
+  return `
+    <div class="backup-toolbar">
+      <button class="btn" id="cfg-find-installations" type="button" ${search.busy ? 'disabled' : ''}>${search.busy ? '正在查找…' : '查找已有安装'}</button>
+      <button class="btn ghost" id="cfg-search-folder" type="button" ${search.busy ? 'disabled' : ''}>选择文件夹查找</button>
+      ${canFillRunning ? '<button class="btn" id="cfg-use-running" type="button">填入正在运行的路径</button>' : ''}
+    </div>
+    <p class="backup-hint" id="cfg-discovery-status" role="status">${esc(search.message || '')}</p>
+    ${groups.join('')}
+  `;
 }
