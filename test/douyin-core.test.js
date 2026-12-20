@@ -57,14 +57,24 @@ test('抖音去重按 awemeId 稳定生成 key', () => {
 });
 
 test('每日上限和静音时段', () => {
-  const { clock, set } = onceDate(new Date('2026-01-01T10:00:00+08:00'));
+  // Limiter defaults and quiet hours use the machine's local clock.
+  const local = (day, hour, minute = 0) => new Date(2026, 0, day, hour, minute);
+  const { clock, set } = onceDate(local(1, 10));
   const limiter = new DailyLimiter({ clock });
   assert.equal(limiter.take('share', 1), true);
   assert.equal(limiter.take('share', 1), false);
-  set(new Date('2026-01-02T10:00:00+08:00'));
+  set(local(1, 23, 59));
+  assert.equal(limiter.take('share', 1), false);
+  set(local(2, 0));
   assert.equal(limiter.take('share', 1), true);
-  assert.equal(isQuietNow(new Date('2026-01-01T23:30:00+08:00'), ['23:00-08:00']), true);
-  assert.equal(isQuietNow(new Date('2026-01-01T12:00:00+08:00'), ['23:00-08:00']), false);
+  const window = ['23:00-08:00'];
+  assert.equal(isQuietNow(local(1, 22, 59), window), false);
+  assert.equal(isQuietNow(local(1, 23), window), true);
+  assert.equal(isQuietNow(local(1, 23, 30), window), true);
+  assert.equal(isQuietNow(local(2, 0), window), true);
+  assert.equal(isQuietNow(local(2, 7, 59), window), true);
+  assert.equal(isQuietNow(local(2, 8), window), false);
+  assert.equal(isQuietNow(local(2, 12), window), false);
 });
 
 test('写操作需要确认和每日上限', () => {
