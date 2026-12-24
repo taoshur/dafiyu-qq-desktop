@@ -1,0 +1,28 @@
+[package]
+name = "dafiyu-core"
+version = "2.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windows-sys = {version="0.61",features=["Win32_NetworkManagement_IpHelper","Win32_Networking_WinSock","Win32_System_Threading"]}
+napi = {version="2", default-features=false, features=["napi8","tokio_rt","serde-json","dyn-symbols"]}
+napi-derive = "2"
+serde_json = "1"
+tokio = {version="1",features=["sync","time","net","process","io-util","rt-multi-thread","macros","fs"]}
+tokio-tungstenite = "0.28"
+futures-util = {version="0.3",features=["sink"]}
+rusqlite = {version="0.37",features=["bundled"]}
+sha2 = "0.10"
+regex = "1"
+url="2"
+reqwest = { version="0.12",default-features=false,features=["json","stream","native-tls"] }
+
+[build-dependencies]
+napi-build="2"
+
+[profile.release]
+strip = true
+opt-level = "s"

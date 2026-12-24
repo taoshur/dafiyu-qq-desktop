@@ -16,7 +16,7 @@ const {
 } = require('./proc');
 const { tcpProbe, netstatListeners } = require('./health');
 const { verifyBackup, listBackups } = require('./backup');
-const { assessBusy } = require('./busy-guard');
+const { assessBusy, BUSY_WINDOW_MS } = require('./busy-guard');
 const { readProjectConfig } = require('./paths');
 const { setStoppedByUser, clearStoppedByUser, getIntent } = require('./stop-intent');
 
@@ -460,7 +460,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     return { ok: true, record };
   }
 
-  async function stopUnlocked(id, { force = false, confirmBusy = false, ignoreEnabled = false, fast = false } = {}) {
+  async function stopUnlocked(id, { force = false, confirmBusy = false, ignoreEnabled = false, fast = false, quitSnapshot = null } = {}) {
     if (!enabled() && !ignoreEnabled) return { ok: false, reason: '真实控制未启用，请先在服务页显式开启' };
     const defs = buildDefinitions();
     const def = defs[id];
@@ -486,7 +486,8 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     }
 
     const fastPids = fast ? [record.pid, record.child?.pid].filter(Boolean) : null;
-    const details = fast ? await listFastProcessDetails({ pids: fastPids }) : await listProcessDetails();
+    const snapshot = quitSnapshot || listProcessDetails;
+    const details = fast ? await listFastProcessDetails({ pids: fastPids }) : await snapshot();
     let tree;
     if (fast) {
       const rootCheck = verifyProcessFast(record, details);
@@ -511,18 +512,32 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     }
 
     const sentinel = id === 'bridge' ? ensureSentinel() : { created: false };
-    const targets = [record, ...(record.child ? [record.child] : []), ...(tree.descendants || [])];
+    const targets = [...new Map([...(tree.descendants || []), ...(record.child ? [record.child] : []), record]
+      .map(item => [item.pid, item])).values()];
 
     // TOCTOU：真正发终止信号前，用最新的进程快照再校验一次根/子进程身份。
     const recheckIdentity = async () => {
-      const fresh = await listProcessDetails();
+      const fresh = await snapshot();
       const rootCheck = verifyProcess(record, fresh);
       if (!rootCheck.ok) return { ok: false, reason: `终止前身份复核失败：${rootCheck.reason}` };
       if (record.child) {
         const childCheck = verifyProcess(record.child, fresh);
         if (!childCheck.ok) return { ok: false, reason: `终止前子进程身份复核失败：${childCheck.reason}` };
       }
-      return { ok: true };
+      if (quitSnapshot) {
+        const current = verifyTree(record, fresh, {
+          exeIncludes: def.treeExeIncludes || [], signatures: def.treeSignatures || []
+        });
+        if (!current.ok) return current;
+        const known = new Map(targets.map(t => [t.pid, t]));
+        if (current.descendants.some(t => !verifyProcess(known.get(t.pid), fresh).ok)) {
+          return { ok: false, reason: '退出时进程树发生变化，已取消停止' };
+        }
+        if (record.child && !current.descendants.some(t => t.pid === record.child.pid)) {
+          return { ok: false, reason: '记录中的桥接子进程不属于当前进程树' };
+        }
+      }
+      return { ok: true, fresh };
     };
 
     const beforeKill = fast ? { ok: true } : await recheckIdentity();
@@ -545,8 +560,16 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
       }
     } else {
       await taskkill(record.pid, { force: false, tree: true });
-      for (const target of targets) {
-        if (!(await waitUntilGone(target.pid, stopTimeoutMs / Math.max(1, targets.length)))) alive.push(target);
+      if (quitSnapshot) {
+        // Keep the full grace period for recent work. Otherwise all PIDs share one short wait.
+        const recent = Object.values(busy.signals || {}).some(s => s.exists && s.ageMs <= BUSY_WINDOW_MS);
+        const grace = recent ? stopTimeoutMs : Math.min(900, stopTimeoutMs);
+        await Promise.all(targets.map(t => waitUntilGone(t.pid, grace, 60)));
+        alive.push(...targets.filter(t => isAlive(t.pid)));
+      } else {
+        for (const target of targets) {
+          if (!(await waitUntilGone(target.pid, stopTimeoutMs / Math.max(1, targets.length)))) alive.push(target);
+        }
       }
     }
 
@@ -568,7 +591,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
       }
       // Re-check each surviving descendant immediately before force-killing it.
       // The earlier tree snapshot is not enough: PIDs can be reused between checks.
-      const fresh = await listProcessDetails();
+      const fresh = quitSnapshot ? confirm.fresh : await listProcessDetails();
       for (const target of alive) {
         const check = verifyProcess(target, fresh);
         if (!check.ok) {
@@ -581,8 +604,14 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
         }
       }
       forced = true;
-      for (const target of alive) await taskkill(target.pid, { force: true, tree: true });
-      for (const target of alive) await waitUntilGone(target.pid, fast ? 300 : 5000);
+      if (quitSnapshot) {
+        // The verified root covers all descendants. Don't signal stale PIDs a second time.
+        await taskkill(record.pid, { force: true, tree: true });
+        await Promise.all(alive.map(t => waitUntilGone(t.pid, 1500, 60)));
+      } else {
+        for (const target of alive) await taskkill(target.pid, { force: true, tree: true });
+        for (const target of alive) await waitUntilGone(target.pid, fast ? 300 : 5000);
+      }
     }
 
     const stillAlive = targets.filter((target) => isAlive(target.pid));
@@ -590,8 +619,14 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
       return { ok: false, reason: `仍有进程存活：${stillAlive.map((t) => t.pid).join(',')}`, alive: stillAlive };
     }
 
-    delete state.services[id];
-    saveState(state);
+    // Other services can finish while this one awaits process checks. Commit synchronously.
+    const currentState = loadState();
+    const saved = currentState.services[id];
+    if (saved && (saved.pid !== record.pid || saved.startMs !== record.startMs)) {
+      return { ok: false, reason: '托管记录已改变，保留新记录' };
+    }
+    delete currentState.services[id];
+    saveState(currentState);
     setStoppedByUser(stateDir, id, { now: now(), reason: 'user-stop' });
     if (sentinel.created) {
       writeJson(sentinelMarker, {
@@ -777,32 +812,31 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
   }
 
   async function stopOwnedServices() {
-    const order = ['bridge', 'snowluma'];
-    const results = [];
-    for (const id of order) {
-      const record = loadState().services[id];
-      if (!record) continue;
+    const started = Date.now();
+    // Share only simultaneous requests. Each recheck must take a fresh snapshot.
+    let pending;
+    const quitSnapshot = () => {
+      if (!pending) pending = listProcessDetails().finally(() => { pending = null; });
+      return pending;
+    };
+    const owned = loadState().services;
+    const ids = ['bridge', 'snowluma'].filter(id => owned[id]);
+    const results = await Promise.all(ids.map(async id => {
       try {
-        const result = await stop(id, { force: true, confirmBusy: true, ignoreEnabled: true });
-        results.push({ id, ...result });
-      } catch (error) {
-        results.push({ id, ok: false, reason: error.message });
-      }
-    }
-    return results;
-  }
-
-  async function stopOwnedServicesFast() {
-    return Promise.all(['bridge', 'snowluma'].map(async (id) => {
-      const record = loadState().services[id];
-      if (!record) return { id, ok: true, skipped: 'not-owned' };
-      try {
-        return { id, ...(await stop(id, { force: true, confirmBusy: true, ignoreEnabled: true, fast: true })) };
+        return { id, ...await stop(id, { force: true, confirmBusy: true, ignoreEnabled: true, quitSnapshot }) };
       } catch (error) {
         return { id, ok: false, reason: error.message };
       }
     }));
+    for (const result of results) {
+      if (!result.ok) log('control', `quit ${result.id} failed: ${result.reason}`);
+    }
+    log('control', `quit completed in ${Date.now() - started}ms (${results.filter(r => r.ok).length}/${ids.length})`);
+    return results;
   }
+
+  // Retain the legacy entry point with the same full tree checks.
+  const stopOwnedServicesFast = stopOwnedServices;
 
   const serviceLocks = new Map();
   function withServiceLock(id, fn) {

@@ -2,7 +2,7 @@
  * 自动提取 worker：便宜模型 + 批量 + 退避重试 + 队列上限。
  * 任何异常都被这里吞掉（只记日志/统计），绝不影响桥接主流程。
  */
-import { selectBatch, buildExtractPrompt, validateExtraction, writeExtraction, noteStats, pendingStats, ensureExtractSchema } from './extractor.js';
+import { selectBatch, buildExtractPrompt, validateExtraction, writeExtraction, noteStats, pendingStats, ensureExtractSchema, applyCandidate } from './extractor.js';
 
 const DEFAULTS = {
   batchSize: 30,
@@ -21,29 +21,94 @@ const DEFAULTS = {
 
 export async function callDeepSeek({ apiKey, baseUrl, model, prompt, timeoutMs }) {
   const url = `${String(baseUrl || DEFAULTS.baseUrl).replace(/\/+$/, '')}/chat/completions`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({
-      model,
-      messages: [
-        { role: 'system', content: '你是记忆抽取器，只输出 JSON。' },
-        { role: 'user', content: prompt }
-      ],
-      temperature: 0.1,
-      max_tokens: 800,
-      response_format: { type: 'json_object' },
-      stream: false
-    }),
-    signal: AbortSignal.timeout(Number(timeoutMs) || DEFAULTS.timeoutMs)
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
+  let res;
+  let lastError = null;
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: '你是记忆抽取器，只输出 JSON。' },
+          { role: 'user', content: prompt }
+        ],
+        temperature: 0.1,
+        max_tokens: 800,
+        response_format: { type: 'json_object' },
+        stream: false
+      }),
+      signal: AbortSignal.timeout(Number(timeoutMs) || DEFAULTS.timeoutMs)
+    });
+    if (res.ok) break;
+    const detail = (await res.text().catch(() => '')).slice(0, 200);
+    lastError = new Error(`HTTP ${res.status}: ${detail}`);
+    if (![429, 500, 502, 503, 504].includes(res.status) || attempt === 4) throw lastError;
+    await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+  }
+  if (!res || !res.ok) throw lastError || new Error('记忆抽取请求失败');
   const json = await res.json();
   const content = json?.choices?.[0]?.message?.content || '{}';
   const usage = json?.usage || {};
   let parsed;
   try { parsed = JSON.parse(content); } catch { throw new Error('模型返回不是合法 JSON'); }
   return { parsed, raw: content, usage: { prompt: Number(usage.prompt_tokens) || 0, completion: Number(usage.completion_tokens) || 0 } };
+}
+
+function effectiveConfidence(row, sourceCount) {
+  let value = Number(row.confidence) || 0;
+  const evidence = Number(row.evidence_count) || 0;
+  const selfStated = Number(row.self_stated) === 1;
+  const isEvent = String(row.kind) === 'event';
+  if (selfStated) value += 0.03;
+  if (evidence >= 2) value += 0.03;
+  if (evidence >= 3) value += 0.03;
+  if (Number(sourceCount) >= 2) value += 0.02;
+  if (!isEvent && String(row.conv_key || '').startsWith('group:') && !selfStated) value -= 0.05;
+  return Math.min(0.99, Math.max(0, value));
+}
+
+function autoReviewSafeFacts({ db, cfg, batch = null, log }) {
+  const review = cfg.autoReview && typeof cfg.autoReview === 'object' ? cfg.autoReview : {};
+  if (review.enabled !== true) return 0;
+  const minConfidence = Math.min(1, Math.max(0, Number(review.minConfidence ?? 0.55) || 0.55));
+  const configuredMax = Number(review.maxPerDay);
+  const limited = Number.isFinite(configuredMax) && configuredMax > 0;
+  const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+  const used = limited
+    ? Number(db.prepare("SELECT COUNT(*) c FROM memory_candidates WHERE status='applied' AND reason LIKE 'auto-review%' AND created_at>=?").get(dayStart.getTime())?.c || 0)
+    : 0;
+  let remaining = limited ? Math.max(0, configuredMax - used) : Infinity;
+  if (remaining <= 0) return 0;
+  const rows = batch
+    ? db.prepare(`SELECT id, kind, status, confidence, scope, conv_key, batch_key, quality, reason, source_type, evidence_count, self_stated
+      FROM memory_candidates WHERE batch_key=? AND status='pending' AND kind IN ('fact','event') ORDER BY id ASC`).all(batch.batchKey)
+    : db.prepare(`SELECT id, kind, status, confidence, scope, conv_key, batch_key, quality, reason, source_type, evidence_count, self_stated
+      FROM memory_candidates WHERE status='pending' AND kind IN ('fact','event') ORDER BY id ASC LIMIT 200`).all();
+  let applied = 0;
+  for (const row of rows) {
+    if (remaining <= 0) break;
+    const quality = String(row.quality || '');
+    if (row.reason) continue;
+    if (!/\bvalid\b/.test(quality) || /privacy_risk|ops_event|over_inference|uncertain|misattribution|expired_event/.test(quality)) continue;
+    const conv = String(row.conv_key || '');
+    if (!conv.startsWith('private:') && !conv.startsWith('group:')) continue;
+    if (String(row.scope || '') === 'global') continue;
+    if (String(row.source_type || '') !== 'auto') continue;
+    const sourceCount = Number(db.prepare('SELECT COUNT(*) c FROM messages WHERE batch_key=?').get(row.batch_key)?.c || 0);
+    if (!sourceCount) continue;
+    const confidence = effectiveConfidence(row, sourceCount);
+    if (confidence < minConfidence) continue;
+    try {
+      applyCandidate(db, row.id, { reason: `auto-review: effective=${confidence.toFixed(2)} base=${Number(row.confidence).toFixed(2)}` });
+      applied += 1;
+      remaining -= 1;
+    } catch (error) {
+      log(`[memory-auto-review] #${row.id} 跳过：${error?.message ?? error}`);
+    }
+  }
+  if (applied) log(`[memory-auto-review] 自动采纳 ${applied} 条高可信记忆（事实+事件，阈值 ${minConfidence}，${limited ? `每日上限 ${configuredMax}` : '无每日上限'}）`);
+  return applied;
 }
 
 export async function runExtractionCycle({ db, callModel, config = {}, log = () => {} }) {
@@ -64,6 +129,7 @@ export async function runExtractionCycle({ db, callModel, config = {}, log = () 
     const lastMessageAt = Number(batch.rows[batch.rows.length - 1]?.sent_at) || Date.now();
     const validated = validateExtraction(parsed, { convKey: batch.convKey, defaultHappenedAt: lastMessageAt });
     const { written, duplicates } = writeExtraction(db, batch, validated, { observeOnly: cfg.observeOnly });
+    const autoApplied = autoReviewSafeFacts({ db, cfg, batch, log });
     noteStats(db, {
       batches: 1, messages: batch.rows.length,
       facts: validated.facts.length, events: validated.events.length,
@@ -71,7 +137,7 @@ export async function runExtractionCycle({ db, callModel, config = {}, log = () 
       promptTokens: usage.prompt, completionTokens: usage.completion
     });
     log(`[memory-extract] ${batch.convKey} ${batch.rows.length} 条 → 候选 ${written}（重复 ${duplicates}，非法 ${validated.errors.length}）`);
-    return { ok: true, written, duplicates, invalid: validated.errors.length, usage };
+    return { ok: true, written, duplicates, autoApplied, invalid: validated.errors.length, usage };
   } catch (error) {
     // 失败：消息保持未抽取，记一次错误；批次状态落库便于观察
     const key = batch.batchKey;
@@ -98,8 +164,14 @@ export async function runExtractionCycle({ db, callModel, config = {}, log = () 
 }
 
 /** 常驻 worker：按消息量或空闲时长触发；失败按指数退避 */
+export function reviewPendingAutoSafe({ db, config = {}, log = () => {} }) {
+  const cfg = { ...DEFAULTS, ...config };
+  return autoReviewSafeFacts({ db, cfg, log });
+}
+
 export function startMemoryExtractionWorker({ db, callModel, config = {}, log = () => {} }) {
   const cfg = { ...DEFAULTS, ...config };
+  try { autoReviewSafeFacts({ db, cfg, log }); } catch (error) { log(`[memory-auto-review] 启动扫描失败：${error?.message ?? error}`); }
   let running = false;
   let backoffMs = 0;
   let timer = null;

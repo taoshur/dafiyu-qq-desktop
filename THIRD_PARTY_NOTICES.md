@@ -92,7 +92,18 @@ upstream `LICENSE` and the respective projects' licenses before use.
 - This repository does not bundle DSH; it is an external application.
 - Refer to the upstream repository/package licenses.
 
-## Electron / electron-builder
+## Windows Rust manager
+
+The 2.1.0 standard installer contains the Rust/Tauri desktop application and
+a separate native Node module for QQ Bridge. The module interoperates with the
+official SnowLuma 2.4.0 runtime through its supported interfaces. SnowLuma
+itself is distributed unmodified. Rust dependency versions are recorded in
+rust-manager/Cargo.lock and rust-manager/core/Cargo.lock. Node package versions
+are recorded in vendor/qq-bridge/package-lock.json. The standard installer
+uses the Microsoft WebView2 Bootstrapper and offers an optional download of
+DeepSeek Harness. Neither the full WebView2 runtime nor DSH is embedded in it.
+
+## Legacy development tools (Electron / electron-builder)
 
 - Electron: MIT
 - electron-builder: MIT

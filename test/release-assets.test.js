@@ -53,3 +53,24 @@ test('manager checks public model requirements without requiring private RVC wei
   assert.deepEqual(status().missing, []);
   assert.equal(status().state, 'ready');
 });
+
+test('Rust release versions, bridge template and standard installer agree', () => {
+  const app = require('../package.json');
+  const tauri = require('../rust-manager/tauri.conf.json');
+  const bundled = require('../vendor/qq-bridge/package.json');
+  const config = require('../vendor/qq-bridge/config.example.json');
+  assert.equal(app.version, tauri.version);
+  assert.equal(require('../package-lock.json').packages[''].version, tauri.version);
+  for (const file of ['Cargo.toml', 'core/Cargo.toml']) {
+    const raw = fs.readFileSync(path.join(base, 'rust-manager', file), 'utf8');
+    assert.equal(/^version\s*=\s*"([^"]+)"/m.exec(raw)?.[1], tauri.version);
+  }
+  const nsis = fs.readFileSync(path.join(base, 'rust-manager/installer.nsi'), 'utf8');
+  assert.ok(nsis.includes('VIProductVersion "' + tauri.version + '.0"'));
+  assert.equal(require('../vendor/qq-bridge/package-lock.json').packages[''].version, bundled.version);
+  assert.equal(require('../src/main/install-catalog').catalogFor('bridge').version, 'v' + bundled.version);
+  assert.equal(config.ownerQQ, null);
+  assert.equal(config.socialV2.fastPath.apiKey, '');
+  assert.equal(config.snowluma.accessToken, '');
+  assert.equal(config.dsh.authToken, '');
+});

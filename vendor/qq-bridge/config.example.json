@@ -106,6 +106,14 @@
     "longGapMaxMs": 10000
   },
   "socialV2": {
+    "fastPath": {
+      "enabled": true,
+      "apiKey": "",
+      "baseUrl": "https://api.deepseek.com",
+      "model": "deepseek-chat",
+      "maxCharsPrivate": 160,
+      "maxChars": 120
+    },
     "enabled": true,
     "autoReplyCheckMs": 30000,
     "agentPreset": "qq-chat-v2",

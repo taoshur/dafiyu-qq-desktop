@@ -33,12 +33,16 @@ const profiles = {
 };
 let drawing = false;
 
-export async function drawLocally(settings, prompt, maxBytes, { referencePath, selfDesign, style, aspect, defaultPortrait = false } = {}) {
+export async function drawLocally(settings, prompt, maxBytes, { referencePath, referenceImage, selfDesign, style, aspect, defaultPortrait = false } = {}) {
   if (!path.isAbsolute(settings.installDir ?? '')) {
     throw new Error('请在 socialV2.imageGen.installDir 填写本地画画目录的绝对路径');
   }
   if (referencePath && (settings.model !== 'z-image-turbo' || !path.isAbsolute(referencePath))) {
     throw new Error('自画像需要有效的本机参考图和 Z-Image-Turbo');
+  }
+  if (referenceImage && (referencePath || settings.model !== 'z-image-turbo' ||
+      !Buffer.isBuffer(referenceImage) || referenceImage.length < 24 || referenceImage.toString('hex', 0, 8) !== '89504e470d0a1a0a')) {
+    throw new Error('沿用上一张图需要有效的本机 PNG 和 Z-Image-Turbo');
   }
   if ((selfDesign || aspect != null) && settings.model !== 'z-image-turbo') {
     throw new Error('角色重绘和画幅选择需要本机 Z-Image-Turbo');
@@ -62,8 +66,9 @@ export async function drawLocally(settings, prompt, maxBytes, { referencePath, s
     const required = [executable, ...modelPaths.map(([, file]) => path.join(cwd, file))];
     if (referencePath) required.push(referencePath);
     const size = referencePath ? ['640', '896'] : profile.size;
-    const [width, height] = defaultPortrait ? ['576', '864'] : (aspect == null ? size : DRAW_ASPECTS[aspect]);
-    const referenceArgs = referencePath ? ['--init-img', referencePath, '--strength', '0.70'] : [];
+    const [width, height] = referenceImage
+      ? (aspect == null ? [referenceImage.readUInt32BE(16), referenceImage.readUInt32BE(20)].map(String) : DRAW_ASPECTS[aspect])
+      : defaultPortrait ? ['576', '864'] : (aspect == null ? size : DRAW_ASPECTS[aspect]);
     const styleArgs = style === 'anime' ? ['--lora-model-dir', path.dirname(ANIME_LORA_FILE)] : [];
     const scenePrompt = selfDesign ? selfDesignPrompt + prompt : prompt;
     const renderedPrompt = style === 'anime'
@@ -80,6 +85,9 @@ export async function drawLocally(settings, prompt, maxBytes, { referencePath, s
     temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'dafiyu-draw-'));
     const output = path.join(temporary, 'drawing.png');
     const promptFile = path.join(temporary, 'prompt.txt');
+    const inputFile = referenceImage ? path.join(temporary, 'reference.png') : referencePath;
+    if (referenceImage) await fs.writeFile(inputFile, referenceImage);
+    const referenceArgs = inputFile ? ['--init-img', inputFile, '--strength', referenceImage ? '0.55' : '0.70'] : [];
     await fs.writeFile(promptFile, renderedPrompt, 'utf8');
     try {
       await run(executable, [
@@ -89,7 +97,7 @@ export async function drawLocally(settings, prompt, maxBytes, { referencePath, s
         ...profile.options,
         ...(defaultPortrait ? ['--flash-attn', 'auto,diffusion=off'] : [])
       ], {
-        cwd, timeout: defaultPortrait ? 300000 : 135000, maxBuffer: 1024 * 1024, windowsHide: true
+        cwd, timeout: defaultPortrait || referenceImage ? 300000 : 135000, maxBuffer: 1024 * 1024, windowsHide: true
       });
     } catch (error) {
       throw new Error(error.killed ? '本地画画超时' : '本地画画程序运行失败', { cause: error });
@@ -98,7 +106,7 @@ export async function drawLocally(settings, prompt, maxBytes, { referencePath, s
     return await fs.readFile(output);
   } finally {
     if (temporary) {
-      for (const filename of ['drawing.png', 'prompt.txt']) {
+      for (const filename of ['drawing.png', 'prompt.txt', 'reference.png']) {
         await fs.unlink(path.join(temporary, filename)).catch(() => {});
       }
       await fs.rmdir(temporary).catch(() => {});

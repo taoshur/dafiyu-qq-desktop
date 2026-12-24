@@ -571,15 +571,119 @@ function showModal({ title, body, confirmText = '确认', danger = false, onConf
   });
 }
 
-async function refreshControl() {
+// Rust reads ports, process owners and health endpoints without the scheduled-task probes.
+const serviceWatch = { timer: null, request: null, again: false, revision: 0, extras: null, extrasAt: 0 };
+function servicesVisible() {
+  return Boolean(api.serviceSnapshot && state.page === 'services' && !document.hidden);
+}
+
+function serviceViewKey() {
+  const snap = state.snap;
+  return JSON.stringify([state.error, snap?.services, snap?.plan, snap?.qq?.label, state.control,
+    state.watchdog?.verdict, state.watchdog?.hint, state.startupStatus]);
+}
+
+function serviceCheckedAt() {
+  return state.snap?.at ? new Date(state.snap.at).toLocaleTimeString('zh-CN', { hour12: false }) : '检查中…';
+}
+
+function refreshServiceNotices(force) {
+  if (serviceWatch.extras || (!force && Date.now() - serviceWatch.extrasAt < 18000)) return;
+  serviceWatch.extrasAt = Date.now();
+  serviceWatch.extras = Promise.all([
+    api.watchdogStatus().catch(() => null), api.startupStatus().catch(() => null)
+  ]).then(([watchdog, startup]) => {
+    if (!servicesVisible()) { serviceWatch.extrasAt = 0; return; }
+    const before = serviceViewKey();
+    state.watchdog = watchdog;
+    state.startupStatus = startup;
+    if (before !== serviceViewKey()) render();
+  }).finally(() => { serviceWatch.extras = null; });
+}
+
+function refreshServices() {
+  clearTimeout(serviceWatch.timer);
+  if (!servicesVisible()) return;
+  if (serviceWatch.request) {
+    serviceWatch.again = true;
+    return serviceWatch.request;
+  }
+  serviceWatch.request = (async () => {
+    do {
+      serviceWatch.again = false;
+      const revision = serviceWatch.revision;
+      try {
+        const [snapshot, control] = await Promise.all([api.serviceSnapshot(), api.controlState().catch(() => null)]);
+        if (revision !== serviceWatch.revision || !servicesVisible()) continue;
+        const before = serviceViewKey();
+        state.snap = snapshot;
+        if (control) state.control = control;
+        state.error = null;
+        if (before !== serviceViewKey()) render();
+        else {
+          const clock = $('service-checked');
+          if (clock) clock.textContent = serviceCheckedAt();
+        }
+      } catch (error) {
+        if (revision !== serviceWatch.revision || !servicesVisible()) continue;
+        const message = `无法读取运行状态：${error.message}`;
+        if (state.error !== message) { state.error = message; render(); }
+      }
+    } while (serviceWatch.again && servicesVisible());
+  })().finally(() => {
+    serviceWatch.request = null;
+    if (!servicesVisible()) return;
+    const starting = state.serviceAction || state.snap?.services?.some(item => item.state === 'starting');
+    serviceWatch.timer = setTimeout(refreshServices, starting ? 900 : 2000);
+  });
+  return serviceWatch.request;
+}
+
+function syncServiceWatch() {
+  if (!api.serviceSnapshot) return;
+  serviceWatch.revision++;
+  clearTimeout(serviceWatch.timer);
+  if (servicesVisible()) {
+    serviceWatch.timer = setTimeout(() => {
+      if (!servicesVisible()) return;
+      refreshServices();
+      refreshServiceNotices(false);
+    }, 0);
+  }
+}
+
+async function runServiceAction(id, label, action) {
+  if (!api.serviceSnapshot) return action();
+  if (state.serviceAction) throw new Error('请等待当前操作完成');
+  state.serviceAction = { id, label };
+  if (servicesVisible()) render();
   try {
-    state.control = await api.controlState();
+    return await action();
+  } finally {
+    // Discard any probe that began before the control command completed.
+    serviceWatch.revision++;
+    state.serviceAction = null;
+    if (servicesVisible()) {
+      render();
+      // Successful operations refresh immediately. Also cover failure and confirmation paths.
+      clearTimeout(serviceWatch.timer);
+      serviceWatch.timer = setTimeout(refreshServices, 0);
+    }
+  }
+}
+
+async function refreshControl() {
+  const revision = serviceWatch.revision;
+  try {
+    const control = await api.controlState();
+    if (revision === serviceWatch.revision || !servicesVisible()) state.control = control;
   } catch {
     /* 控制状态读取失败不影响只读展示 */
   }
 }
 
 async function refreshAll() {
+  if (servicesVisible()) return refreshServices();
   await refresh(false);
   await refreshControl();
   render();
@@ -589,7 +693,7 @@ async function startService(id, env = {}) {
   if (!state.control.enabled) { toast('真实控制未启用：请先在服务页开启'); return; }
   toast('正在启动，等待健康检查…');
   try {
-    const result = await api.controlStart(id, env);
+    const result = await runServiceAction(id, '正在启动…', () => api.controlStart(id, env));
     if (result.ok) {
       toast(result.starting ? result.reason : `已启动 ${id}（PID ${result.record.pid}）`);
     } else {
@@ -603,7 +707,7 @@ async function startService(id, env = {}) {
 
 async function stopService(id, { force = false, thenStart = false, confirmBusy = false } = {}) {
   try {
-    const result = await api.controlStop(id, force, confirmBusy);
+    const result = await runServiceAction(id, '正在停止…', () => api.controlStop(id, force, confirmBusy));
     if (result.ok) {
       toast(`已停止 ${id}${result.forced ? '（强制结束）' : ''}${result.sentinel ? '；已保留 watchdog 哨兵，避免被自动拉起' : ''}`);
       await refreshAll();
@@ -687,7 +791,7 @@ async function startAllServices() {
   if (!targets.length) { toast('没有需要启动的服务'); return; }
   for (const item of targets) {
     try {
-      const result = await api.controlStart(item.id);
+      const result = await runServiceAction(item.id, '正在启动…', () => api.controlStart(item.id));
       if (!result.ok && !result.starting) {
         toast(`${item.name} 启动失败：${result.reason || '未知错误'}`);
         break;
@@ -770,7 +874,7 @@ function askOriginalLaunch() {
     confirmText: '启动',
     onConfirm: async () => {
       try {
-        const result = await api.controlStartOriginal();
+        const result = await runServiceAction('bridge', '正在启动…', () => api.controlStartOriginal());
         toast(result.ok ? '已通过原启动器启动（本软件不接管停止）' : `启动失败：${result.reason}`);
       } catch (error) {
         toast(`启动失败：${error.message}`);
@@ -1619,15 +1723,29 @@ function isFormInteractionActive() {
 }
 
 async function refresh(showSpin = true) {
+  if (servicesVisible()) {
+    if (showSpin) $('refresh-btn').classList.add('is-spinning');
+    try {
+      refreshServiceNotices(showSpin);
+      await refreshServices();
+    } finally {
+      if (showSpin) $('refresh-btn').classList.remove('is-spinning');
+    }
+    return;
+  }
+  const revision = serviceWatch.revision;
   if (state.busy) return;
   state.busy = true;
   const firstSnapshot = !state.snap;
   if (showSpin) $('refresh-btn').classList.add('is-spinning');
   try {
     try {
-      state.snap = await api.snapshot();
+      const snapshot = await api.snapshot();
+      if (revision !== serviceWatch.revision && state.snap) return;
+      state.snap = snapshot;
       state.error = null;
     } catch (error) {
+      if (revision !== serviceWatch.revision && state.snap) return;
       state.error = `无法读取运行状态：${error.message}`;
     }
     if (firstSnapshot) render();
@@ -2431,6 +2549,7 @@ async function openPage(page) {
     window.scrollTo(0, 0);
   }
   state.page = page;
+  if (page === 'services' || previous === 'services') syncServiceWatch();
   if (previous === 'embed' && page !== 'embed') {
     try { await api.embedHide(); } catch { /* ignore */ }
   }
@@ -2470,6 +2589,8 @@ async function openPage(page) {
 }
 
 function bind() {
+  document.addEventListener('visibilitychange', syncServiceWatch);
+  window.addEventListener('focus', syncServiceWatch);
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => openPage(btn.dataset.page));
   });

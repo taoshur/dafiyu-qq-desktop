@@ -7,7 +7,7 @@ const path = require('node:path');
 const QQ_BRIDGE = Object.freeze({
   id: 'bridge',
   name: 'qq-bridge',
-  version: 'v0.2.0-r4-custom.9',
+  version: 'v0.2.0-r4-custom.10',
   kind: 'bundled-source',
   bundled: true,
   url: null,

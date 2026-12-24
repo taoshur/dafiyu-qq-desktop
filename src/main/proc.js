@@ -1,5 +1,6 @@
 'use strict';
 
+const path = require('node:path').win32;
 const { execFile } = require('node:child_process');
 
 // 通过 CIM 读取进程的 PID / 启动时间 / 可执行路径 / 命令行，用于防止 PID 复用误杀。
@@ -12,7 +13,8 @@ const PROCESS_SELECT = [
 const PROCESS_SCRIPT = `Get-CimInstance Win32_Process | ${PROCESS_SELECT}`;
 
 function runPowershell(script, timeoutMs = 30000) {
-  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  // Windows PowerShell defaults to the console code page. execFile decodes UTF-8.
+  const encoded = Buffer.from('[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' + script, 'utf16le').toString('base64');
   return new Promise((resolve, reject) => {
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
       windowsHide: true,
@@ -197,6 +199,26 @@ function collectTree(details, rootPid) {
  * 整树归属校验：根进程必须匹配记录；每个后代都必须命中允许的可执行文件或命令行特征。
  * 任何一个后代无法证明属于该服务时，返回 ok=false，调用方必须拒绝停止。
  */
+function isSnowWorker(record, root, child, details, signatures) {
+  // Only the bundled node.exe or its verified updater child may own a worker.
+  if (!signatures.includes('index.mjs') || !record.exe || !(record.startMs > 0) ||
+      !samePath(record.exe, root.exe) || path.basename(root.exe).toLowerCase() !== 'node.exe' ||
+      !commandMatchesSignature(root.cmdline, 'index.mjs') || !(root.startMs > 0)) return false;
+  const dir = path.dirname(root.exe);
+  const exe = path.join(dir, 'snow-gateway.exe');
+  if (!path.isAbsolute(exe) || !samePath(child.exe, exe) ||
+      String(child.name).toLowerCase() !== 'snow-gateway.exe' ||
+      ![exe.toLowerCase(), '"' + exe.toLowerCase() + '"'].includes(String(child.cmdline).trim().toLowerCase())) return false;
+  const parent = details.find(p => p.pid === child.parentPid);
+  if (!parent || !(parent.startMs >= root.startMs) || !(child.startMs >= parent.startMs) ||
+      !samePath(parent.exe, root.exe)) return false;
+  if (parent.pid === root.pid) return true;
+  if (parent.parentPid !== root.pid) return false;
+  const launch = String(parent.cmdline || '').trim().match(/^(?:"([^"]+)"|(\S+))\s+(?:"([^"]+)"|(\S+))$/);
+  return !!launch && samePath(launch[1] || launch[2], root.exe) &&
+    samePath(launch[3] || launch[4], path.join(dir, 'index.mjs'));
+}
+
 function verifyTree(record, details, { exeIncludes = [], signatures = [] } = {}) {
   const rootCheck = verifyProcess(record, details);
   if (!rootCheck.ok) return { ok: false, rootOk: false, reason: rootCheck.reason, descendants: [] };
@@ -208,7 +230,10 @@ function verifyTree(record, details, { exeIncludes = [], signatures = [] } = {})
     // Windows 控制台宿主 conhost 是 Node 子进程自动派生的，不属于业务子进程。
     const consoleHost = String(child.name || '').toLowerCase() === 'conhost.exe';
     // 有特征串时只认特征串（防止“同是 node.exe 的无关子进程”混进来）；没有特征串时才退回 exe 匹配。
-    const allowed = consoleHost || (signatures.length ? sigOk : exeOk);
+    const worker = String(child.name).toLowerCase() === 'snow-gateway.exe' ||
+      path.basename(child.exe || '').toLowerCase() === 'snow-gateway.exe';
+    const allowed = worker ? isSnowWorker(record, rootCheck.found, child, details, signatures)
+      : consoleHost || (signatures.length ? sigOk : exeOk);
     if (!allowed) unknown.push({ pid: child.pid, name: child.name, exe: child.exe, cmdline: child.cmdline });
   }
   if (unknown.length) {

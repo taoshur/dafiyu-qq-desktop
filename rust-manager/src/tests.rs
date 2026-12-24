@@ -1,0 +1,242 @@
+use super::*;
+struct Fixture {
+    dir: PathBuf,
+    ctx: Context,
+}
+static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+impl Fixture {
+    fn new() -> Self {
+        let dir = env::temp_dir().join(format!(
+            "dafiyu-unit-{}-{}-{}",
+            std::process::id(),
+            now(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+        let ctx = Context::new(dir.clone(), dir.clone(), false, false, true).unwrap();
+        system::fixture(&ctx).unwrap();
+        Self { dir, ctx }
+    }
+    fn call(&self, key: &str, p: Value) -> Value {
+        self.ctx.run(key, p).unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if self.dir.parent() == Some(env::temp_dir().as_path())
+            && self
+                .dir
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("dafiyu-unit-")
+        {
+            fs::remove_dir_all(&self.dir).unwrap();
+        }
+    }
+}
+#[test]
+fn unknown_and_internal_channels_are_not_public() {
+    let t = Fixture::new();
+    assert_eq!(include_str!("../channels.tmp").lines().count(), 101);
+    for key in [
+        "@migration-record",
+        "@recover",
+        "@stopOwned",
+        "@startup",
+        "exec",
+        "unknown",
+        "update:check",
+        "update:download",
+        "update:status",
+        "component:check",
+        "component:update",
+    ] {
+        assert!(t.ctx.run(key, json!({})).is_err());
+    }
+}
+#[test]
+fn migration_only_allows_install_and_reuse() {
+    let t = Fixture::new();
+    for action in ["upgrade", "upgrade-now", "rollback", ""] {
+        let error = t.ctx.run("migration:apply", json!({"action": action})).unwrap_err();
+        assert!(error.to_string().contains("原样接入"));
+    }
+}
+#[test]
+fn old_manager_forces_read_only() {
+    let t = Fixture::new();
+    let ctx = Context::new(t.dir.clone(), t.dir.clone(), true, true, false).unwrap();
+    assert_eq!(ctx.run("app:info", Value::Null).unwrap()["safeMode"], true);
+    for key in [
+        "migration:apply",
+        "control:set-enabled",
+        "settings:save",
+        "memory:confirmed-create",
+        "singing:generate",
+        "douyin:run",
+        "diary:set-enabled",
+        "backups:create",
+    ] {
+        assert!(ctx.run(key, json!({"enabled":true})).is_err());
+    }
+    assert!(!t.dir.join("config/pre-rust-v2.bak").exists());
+}
+#[test]
+fn same_pid_is_not_ownership() {
+    let p = health::Proc {
+        process_id: 99,
+        parent_process_id: 42,
+        name: "node.exe".into(),
+        executable_path: Some("C:\\工具\\node.exe".into()),
+        command_line: Some("node index.mjs".into()),
+        creation_date: Some("20261224100000.000000+480".into()),
+    };
+    let mut r =
+        json!({"pid":99,"parentPid":42,"startMs":p.start(),"exe":p.path(),"signature":"index.mjs"});
+    assert!(p.matches(&r));
+    assert!(!p.sig("dex.mjs"));
+    r["parentPid"] = json!(19);
+    assert!(!p.matches(&r));
+    r["parentPid"] = json!(42);
+    r["startMs"] = json!(p.start() - 1001);
+    assert!(!p.matches(&r));
+}
+#[test]
+fn log_redaction_and_limits() {
+    let t = Fixture::new();
+    assert!(!files::redact("Authorization: Bearer fixture").contains("fixture"));
+    for count in [0, 501, -1] {
+        assert!(t
+            .ctx
+            .run("logs:tail", json!({"source":"bridge","lines":count}))
+            .is_err());
+    }
+    assert!(!t
+        .call("logs:tail", json!({"source":"bridge","lines":2}))
+        .to_string()
+        .contains("private-test"));
+}
+#[test]
+fn config_does_not_reveal_or_erase_key() {
+    let t = Fixture::new();
+    let file = t.dir.join("test-bridge/config.json");
+    for k in ["secret-for-test", ""] {
+        let out = t.call(
+            "chat-settings:save",
+            json!({"enabled":true,"apiKey":k,"baseUrl":"https://example.com/v1/chat/completions"}),
+        );
+        assert_eq!(out["hasApiKey"], true);
+        assert!(!out.to_string().contains("secret-for-test"));
+    }
+    assert_eq!(
+        config::read(&file).unwrap()["socialV2"]["fastPath"]["apiKey"],
+        "secret-for-test"
+    );
+    assert!(!t
+        .call("config:summary", Value::Null)
+        .to_string()
+        .contains("secret-for-test"));
+    fs::write(&file, b"{bad").unwrap();
+    assert!(t.ctx.run("friend-settings:save", json!({})).is_err());
+    assert_eq!(fs::read(file).unwrap(), b"{bad");
+}
+#[test]
+fn migration_and_invalid_import() {
+    let t = Fixture::new();
+    let file = t.dir.join("config/config.json");
+    let data = fs::read(&file).unwrap();
+    t.call("settings:save", json!({"theme":"auto","ownerTitle":"测试"}));
+    assert_eq!(
+        fs::read(t.dir.join("config/pre-rust-v2.bak")).unwrap(),
+        data
+    );
+    let import = t.dir.join("settings.json");
+    config::save(&import,&json!({"format":"dafiyu-config","formatVersion":1,"settings":{"theme":"light","apiKey":"no","autoRecovery":true}})).unwrap();
+    let out = t.call("data:config-preview", json!({"path":import}));
+    assert_eq!(out["diff"].as_array().unwrap().len(), 2);
+    assert!(out["imported"]["apiKey"].is_null());
+    assert_eq!(t.ctx.settings()["autoRecovery"], false);
+    t.call("data:config-import", json!({"path":import}));
+    assert_eq!(t.ctx.settings()["autoRecovery"], true);
+    assert_eq!(config::load(&file)["preserve"], "yes");
+    assert!(t
+        .ctx
+        .run("settings:save", json!({"dshExe":"not-absolute"}))
+        .is_err());
+}
+#[test]
+fn custom_and_test_dbs_are_separate() {
+    let t = Fixture::new();
+    assert_eq!(
+        t.call("memory:status", json!({"mode":"test"}))["exists"],
+        false
+    );
+    assert_eq!(
+        t.call("memory:list", json!({"type":"facts","q":"%_"}))["total"],
+        1
+    );
+    assert_eq!(
+        t.call("memory:list", json!({"type":"facts","q":"%' OR 1=1 --"}))["total"],
+        0
+    );
+    assert_eq!(
+        t.call(
+            "memory:list",
+            json!({"type":"facts","dateFrom":"2020-01-01"})
+        )["total"],
+        0
+    );
+    assert_eq!(
+        t.call("memory:status", json!({"quick":true}))["counts"]["messages"],
+        1
+    );
+    assert_eq!(
+        t.call("memory:candidate", json!({"id":1}))["evidence"][0]["text"],
+        "你好"
+    );
+}
+#[test]
+fn backup_rejects_escape_and_damaged_manifest() {
+    let t = Fixture::new();
+    let backup = t.call("backups:create", json!({}));
+    let dir = PathBuf::from(txt(&backup["dir"]));
+    assert_eq!(t.call("backups:verify", backup.clone())["ok"], true);
+    config::save(
+        &dir.join("manifest.json"),
+        &json!({"files":[{"path":"../config.json"}]}),
+    )
+    .unwrap();
+    assert_eq!(t.call("backups:verify", backup.clone())["ok"], false);
+    assert!(t.ctx.run("backups:restore-drill", backup).is_err());
+}
+#[test]
+fn tasks_cannot_modify_machine_in_fixture() {
+    let t = Fixture::new();
+    assert!(t
+        .ctx
+        .run("autostart:register", json!({"confirm":true}))
+        .is_err());
+    assert_eq!(
+        t.call("control:stop", json!({"id":"snowluma"}))["ok"],
+        false
+    );
+    assert_eq!(
+        t.call("services:action", json!({"id":"bridge","action":"start"}))["simulated"],
+        true
+    );
+}
+#[test]
+fn allowed_ui_origins() {
+    for url in [
+        "http://127.0.0.1:3100",
+        "http://tauri.localhost.evil.invalid",
+        "https://localhost",
+        "file:///etc/hosts",
+    ] {
+        assert!(!desktop::local(&tauri::Url::parse(url).unwrap()));
+    }
+    assert!(desktop::local(
+        &tauri::Url::parse("http://tauri.localhost/index.html").unwrap()
+    ));
+}

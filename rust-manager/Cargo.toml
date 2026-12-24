@@ -1,0 +1,32 @@
+[package]
+name = "dafiyu-rs"
+version = "2.1.0"
+edition = "2021"
+build = "build.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon","unstable","image-ico"] }
+tauri-plugin-single-instance = "2"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper","Win32_Networking_WinSock","Win32_System_Threading","Win32_System_Diagnostics_ToolHelp","Win32_System_DataExchange","Win32_Security_Cryptography","Win32_System_Memory","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Storage_FileSystem","Win32_System_Diagnostics_Debug"] }
+rfd = "0.15"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled","backup"] }
+
+sha2 = "0.10"
+ureq = {version="3",default-features=false,features=["json"]}
+anyhow = "1"
+chrono = "0.4"
+wmi = "0.18"
+webview2-com = "0.39"
+windows = {version = "0.62", features = ["Win32_Foundation","Win32_System_TaskScheduler","Win32_System_Com","Win32_System_Variant","Win32_System_Ole"]}
+arboard = { version="3", default-features=false }
+[profile.release]
+strip = true
+opt-level = "s"
+codegen-units = 8
+panic = "abort"

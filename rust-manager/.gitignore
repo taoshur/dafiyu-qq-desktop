@@ -1,0 +1,7 @@
+/target
+/ui
+/stage
+/gen
+/*.log
+/*.ico
+*.tmp

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openMemoryDb } from './db.js';
 import { ingestMessage, ensureExtractSchema } from './extractor.js';
-import { startMemoryExtractionWorker, callDeepSeek } from './worker.js';
+import { startMemoryExtractionWorker, callDeepSeek, reviewPendingAutoSafe } from './worker.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -25,6 +25,13 @@ function memoryConf() {
 export function initMemoryHook({ config, log } = {}) {
   if (config) globalThis.__MEMORY_CONF__ = config;
   if (log) logFn = log;
+  try {
+    if (config?.autoReview?.enabled === true) {
+      reviewPendingAutoSafe({ db: getMemoryDb(), config, log: logFn });
+    }
+  } catch (error) {
+    try { logFn(`[memory-auto-review] 启动扫描失败：${error?.message ?? error}`); } catch { /* ignore */ }
+  }
 }
 
 export function getMemoryDb() {
@@ -93,6 +100,8 @@ function startWorkerIfNeeded(d, cfg) {
       maxWaitMinutes: cfg.maxWaitMinutes ?? 120,
       intervalMs: cfg.intervalMs ?? 60000,
       observeOnly: cfg.observeOnly !== false,
+      ownerQQ: cfg.ownerQQ,
+      autoReview: cfg.autoReview,
       model: cfg.model || fp.model || 'deepseek-chat'
     },
     log: (m) => { try { logFn(m); } catch {} }

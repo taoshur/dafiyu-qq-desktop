@@ -1921,7 +1921,7 @@ if (cfg.socialV2?.tools?.draw !== false) {
     ? '用户要二次元或日系动漫插画时传 style="anime"，提示词写清画面、镜头和光线。预览时确认画风也符合要求。'
     : '';
   const selfPortraitHint = selfReferenceAvailable
-    ? '画自己时，保留原图Q版姿态用 reference="self"。正常比例、换装、动作场景或生活近景用 reference="self-design"，按大肥鱼的角色特征重画。横幅动作或壁纸用 aspect="landscape"，竖幅立绘或自拍用 aspect="portrait"。鲸尾露出时只画一条，核对尾根连接与人物轮廓。'
+    ? '画自己时，保留原图Q版姿态用 reference="self"。正常比例、换装、动作场景或生活近景用 reference="self-design"，按大肥鱼的角色特征重画。横幅动作或壁纸用 aspect="landscape"，竖幅立绘或自拍用 aspect="portrait"。鲸尾露出时只画一条，核对尾根连接与人物轮廓。用户说修改刚发的画时用 reference="last"，提示词写这次要改的内容，预览时核对改动和原图构图。'
     : '';
   const promptLanguage = cfg.socialV2?.imageGen?.model === 'z-image-turbo'
     ? '支持中文提示词，用户指定要画在图里的文字保留原文。'
@@ -1937,8 +1937,8 @@ if (cfg.socialV2?.tools?.draw !== false) {
       prompt: z.string().optional().describe('首次调用填写画面描述，最多 500 字。'),
       draftId: z.string().optional().describe('本机预览符合要求时，填写返回的 draftId 发送；此时只传会话参数和 draftId。'),
       ...(selfReferenceAvailable ? {
-        reference: z.enum(['self', 'self-design']).optional().describe('self 参考默认Q版原图；self-design 按角色设计重画，适合换装、新姿势、全身场景和近景。'),
-        aspect: z.enum(Object.keys(DRAW_ASPECTS)).optional().describe('画幅：square 方图，landscape 宽幅场景，portrait 竖幅插画。只在生成时填写。')
+        reference: z.enum(['self', 'self-design', 'last']).optional().describe('self 参考默认Q版原图，self-design 按角色设定重画，last 修改当前会话上一张已发送的近期成图。'),
+        aspect: z.enum(Object.keys(DRAW_ASPECTS)).optional().describe('画幅：square 方图，landscape 宽幅场景，portrait 竖幅插画。只在生成时填写。修改上一张时省略则沿用原画幅。')
       } : {}),
       ...(animeStyleAvailable ? {
         style: z.literal('anime').optional().describe('日系二次元插画风格，只在生成时填写，可与自画像参考图一起用。')

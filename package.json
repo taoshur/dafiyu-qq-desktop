@@ -1,17 +1,21 @@
 {
   "name": "dafiyu-desktop",
-  "version": "1.3.0",
-  "description": "大肥鱼 QQ 机器人桌面控制台",
+  "version": "2.1.0",
+  "description": "大肥鱼管理器 · Windows x64 Rust / Tauri 2 桌面控制台",
   "main": "src/main/index.js",
   "scripts": {
-    "start": "node scripts/start.js",
+    "start": "rust-manager\\stage\\dafiyu-rs.exe",
+    "build": "pwsh -NoProfile -File rust-manager/scripts/build.ps1 -Standard",
+    "verify:build": "pwsh -NoProfile -File rust-manager/scripts/verify.ps1",
+    "test:rust": "cd rust-manager && cargo test --release --locked && node --test scripts/compat.test.cjs scripts/service-refresh.test.cjs && node scripts/test-migration.cjs && node scripts/test-standard.cjs",
     "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
-    "capture": "node scripts/capture-ui.js",
-    "build": "electron-builder --win nsis --x64",
-    "pack": "electron-builder --dir",
-    "verify:build": "node scripts/verify-build.js",
     "eval:memory": "node scripts/memory-eval.js",
-    "eval:answers": "node scripts/memory-answer-eval.js"
+    "eval:answers": "node scripts/memory-answer-eval.js",
+    "legacy:start": "node scripts/start.js",
+    "legacy:build": "electron-builder --win nsis --x64",
+    "legacy:pack": "electron-builder --dir",
+    "legacy:verify:build": "node scripts/verify-build.js",
+    "legacy:capture": "node scripts/capture-ui.js"
   },
   "keywords": [],
   "author": "",
@@ -34,7 +38,17 @@
       {
         "from": "vendor/qq-bridge",
         "to": "qq-bridge",
-        "filter": ["**/*", "!node_modules/**", "!state/**", "!config.json", "!audio/**", "!backups/**", "!**/*.log", "!**/*.db", "!**/.env*"]
+        "filter": [
+          "**/*",
+          "!node_modules/**",
+          "!state/**",
+          "!config.json",
+          "!audio/**",
+          "!backups/**",
+          "!**/*.log",
+          "!**/*.db",
+          "!**/.env*"
+        ]
       },
       {
         "from": "vendor/SnowLuma",

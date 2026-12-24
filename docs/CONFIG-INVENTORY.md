@@ -1,6 +1,6 @@
 # 大肥鱼桌面端配置文件清单（Agent 修改指南）
 
-适用于 v1.3.0 的桌面功能和内置 QQ Bridge `0.2.0-r4-custom.9`。接入旧版或定制版时，先核对运行目录下的 `package.json` 和实际配置。旧版可能不认识新字段。
+适用于 v2.1.0 Rust 标准完整版 的桌面功能和内置 QQ Bridge `0.2.0-r4-custom.10`。接入旧版或定制版时，先核对运行目录下的 `package.json` 和实际配置。旧版可能不认识新字段。
 
 [接入与备份](#setup-and-backup) · [抖音](#douyin) · [翻唱](#singing) · [绘图](#drawing) · [记忆与自动操作](#memory-controls) · [配置示例](../vendor/qq-bridge/config.example.json)
 
@@ -10,6 +10,8 @@
 > 不要复制、打印或提交任何 token、key、cookie、密码、ownerQQ 明文。
 
 ---
+
+程序默认安装到 `%LOCALAPPDATA%\Programs\Dafiyu Rust`，可自选。下表中的组件目录为示例，实际以管理器保存的路径为准。全新部署使用[随包配置模板](../vendor/qq-bridge/config.example.json)，接入已有机器人请保留原配置。
 
 ## 0. 修改前必须遵守的规则
 
@@ -100,24 +102,22 @@ DSH_PROFILE = %USERPROFILE%\.dsh\profiles\desktop
 
 1. 打开「设置 → 首次设置 → 打开安装与迁移向导」，选「接入已有机器人」。自动查找会参考已保存路径、运行中的进程和常见目录。搜索有范围限制，找不到时可指定文件夹查找。
 2. 核对 SnowLuma 与 QQ Bridge 所属的同一套环境。可稍后配置 DSH。若要更换托管服务的目录，先在「服务」停止对应的旧实例。
-3. 点「核对数据」，检查数据库路径和已识别表的记录数。选择「保留原版接入」只保存桌面路径。再到「记忆 → 长期记忆 → 真实记忆（只读）」核对内容。原登录数据存在不代表 QQ 会话仍然有效。
+3. 点「核对数据」，检查数据库路径和已识别表的记录数。选择「原样接入」只保存桌面路径。再到「记忆 → 长期记忆 → 真实记忆（只读）」核对内容。原登录数据存在不代表 QQ 会话仍然有效。
 
 **选对备份方式**
 
 | 操作 | 实际范围 | 恢复前要确认 |
 | --- | --- | --- |
-| 向导「备份并升级」 | `<QQ_BRIDGE>\state\component-backup-*` 中的被替换旧代码，`.migration\personal` 中的配置与角色文件，`.migration\memory.db` 中的已识别记忆库快照 | `.migration\manifest.json` 记录文件变更与原数据库位置。配置、角色、数据库仅在原来存在时才有相应备份。 |
 | 桌面「数据备份」 | 默认写到 `<QQ_BRIDGE>\backups\desktop-*`。记忆快照读取 `state\memory.db`。翻唱备份可含主参考音和曲库索引。 | **自定义记忆库需要另外备份**。检查清单和校验结果，模型、整套曲库、辅助音色、独立成长库和 SnowLuma 数据要另存。 |
 | 「导入旧 qqbridge 记忆库」 | 对所选旧库创建快照，已有非空目标库会先备份，再用源快照替换目标。 | **覆盖恢复，不合并记录**。正常接入旧目录时无须导入。恢复前先停止写入并单独留存当前数据。 |
 
-**更新和回退**
+**保留现有环境**
 
-- 「升级已有大肥鱼」使用内置 QQ Bridge。相同版本、较新版本、无法比较的定制版或缺少新版依赖时，向导会保留原版。预览后若文件变动，请重新核对清单。
-- 确认升级会覆盖清单内的本地代码修改。外部启动的桥接须先正常停止。托管且在运行的桥接会短暂停机，原本停止的保持停止。此步骤不升级 SnowLuma 和 DSH。
-- 失败时管理器会尝试恢复代码和原运行状态。个人数据不会自动回写。先查失败原因，必要时停服，核对清单里的新增和原有文件，再恢复相应备份。不要用旧快照覆盖升级后新增的消息。
+- 2.1.0 不检查或下载管理器、QQ Bridge 更新，也不提供向导内的代码替换。接入只保存路径，原版桥接继续使用原来的功能和配置。需要新版桥接时可在独立空目录全新部署。
+- 旧版本创建的 `component-backup-*` 属于历史备份，保留到确认无需恢复为止。新版本的常规数据备份与旧版升级备份范围不同。
 - 处理 SQLite 时优先使用一致性快照。运行中的 `-wal` 可能含尚未合入主库的提交。勿单独复制正在写入的 `.db` 作为完整备份。备份目录可能包含账号、密钥、私聊内容和私人音色，禁止公开分享。
 
-实现见 [迁移向导](../src/main/migration.js)、[升级快照](../src/main/bridge-safety.js)、[常规备份](../src/main/backup.js) 和 [旧库导入](../src/main/qqbridge-memory-import.js)。
+实现见 [接入向导](../rust-manager/scripts/local-install/migration.js)、[常规备份](../src/main/backup.js) 和 [旧库导入](../src/main/qqbridge-memory-import.js)。
 
 ### 1.2 安装包内置 SnowLuma 运行包
 
@@ -146,7 +146,9 @@ C:\Users\<用户>\SnowLuma
 
 ```text
 src/main/bundled-snowluma.js
-package.json -> build.extraResources vendor/SnowLuma
+rust-manager/scripts/prepare.cjs -> vendor/SnowLuma
+rust-manager/scripts/full.cjs -> stage/resources
+rust-manager/installer.nsi -> dist/Dafiyu-Rust-Setup.exe
 ```
 
 ---
@@ -571,7 +573,7 @@ proactive 只是给模型一个主动机会
 | `socialV2.memory.autoReview` | `enabled`、`minConfidence`、`maxPerDay`、`kinds`（`fact`、`event`） | 在记忆设置检查允许的类型、阈值和每日上限。不要为了开启某一项功能顺带关闭 `observeOnly`。 |
 | `socialV2.friendRequest` | `autoApprove`、`autoApproveMaxPerDay` | 关系到好友自动通过和私聊白名单。核对允许范围，保留原有 `allow`、`deny`。 |
 | `socialV2.diary` | `enabled` | 桌面保存时同步更新 `socialV2.tools.diary`。日记库为 `<QQ_BRIDGE>\state\diary.db`，对记忆库做快照不会包含它。 |
-| `socialV2.fastPath` | `enabled`、`baseUrl`、`model`、`apiKey` | 在常用设置核对模型和连接。密钥仅在本机配置，排查时只报告是否已设置。 |
+| `socialV2.fastPath` | `enabled`、`baseUrl`、`model`、`apiKey`、`maxCharsPrivate`、`maxChars` | 私聊与群聊的默认短文本上限分别为 160 和 120。启用并配置本人的密钥后生效。工具请求和快速调用失败时转交 DSH。密钥仅在本机配置，排查时只报告是否已设置。 |
 
 修改后核对保存的设置。需要加载新配置时，按此前运行状态重启 QQ Bridge。工具清单变化时还需重新加载 DSH 的 MCP 进程。
 

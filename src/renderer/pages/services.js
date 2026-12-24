@@ -9,6 +9,7 @@ function startAllTargets(snapshot) {
 function servicesPage(snapshot) {
   const plan = snapshot.plan || [];
   const byId = Object.fromEntries((snapshot.services || []).map((item) => [item.id, item]));
+  const pending = state.serviceAction;
   const controlOn = Boolean(state.control?.enabled);
   const safeMode = Boolean(state.info?.safeMode);
   const bridgeRunning = byId.bridge?.state === 'running';
@@ -16,10 +17,10 @@ function servicesPage(snapshot) {
   const steps = plan.map((item, index) => {
     const service = byId[item.id] || { state: 'unknown' };
     const dependencyBlocked = item.id === 'bridge' && !snowRunning;
-    const canStart = service.state === 'stopped' && controlOn && !dependencyBlocked;
-    const canStop = service.owned && controlOn && Boolean(state.control?.records?.[item.id]);
-    const statusClass = service.state === 'running' ? 'state-running' : service.state === 'stopped' ? 'state-stopped' : 'state-degraded';
-    const statusLabel = service.state === 'starting' ? '待就绪' : stateText(service.state);
+    const canStart = !pending && service.state === 'stopped' && controlOn && !dependencyBlocked;
+    const canStop = !pending && service.owned && controlOn && Boolean(state.control?.records?.[item.id]);
+    const statusClass = pending?.id === item.id ? 'state-degraded' : service.state === 'running' ? 'state-running' : service.state === 'stopped' ? 'state-stopped' : 'state-degraded';
+    const statusLabel = pending?.id === item.id ? pending.label : service.state === 'starting' ? '待就绪' : stateText(service.state);
     const endpoints = (service.endpoints || []).map(({ label, port, open, pid }) =>
       `<span class="meta-pill"${pid ? ` title="监听进程 PID ${pid}"` : ''}>${esc(label)} :${port} · ${open ? '监听中' : '未监听'}</span>`
     ).join('');
@@ -75,8 +76,8 @@ function servicesPage(snapshot) {
   const startable = startAllTargets(snapshot).length;
   const summary = `
     <div class="service-summary">
-      <div><span class="overview-eyebrow">当前状态</span><b>${onlineCount}/${plan.length} 组件在线</b><p>${esc(snapshot.qq?.label || 'QQ 连接待确认')}${wd?.verdict !== 'ok' && wd ? ' · 桥接自动恢复需检查' : ''}</p></div>
-      <button class="btn primary" id="control-start-all" type="button" ${controlOn && startable ? '' : 'disabled'}>${controlOn ? (startable ? '一键启动未运行服务' : '暂无可启动服务') : '先启用真实控制'}</button>
+      <div><span class="overview-eyebrow">当前状态${api.serviceSnapshot ? ` · 上次检查 <time id="service-checked">${serviceCheckedAt()}</time>` : ''}</span><b>${onlineCount}/${plan.length} 组件在线</b><p>${esc(snapshot.qq?.label || 'QQ 连接待确认')}${wd?.verdict !== 'ok' && wd ? ' · 桥接自动恢复需检查' : ''}</p></div>
+      <button class="btn primary" id="control-start-all" type="button" ${!pending && controlOn && startable ? '' : 'disabled'}>${controlOn ? (startable ? '一键启动未运行服务' : '暂无可启动服务') : '先启用真实控制'}</button>
     </div>`;
   return `
     ${summary}
@@ -85,7 +86,7 @@ function servicesPage(snapshot) {
         <h4>真实服务控制 <span class="${controlOn ? 'control-on' : 'control-off'}">${controlOn ? '已启用' : '未启用'}</span></h4>
         <p>${controlOn ? '按钮会真实启动/停止本机进程；只操作由本软件启动的实例，外部实例只检测。' : '代码已就绪，但真实操作默认关闭。启用前请确认你了解会影响哪些进程。'}</p>
       </div>
-      <button class="btn ${controlOn ? '' : 'primary'}" id="control-toggle" data-guide-target="control-toggle" type="button" ${safeMode ? 'disabled title="安全模式（--safe-mode）下禁止真实控制"' : ''}>${safeMode ? '安全模式' : controlOn ? '关闭真实控制' : '启用真实控制'}</button>
+      <button class="btn ${controlOn ? '' : 'primary'}" id="control-toggle" ${pending ? 'disabled' : ''} data-guide-target="control-toggle" type="button" ${safeMode ? 'disabled title="安全模式（--safe-mode）下禁止真实控制"' : ''}>${safeMode ? '安全模式' : controlOn ? '关闭真实控制' : '启用真实控制'}</button>
     </div>
     ${safeMode ? '<div class="notice">当前以安全模式启动：只读检测、备份与日志可用，真实服务控制被强制关闭。</div>' : ''}
     <div class="notice">${controlOn
@@ -97,7 +98,7 @@ function servicesPage(snapshot) {
     ${sentinelHtml}
     <div class="backup-toolbar">
       <button class="btn" id="control-preflight" type="button">首次操作预检</button>
-      <button class="btn" id="control-original" type="button" ${byId.bridge?.state === 'stopped' && controlOn ? '' : 'disabled'} title="qq-bridge 停止时可用，由原启动器负责启动">用原启动方式启动 qq-bridge</button>
+      <button class="btn" id="control-original" type="button" ${!pending && byId.bridge?.state === 'stopped' && controlOn ? '' : 'disabled'} title="qq-bridge 停止时可用，由原启动器负责启动">用原启动方式启动 qq-bridge</button>
       <span class="backup-hint">预检只读：检查备份、进程身份、端口、watchdog 与原启动器</span>
     </div>
     ${preflightHtml}

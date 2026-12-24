@@ -3854,6 +3854,7 @@ async function main() {
       return x.length === y.length && crypto.timingSafeEqual(x, y);
     };
     const drawingDrafts = new Map();
+    const lastSentDrawings = new Map();
     const agentTokenOk = (key, token) => {
       const canonical = canonicalV2Key(key);
       const st = socialV2.conversations.get(canonical ?? key);
@@ -5520,10 +5521,11 @@ async function main() {
           const st = getSocialV2State(key);
           // Preserve the old tail read by default; cursor paging lets a backlog
           // larger than one response be read completely, even outside recent.
-          const messages = afterSeq === null ? st.unread.slice(-limit)
-            : st.unread.filter((m) => Number.isSafeInteger(m.seq) && m.seq > afterSeq).slice(0, limit);
+          const unread = req.headers['x-agent-token'] ? st.unread.filter(visibleToAgent) : st.unread;
+          const messages = afterSeq === null ? unread.slice(-limit)
+            : unread.filter((m) => Number.isSafeInteger(m.seq) && m.seq > afterSeq).slice(0, limit);
           const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
-          sendJson({ ok: true, key, unreadCount: st.unread.length, messages, readThroughSeq });
+          sendJson({ ok: true, key, unreadCount: unread.length, messages, readThroughSeq });
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/socialV2/recent') {
@@ -5535,9 +5537,10 @@ async function main() {
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('getRecent')) { sendJson({ ok: false, error: '工具未启用：qq_get_recent_messages' }, 403); return; }
           const st = getSocialV2State(key);
-          const start = Math.max(0, st.recentMessages.length - offset - limit);
-          const end = Math.max(0, st.recentMessages.length - offset);
-          const messages = st.recentMessages.slice(start, end);
+          const recent = req.headers['x-agent-token'] ? st.recentMessages.filter(visibleToAgent) : st.recentMessages;
+          const start = Math.max(0, recent.length - offset - limit);
+          const end = Math.max(0, recent.length - offset);
+          const messages = recent.slice(start, end);
           const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
           sendJson({ ok: true, key, messages, readThroughSeq });
           return;
@@ -6041,6 +6044,17 @@ async function main() {
             }
             if (SENSITIVE_RE.test(msg)) {
               sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403);
+              return;
+            }
+          }
+          // Don't let an in-flight background turn quote the same private message again.
+          if (req.headers['x-agent-token'] && key.startsWith('private:') && replyToMessageId != null) {
+            const ref = String(replyToMessageId).trim();
+            const recent = getSocialV2State(key).recentMessages;
+            const target = recent.find(m => m.seq != null && String(m.seq) === ref)
+              || recent.find(m => m.messageId != null && String(m.messageId) === ref);
+            if (target && (!visibleToAgent(target) || target.answeredBy === 'fast')) {
+              sendJson({ ok: false, error: '该私聊已有快速回复，请勿重复发送' }, 409);
               return;
             }
           }
@@ -6934,11 +6948,11 @@ async function main() {
           if (ig.enabled === false || (provider !== 'local' && !ig.apiKey)) {
             sendJson({ ok: false, error: '画画服务未启用或尚未配置' }, 503); return;
           }
-          if (reference !== null && (!['self', 'self-design'].includes(reference) || draftId)) {
-            sendJson({ ok: false, error: '角色参考只在生成时选择，可使用默认原图或角色设定' }, 400); return;
+          if (reference !== null && (!['self', 'self-design', 'last'].includes(reference) || draftId)) {
+            sendJson({ ok: false, error: '参考图只在生成时选择，可使用默认原图、角色设定或上一张已发图' }, 400); return;
           }
           if (reference !== null && (provider !== 'local' || ig.model !== 'z-image-turbo')) {
-            sendJson({ ok: false, error: '参考默认形象或按角色设定重绘需要本机 Z-Image-Turbo' }, 422); return;
+            sendJson({ ok: false, error: '参考图需要本机 Z-Image-Turbo' }, 422); return;
           }
           if (style !== null && (style !== 'anime' || draftId)) {
             sendJson({ ok: false, error: '风格只在生成画面时选择，目前支持 anime' }, 400); return;
@@ -6959,6 +6973,7 @@ async function main() {
           try {
             let imgBuf;
             let draft;
+            let options;
             let renderedPrompt = prompt;
             if (draftId) {
               draft = drawingDrafts.get(drawingKey);
@@ -6969,6 +6984,14 @@ async function main() {
               if (draft.sending) { sendJson({ ok: true, sent: null, delivery: 'pending', message: '正在发送这张图，稍后用同一预览编号查询结果。' }); return; }
               imgBuf = draft.buffer;
               renderedPrompt = draft.prompt;
+            } else if (reference === 'last') {
+              const previous = lastSentDrawings.get(drawingKey);
+              if (!previous || previous.session !== session) {
+                sendJson({ ok: false, error: '当前会话没有可继续修改的近期成图，请先画一张并发出来。' }, 409); return;
+              }
+              options = { referenceImage: previous.buffer, style: style ?? previous.style, aspect, defaultPortrait: previous.defaultPortrait };
+              renderedPrompt = '沿用参考图的角色、姿势和构图，按以下要求修改。' + prompt;
+              imgBuf = await drawLocally(ig, renderedPrompt, MAX_MEDIA_BYTES, options);
             } else if (provider === 'local') {
               if (ig.model !== 'z-image-turbo' && /\p{Script=Han}/u.test(prompt)) {
                 sendJson({ ok: false, error: '请把画面要求整理成简洁的英文提示词，保留主体、动作、位置和风格，再调用画图工具。' }, 422); return;
@@ -6978,14 +7001,16 @@ async function main() {
               const asksForSelf = /自画像|画(?:一张)?(?:你自己|大肥鱼)|(?:你的|大肥鱼的)(?:[^，。！？?!]{0,15})立绘/u.test(requestText);
               const explicitChibi = /q\s*版|chibi|头像原图/i.test(requestText.replace(/(?:非|不要|别画(?:成)?|拒绝)\s*q\s*版/gi, ''));
               const redrawSelf = ig.model === 'z-image-turbo' && animeRequested && asksForSelf && !explicitChibi;
-              const barePortrait = redrawSelf && /^(?:大肥鱼[、,:\s]*)?(?:(?:我)?想看|(?:请|帮我|给我)?画(?:一张|张)?|(?:能不能|可以|能)画(?:一张|张)?|来(?:一张|张))\s*(?:(?:你|你自己|大肥鱼)的?)?\s*(?:一张\s*)?(?:二次元|日系动漫|动漫)(?:风格|风|画风)?(?:的)?\s*(?:(?:你|你自己|大肥鱼)的?)?自画像[。.!！?？~～呀吧嘛呢\s]*$/iu.test(requestText);
-              const options = {};
-              if (redrawSelf || reference === 'self-design') options.selfDesign = true;
+              const drawingDemo = /^(?:大肥鱼[、,:\s]*)?(?:(?:我)?想看|给我看看)\s*你\s*画画[。.!！?？~～呀吧嘛呢\s]*$/u.test(requestText);
+              const bareSelfPortrait = redrawSelf && /^(?:大肥鱼[、,:\s]*)?(?:(?:我)?想看|(?:请|帮我|给我)?画(?:一张|张)?|(?:能不能|可以|能)画(?:一张|张)?|来(?:一张|张))\s*(?:(?:你|你自己|大肥鱼)的?)?\s*(?:一张\s*)?(?:二次元|日系动漫|动漫)(?:风格|风|画风)?(?:的)?\s*(?:(?:你|你自己|大肥鱼)的?)?自画像[。.!！?？~～呀吧嘛呢\s]*$/iu.test(requestText);
+              const barePortrait = ig.model === 'z-image-turbo' && (drawingDemo || bareSelfPortrait);
+              options = {};
+              if (barePortrait || redrawSelf || reference === 'self-design') options.selfDesign = true;
               else if (reference === 'self') options.referencePath = SELF_IMAGE_PATH;
-              if (style || redrawSelf) options.style = 'anime';
-              if (aspect || redrawSelf) options.aspect = barePortrait ? 'portrait' : (aspect ?? 'portrait');
+              if (barePortrait || style || redrawSelf) options.style = 'anime';
+              if (barePortrait || aspect || redrawSelf) options.aspect = barePortrait ? 'portrait' : (aspect ?? 'portrait');
               if (barePortrait) options.defaultPortrait = true;
-              if (barePortrait) renderedPrompt = "日系二次元全身角色立绘，正常人物比例。大肥鱼站在暖米白色的花房内，完整画出头顶、双腿和鞋，脚底留空。穿及膝的深蓝紫（muted indigo navy）长袖女仆裙，裙边有细金色刺绣，暖白围裙有小蓝鲸徽记，头戴暖白荷叶边发箍。双腿是亮白色、不透明的棉质连裤丝袜（bright matte white opaque tights），像围裙一样白，从裙摆下连续到黑色玛丽珍鞋口，只有很浅的暖灰阴影。双手轻叠在围裙前，正面柔和的白光均匀照亮头发、前襟和腿部。发色从发根到发尾保持中深蓝紫，接近蓝紫色鸢尾花瓣，发丝只带几笔浅蓝紫柔光。暖米白墙面、浅木窗框和少量淡紫色花朵为背景，细腻布料褶皱，干净的赛璐璐上色。";
+              if (barePortrait) renderedPrompt = "细线稿的日系二次元全身插画。大肥鱼在有紫藤花的玻璃花房里，轻轻回头微笑，双眼睁开，蓝色眼睛有明亮的眼神光。四分之三侧身，站姿放松，完整保留头饰和鞋，鞋下方和画面右侧留空。长发是柔和的中深靛蓝紫 #515B9F，发梢只稍浅。头顶呆毛，深蓝鲸鳍耳有白色下缘，戴白色荷叶边发箍和浅蓝发侧蝴蝶结。她穿下缘到小腿中段的深蓝紫女仆裙，有细金线和布料褶皱，暖白围裙绣一只小蓝鲸。裙摆之下露出包裹在纯白不透明连裤袜里的小腿和脚踝，配黑色玛丽珍鞋，鞋下的浅色石砖有柔和的接地阴影。裙腰后侧自然伸出一条细长的蓝色鲸尾，尾柄与身体相接，在身旁弯成流畅的弧线，收成一对大小适中的尾鳍。垂落的淡紫色花串在画面边缘，后方玻璃窗透进暖白散射光，衣襟和眼睛清晰，背景有柔和的明暗和景深。画面无题字、印章和水印。";
               imgBuf = await drawLocally(ig, renderedPrompt, MAX_MEDIA_BYTES, Object.keys(options).length ? options : undefined);
             } else {
               const baseUrl = String(ig.baseUrl || (provider === 'openai' ? 'https://api.openai.com/v1' : 'https://api.siliconflow.cn/v1')).replace(/\/+$/, '');
@@ -7004,7 +7029,10 @@ async function main() {
             const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
             const imageData = imgBuf.toString('base64');
             if (provider === 'local' && !draftId) {
-              const draft = { id: crypto.randomUUID(), session, prompt: renderedPrompt, buffer: imgBuf };
+              const draft = {
+                id: crypto.randomUUID(), session, prompt: renderedPrompt, buffer: imgBuf,
+                style: options?.style, defaultPortrait: options?.defaultPortrait
+              };
               drawingDrafts.set(drawingKey, draft);
               setTimeout(() => {
                 if (drawingDrafts.get(drawingKey) === draft) drawingDrafts.delete(drawingKey);
@@ -7025,7 +7053,20 @@ async function main() {
               }
               if (!sent.ok || sentJson?.status !== 'ok') throw new Error(sentJson?.wording || ('发送未确认 HTTP ' + sent.status));
               const delivery = { ok: true, sent: true, prompt: renderedPrompt, messageId: sentJson.data?.message_id ?? null };
-              if (draft) { draft.delivery = delivery; draft.buffer = null; }
+              if (draft) {
+                if (socialV2.conversations.get(drawingKey) === session) {
+                  const sentDrawingId = draft.id;
+                  const sentDrawing = { id: sentDrawingId, session, buffer: imgBuf, style: draft.style, defaultPortrait: draft.defaultPortrait };
+                  lastSentDrawings.delete(drawingKey);
+                  lastSentDrawings.set(drawingKey, sentDrawing);
+                  if (lastSentDrawings.size > 16) lastSentDrawings.delete(lastSentDrawings.keys().next().value);
+                  setTimeout(() => {
+                    if (lastSentDrawings.get(drawingKey)?.id === sentDrawingId) lastSentDrawings.delete(drawingKey);
+                  }, 30 * 60 * 1000).unref();
+                }
+                draft.delivery = delivery;
+                draft.buffer = null;
+              }
               sendJson(delivery);
             } catch (error) {
               if (!draft) throw error;
@@ -7484,7 +7525,12 @@ async function main() {
           cancelReplyCheckV2(key); // AI 正在主动等待，取消回复检查定时器避免重复唤醒
           // A reply wait must also include messages received while the model
           // was reading/thinking after its snapshot, before this HTTP request.
-          const requestSeq = st.lastUnreadSeq || 0;
+          // A private fast reply must not wake an agent that's observing the chat.
+          // On failure the same unread seq becomes eligible for this wait again.
+          const arriving = () => (st.recentMessages || []).findLast(m =>
+            agentIncoming(m) && Number.isSafeInteger(m.seq))?.seq || 0;
+          const firstReserved = st.unread.find(m => !visibleToAgent(m));
+          const requestSeq = firstReserved ? firstReserved.seq - 1 : (st.lastUnreadSeq || 0);
           const baseline = replyWait && (v2ToolEnabled('getUnread') || v2ToolEnabled('getRecent')) ? readThroughSeqV2(st) : requestSeq;
           const start = Date.now();
           let arrived = false;
@@ -7512,17 +7558,18 @@ async function main() {
             // A message may arrive during the final sleep, exactly at timeout.
             // Its timestamp must still invalidate the previous quiet window.
             lastNewAt = incomingAt();
-            arrived = (st.lastUnreadSeq || 0) > baseline;
+            arrived = arriving() > baseline;
           } else while (Date.now() - start < timeoutMs && !aborted) {
-            let nowSeq = st.lastUnreadSeq || 0;
-            if (nowSeq - baseline >= minNew) {
+            let nowSeq = arriving();
+            if (nowSeq > baseline && (minNew === 1 ||
+                st.recentMessages.filter(m => agentIncoming(m) && m.seq > baseline).length >= minNew)) {
               arrived = true;
               lastNewAt = Date.now();
               // 已等到新消息：继续等到“最后一条新消息之后 quietMs 内不再有新消息”再返回。
               // 这里不再受原始 timeoutMs 限制，确保对方可能连续发消息时不会抢话。
               while (Date.now() - lastNewAt < quietMs && Date.now() - start < timeoutMs + maxQuietMs + 5000 && !aborted) {
-                if ((st.lastUnreadSeq || 0) > nowSeq) {
-                  nowSeq = st.lastUnreadSeq || 0;
+                if (arriving() > nowSeq) {
+                  nowSeq = arriving();
                   lastNewAt = Date.now();
                 }
                 await sleep(200);
@@ -7550,7 +7597,7 @@ async function main() {
           // 只有“没等到新消息且总时长达到观察窗口”或“最后一条新消息之后安静满了观察窗口”才算满足沉睡前等待；
           // 不能因为总时长到了但最后一条消息才刚过 10 秒就误判满足。
           const preSleepSatisfiedNow = !replyWait && (!arrived
-            ? waitedMs >= preSleepWaitMs
+            ? waitedMs >= preSleepWaitMs && Date.now() - (st.lastIncomingAt || 0) >= preSleepWaitMs
             : (quiet && (Date.now() - lastNewAt) >= preSleepWaitMs));
           if (preSleepSatisfiedNow) {
             st.preSleepWaitSatisfiedAt = Date.now();
@@ -7578,14 +7625,15 @@ async function main() {
               ...(v2ToolEnabled('getRecent') ? st.recentMessages : [])]
             : (Array.isArray(st.recentMessages) ? st.recentMessages : []);
           const pending = [...new Map(history
-            .filter((m) => m && !m.isSelf && m.answeredBy !== 'fast' && (m.seq || 0) > baseline)
+            .filter((m) => agentIncoming(m) && (m.seq || 0) > baseline)
             .map((m) => [m.seq, m])).values()].sort((a, b) => a.seq - b.seq);
           // `arrived` is recomputed against what this request may actually hand over,
           // so a suppressed buffer cannot report an arrival it is not allowed to show.
           const newMessages = replyWait ? pending : (arrived ? pending : []);
+          arrived = newMessages.length > 0;
           const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, newMessages) : readThroughSeqV2(st);
           const lastNew = newMessages.length ? newMessages[newMessages.length - 1]
-            : replyWait ? [...st.recentMessages].reverse().find((m) => m && !m.isSelf && m.answeredBy !== 'fast') : null;
+            : replyWait ? [...st.recentMessages].reverse().find(agentIncoming) : null;
           const lastMessageUnfinished = lastNew ? looksLikeUnfinished(String(lastNew.tail || lastNew.plain || lastNew.text || '')) : false;
           finishWait();
           sendJson({
@@ -7607,7 +7655,7 @@ async function main() {
             ...(!replyWait ? { preSleepWaitMs, preSleepWaitRemainingMs: preSleepRemainingMs } : {}),
             newMessages,
             readThroughSeq,
-            unreadCount: st.unread.length
+            unreadCount: st.unread.filter(visibleToAgent).length
           });
           return;
         }
@@ -7767,6 +7815,10 @@ async function main() {
           try {
             const st = getSocialV2State(key);
             const found = (st.recentMessages || []).find((m) => m && (String(m.seq) === messageId || (m.messageId && String(m.messageId) === messageId)));
+            if (req.headers['x-agent-token'] && found && !visibleToAgent(found)) {
+              sendJson({ ok: false, error: '这条私聊正在由快速通道处理，无需重复回复' }, 409);
+              return;
+            }
             const forwardFields = found ? {
               forwardIds: Array.isArray(found.forwardIds) ? found.forwardIds : [],
               hasForward: !!found.hasForward
@@ -12001,6 +12053,8 @@ async function main() {
   // Keep this receipt in memory: after a restart the model must fetch unread again.
   function readThroughSeqV2(st, additional = []) {
     const seen = new Set(st.modelSeenSeqs || []);
+    // A confirmed fast reply can sit between two unread agent messages.
+    for (const m of st.recentMessages || []) if (m.answeredBy === 'fast') seen.add(m.seq);
     for (const msg of additional) if (Number.isSafeInteger(msg?.seq) && msg.seq > 0) seen.add(msg.seq);
     const seqs = st.unread.map((m) => m.seq).filter((seq) => Number.isSafeInteger(seq) && seq > 0);
     const lowestBuffered = seqs.length ? Math.min(...seqs) : Infinity;
@@ -12043,8 +12097,8 @@ async function main() {
     const before = st.unread.length;
     if (throughSeq === null) {
       // Compatibility for console actions and old presets; new agents pass a cursor.
-      st.unread = [];
-      st.lastReadThroughSeq = st.lastUnreadSeq;
+      st.unread = st.unread.filter(m => !visibleToAgent(m));
+      st.lastReadThroughSeq = st.unread.length ? st.unread[0].seq - 1 : st.lastUnreadSeq;
     } else {
       st.unread = st.unread.filter((m) => !Number.isSafeInteger(m.seq) || m.seq > throughSeq);
       st.lastReadThroughSeq = Math.max(st.lastReadThroughSeq || 0, throughSeq);
@@ -12064,7 +12118,8 @@ async function main() {
     const maxChars = bounded('wakeMaxChars', 6000, 500, 20000);
     const maxUnread = bounded('wakeMessageLimit', 12, 1, 100);
     const maxRecent = bounded('wakeRecentLimit', 4, 0, 20);
-    const packet = { messages: [], recent: [], unreadCount: st.unread.length, includedUnreadCount: 0, readThroughSeq: readThroughSeqV2(st), partial: st.unread.length > 0 };
+    const available = st.unread.filter(visibleToAgent);
+    const packet = { messages: [], recent: [], unreadCount: available.length, includedUnreadCount: 0, readThroughSeq: readThroughSeqV2(st), partial: available.length > 0 };
     const tryAdd = (field, msg) => {
       const previousThrough = packet.readThroughSeq;
       const compacted = compactModelMessage(msg);
@@ -12074,21 +12129,21 @@ async function main() {
       packet[field].push(compacted);
       packet.includedUnreadCount = packet.messages.length;
       packet.readThroughSeq = readThroughSeqV2(st, [...packet.messages, ...packet.recent]);
-      packet.partial = packet.messages.length < st.unread.length;
+      packet.partial = packet.messages.length < available.length;
       if (JSON.stringify(packet).length <= maxChars) return true;
       packet[field].pop();
       packet.includedUnreadCount = packet.messages.length;
       packet.readThroughSeq = previousThrough;
-      packet.partial = packet.messages.length < st.unread.length;
+      packet.partial = packet.messages.length < available.length;
       return false;
     };
     if (v2ToolEnabled('getUnread')) {
       // Oldest unread first: a budget cutoff must not silently acknowledge unseen messages.
-      for (const msg of st.unread.slice(0, maxUnread)) if (!tryAdd('messages', msg)) break;
+      for (const msg of available.slice(0, maxUnread)) if (!tryAdd('messages', msg)) break;
     }
     if (v2ToolEnabled('getRecent') && maxRecent > 0) {
       const unread = new Set(st.unread.map((m) => m.seq));
-      const recent = st.recentMessages.filter((m) => !Number.isSafeInteger(m.seq) || !unread.has(m.seq)).slice(-maxRecent);
+      const recent = st.recentMessages.filter((m) => visibleToAgent(m) && (!Number.isSafeInteger(m.seq) || !unread.has(m.seq))).slice(-maxRecent);
       for (const msg of recent.reverse()) if (!tryAdd('recent', msg)) break;
       packet.recent.reverse();
     }
@@ -12271,6 +12326,13 @@ async function main() {
     return true;
   }
 
+  // Pending ownership is local to this process. Leave the durable unread record intact
+  // until QQ confirms the reply, so an error or restart cannot lose the message.
+  const pendingPrivateReplies = new WeakSet();
+  const visibleToAgent = message => !pendingPrivateReplies.has(message);
+  const agentIncoming = message => message && !message.isSelf &&
+    message.answeredBy !== 'fast' && visibleToAgent(message);
+
   const fastInflight = new Map(); // key -> 正在进行的快通道 Promise
   async function tryFastReply(key, st, inbound, plainContent, event) {
     const conf = cfg.socialV2?.fastPath ?? {};
@@ -12289,17 +12351,31 @@ async function main() {
     // 让她去玩游戏/开模拟器这类指令必须进 agent：快通道只会回一句话，会把「去玩吧」吞掉，
     // 结果她嘴上答应、实际上根本没碰 android 工具。
     if (/去玩|玩会儿|玩一会|玩一下|打一局|玩一局|刷会儿|刷一会|刷一下|开游戏|玩消消乐|消消乐|模拟器|b站|B站/i.test(text)) return false;
-    // 智能体正在等消息或已安排回合时，这条未读交给它。反过来，唤醒也要等快通道发送完成。
+    const isPrivate = key.startsWith('private:');
+    if (isPrivate && (inbound.hasMedia || inbound.hasForward)) return false;
+    // Reserve before waiting for an earlier fast reply. An existing agent wait can
+    // otherwise see the second message while the first one is still being sent.
+    if (isPrivate) pendingPrivateReplies.add(inbound);
+    try {
+      return await runFastReply(key, st, inbound, event, text, conf, isPrivate);
+    } finally {
+      if (isPrivate) pendingPrivateReplies.delete(inbound);
+    }
+  }
+
+  async function runFastReply(key, st, inbound, event, text, conf, isPrivate) {
     while (fastInflight.has(key)) await fastInflight.get(key);
     const stillActive = () => currentMode === 'reserved2' && !socialV2.paused &&
       socialV2.conversations.get(key) === st && !inbound.recalled && isSessionAllowedInCurrentMode(key);
     if (!stillActive()) return true;
     const agentWaiting = () => Date.now() - (activeWaits.get(key) ?? -Infinity) < ACTIVE_WAIT_LEASE_MS;
-    if (isConversationBusyV2(key, st) || agentWaiting()) return false;
+    if (!isPrivate && (isConversationBusyV2(key, st) || agentWaiting())) return false;
     let releaseFast;
     fastInflight.set(key, new Promise((resolve) => { releaseFast = resolve; }));
     try {
-      const history = (st.recentMessages || []).slice(-(Number(conf.historyCount) || 10))
+      const history = (st.recentMessages || [])
+        .filter(m => !isPrivate || m.isSelf || m.seq <= inbound.seq)
+        .slice(-(Number(conf.historyCount) || 10))
         .map((m) => `${m.isSelf ? '我' : (m.sender || '群友')}：${m.text || m.plain || ''}`).join('\n');
       const roleName = readRoleState().role;
       const roleCard = roleName ? String(roleRawContent() || '').slice(0, Number(conf.roleChars) || 4000) : '';
@@ -12337,10 +12413,9 @@ const memoryText = memoryTextForPrompt(key, st);
       out = out.replace(/^["“「]+|["”」]+$/g, '').trim();
       if (!out) throw new Error('empty reply');
       if (!stillActive()) return true;
-      if (agentWaiting()) return false;
+      if (!isPrivate && agentWaiting()) return false;
       // 私聊始终引用对方那条消息（QQ 里会显示引用气泡）；群聊只在对方先引用时才引用，避免刷屏。
       const quoted = Array.isArray(event?.message) && event.message.some((seg) => seg?.type === 'reply');
-      const isPrivate = String(key).startsWith('private:');
       const replyTo = (isPrivate || quoted) ? (event?.message_id ?? event?.msg_id ?? null) : null;
       if (replyTo) {
         await sendMessagesV2(key, [out], [], replyTo);
@@ -12363,6 +12438,7 @@ const memoryText = memoryTextForPrompt(key, st);
       appendActivity(`${key} [reserved2] 快通道已回复：${plainContent.slice(0, 60)}`);
       return true;
     } catch (error) {
+      if (inbound.answeredBy === 'fast' || !stillActive()) return true;
       log(`[fast] ${key} 快通道失败，回退 agent：${error?.message ?? error}`);
       return false;
     } finally {
@@ -12947,7 +13023,8 @@ const memoryText = memoryTextForPrompt(key, st);
     const replyTiming = replyTimingV2(st);
     const replyLine = `【首回复节奏】先处理已有消息，完整的问题及时回答。需要确认对方是否继续补充时，用 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})；从最后来信计时，合批和读提示词的耗时也算，目前还差约 ${Math.ceil(replyTiming.remainingQuietMs / 1000)} 秒静默。已安静够久可直接回，工具也会立即返回并补上思考期间的新消息。只有明确没说完、你确实要等下文时，才用普通 messages 长等待。\n\n`;
     const preSleepLine = `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${Math.round(preSleepMs / 60000)} 分钟内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。如果返回里带 preSleepWaitRemainingMs，就按剩余时间继续等待。\n\n`;
-    const lastMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
+    const latest = (st.recentMessages || []).findLast(m => m && !m.isSelf);
+    const lastMsg = agentIncoming(latest) ? latest : null;
     const lastAiMin = st.lastAiReplyAt ? Math.max(0, Math.round((Date.now() - Number(st.lastAiReplyAt)) / 60000)) : null;
     const statusBits = [`未读 ${(st.unread || []).length} 条`];
     if (lastMsg) {
@@ -14105,6 +14182,8 @@ const memoryText = memoryTextForPrompt(key, st);
       for (const m of originals) if (m.seq != null) media.delete(String(m.seq));
     }
     for (const m of originals) {
+      // A queued reply retains the original object, not the replacement placeholder.
+      m.recalled = true;
       for (const fid of m.forwardIds || []) seenForwardIds.get(canonical)?.delete(String(fid));
     }
     saveSocialV2State();

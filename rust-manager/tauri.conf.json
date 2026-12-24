@@ -1,0 +1,20 @@
+{
+  "productName": "Dafiyu Rust",
+  "version": "2.1.0",
+  "identifier": "com.dafiyu.rust",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "capabilities": []
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icon.ico"
+    ]
+  }
+}

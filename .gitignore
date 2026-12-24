@@ -65,3 +65,15 @@ engines/singing/**/*.safetensors
 engines/singing/conversion.lock
 vendor/qq-bridge/config.json
 vendor/qq-bridge/audio/
+# Private configuration and native build inputs
+**/__pycache__/
+*.pyc
+*.node
+*.dpapi
+**/cookie.bin
+**/douyin_cookie.txt
+rust-manager/target/
+rust-manager/core/target/
+rust-manager/stage/
+rust-manager/ui/
+rust-manager/gen/
