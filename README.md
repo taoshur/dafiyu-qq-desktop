@@ -1,447 +1,330 @@
-# 大肥鱼管理器 2.1.0
+# 大肥鱼桌面控制中心
 
-在 Windows 上管理 SnowLuma、QQ Bridge 和 DeepSeek Harness（DSH），查看服务、记忆和日志，配置聊天、翻唱和社交工具。桌面端采用 Rust、Tauri 2 和系统 WebView2。
+大肥鱼管理器是 Windows 上的 QQ 机器人控制台。你可以在一个窗口里管理 **SnowLuma、QQ Bridge 和 DeepSeek Harness（DSH）**，查看 QQ 是否在线、翻阅大肥鱼的记忆和日记，也可以给她配置绘图、点歌、翻唱和抖音值班。
 
-**[下载标准完整版 · Windows x64](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v2.1.0/Dafiyu-Rust-Setup.exe)** · [发布说明与 SHA256SUMS](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v2.1.0) · [配置文件清单](docs/CONFIG-INVENTORY.md) · [构建说明](docs/WINDOWS-BUILD.md)
+**[下载 v2.1.0 Rust 标准完整版 · Windows x64](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v2.1.0/Dafiyu-Rust-Setup.exe)**　[发布页与校验文件](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v2.1.0)　[版本说明](docs/RELEASE-2.1.0.md)　[配置文件清单](docs/CONFIG-INVENTORY.md)
+
+> **已经能用 QQ 和大肥鱼聊天？** 安装管理器后选 **接入已有机器人**。即使 SnowLuma 和 QQ Bridge 装在不同盘，也可以分别选回原目录。核对记忆库后点「原样接入」，原来的配置、角色和记忆会继续使用。
+
+本项目基于 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge) 独立开发。上游 QQ Bridge 保留 MIT 许可。本项目有权授权的自有部分采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。SnowLuma、模型及其他第三方内容各自适用原有条款，见[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+[第一次打开选哪一项](#setup) · [原来的记忆在哪](#existing) · [全新安装](#fresh) · [最近更新](#changes) · [功能详解](#features) · [常见问题](#faq) · [开发与构建](#build)
+
+## 下载安装包
+
+| 文件 | 用途 |
+| --- | --- |
+| [Dafiyu-Rust-Setup.exe](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v2.1.0/Dafiyu-Rust-Setup.exe) | Windows x64 标准完整版，100,456,333 字节，约 95.8 MiB。普通用户下载这一项。 |
+| [SHA256SUMS.txt](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v2.1.0/SHA256SUMS.txt) | 核对安装包是否完整。 |
+| [Source code](https://github.com/taoshur/dafiyu-qq-desktop/tree/v2.1.0) | 对应版本的项目源码。授权运行包和构建依赖需按[构建说明](docs/WINDOWS-BUILD.md)另行准备。 |
+
+安装包尚未签名，Windows 可能提示未知发布者。在下载目录打开 PowerShell，运行 `Get-FileHash .\Dafiyu-Rust-Setup.exe -Algorithm SHA256`，核对结果与下方或发布页清单是否一致。
+
+```text
+BE9BDBFD267509BADEA99D214EBBC3FECC2EB4248A295B854FAE19884FBCC266
+```
+
+### 安装包里有什么
+
+| 组件 | 标准完整版提供 | 你需要准备 |
+| --- | --- | --- |
+| 管理器 | Rust 主程序、Tauri 2 界面和 WebView2 安装引导程序 | 系统缺少 WebView2 时按提示联网安装。 |
+| SnowLuma | 官方原版 2.4.0、Node、原生组件、EULA 和隐私声明 | 首次部署时阅读许可，设置 WebUI 密码并登录 QQ。 |
+| QQ Bridge | `0.2.0-r4-custom.10`、Rust 原生模块、桥接源码和离线依赖 | 配置机器人身份、允许聊天的好友和群，以及需要使用的模型。 |
+| DeepSeek Harness | 检查现有安装。缺少时可选择从官网下载并校验安装程序签名。 | 完成 DSH 安装和账号登录。已有 DSH 可以继续用。 |
+| 抖音与 B 站 | 辅助工具、Python 3.13 和相关依赖 | 按需配置浏览器、登录和工具权限。 |
+| 绘图、语音与翻唱 | 设置入口、任务管理和可选翻唱引擎源码 | 推理环境、模型、音色、参考图和有权使用的音源。 |
+
+普通部署无需单独安装 Node、npm 或 Git。安装包不带任何人的 QQ 登录状态、API 密钥、聊天记录、私人曲库或记忆数据库。
+
+<a id="setup"></a>
 
 ## 第一次打开选哪一项
 
-| 你的情况 | 选择 | 接下来做什么 |
+![2.1.0 安装与迁移向导，提供全新安装和接入已有机器人](docs/images/setup-210.png)
+
+| 你的情况 | 选择 | 确认后会做什么 |
 | --- | --- | --- |
-| 已经有正在用的机器人 | **接入已有机器人** | 分别选原 SnowLuma 和 QQ Bridge 目录。点击「核对数据」，确认记忆库路径和记录数后选「原样接入」。 |
-| 第一次部署 | **全新安装** | 阅读并接受 SnowLuma 许可。在「环境安装」中选择各自的空目录，安装组件并保存路径。 |
+| 第一次在这台电脑上用大肥鱼 | **全新安装** | 确认许可后部署 SnowLuma，再到「环境安装」单独安装 QQ Bridge。可以为两个组件选择不同目录。 |
+| 已经有能用的机器人，想换管理器或找回原来的记忆 | **接入已有机器人** | 查找原有组件，预览配置和记忆库。点「原样接入」后只保存桌面路径，不替换桥接代码。 |
 
-组件可以在不同盘。如果找到多组候选，先核对旧管理器里保存的路径。找不到时用「选择文件夹查找」指定原目录或上级目录。已有配置的用户可从「设置 → 首次设置 → 打开安装与迁移向导」重新选择。
+没看到向导时，打开 **设置 → 首次设置 → 打开安装与迁移向导**。如果旧管理器还在托盘运行，先选「仅退出管理器」，再重新打开 Rust 版。
 
-**原样接入只保存管理器路径。** QQ Bridge 会继续使用原有代码、角色、配置和数据库。默认记忆库是 `<QQ Bridge>\state\memory.db`，自定义位置看 `socialV2.memory.dbPath`。正常接入无需导入旧库。安装管理器不会自动把旧桥接变成新版，登录是否有效需启动后确认。
+<a id="existing"></a>
 
-## 安装标准完整版
+### 原来的记忆在哪
 
-1. 下载 `Dafiyu-Rust-Setup.exe` 和 `SHA256SUMS.txt`。安装包未签名，在下载目录执行下列 PowerShell 命令并核对清单中的 SHA-256。
+1. 选择「接入已有机器人」。分别核对 SnowLuma、QQ Bridge 和 DSH 的位置。找不到时点「选择文件夹查找」，选原安装目录或它的上级目录。
+2. 出现多个候选时，优先核对旧管理器保存的路径。列表会标注「正在运行」和「已有配置」。备份目录也可能有配置文件，先别急着确认。
+3. 点「核对数据」，查看桥接版本、数据库路径，以及事实、事件、候选和消息的数量。默认记忆库是 `<QQ Bridge 目录>\state\memory.db`。若设置过 `socialV2.memory.dbPath`，以实际路径为准。
+4. 确认是原来那套数据后点「原样接入」。在 **记忆 → 长期记忆 → 真实记忆（只读）** 查看熟悉的记录，再到「服务」确认 QQ 登录和连接状态。
 
-   ```powershell
-   Get-FileHash .\Dafiyu-Rust-Setup.exe -Algorithm SHA256
-   ```
+> **如果记忆显示为空，请先检查路径。** 原目录还在时通常无需导入。「导入旧 qqbridge 记忆库」会用所选快照替换目标库，两份记录不会自动合并。确需恢复时，先停止写入并[单独备份当前数据](docs/CONFIG-INVENTORY.md#setup-and-backup)。
 
-2. 重新安装前，先停止使用内置 Node 的服务并从托盘退出管理器。可选择安装盘和目录，建议将程序和机器人数据分开放置。
-3. 如果系统缺少 WebView2，可按提示联网安装。已有 DSH 可直接使用，缺少时可选择从官网下载安装并自行登录。
-4. 按上表完成部署或接入。确认 QQ 登录、OneBot 连接和 DSH 会话，再到服务页检查状态。详见[环境安装](docs/ENVIRONMENT-INSTALL.md)和[首次登录](docs/FIRST-RUN-CREDENTIALS.md)。
+<a id="fresh"></a>
 
-| 随包提供 | 另行准备 |
+## 全新安装
+
+1. **安装管理器。** 运行 `Dafiyu-Rust-Setup.exe`，默认安装到 `%LOCALAPPDATA%\Programs\Dafiyu Rust`。可选择其他盘的独立目录。请将组件、数据库和模型放在管理器程序目录之外。
+2. **准备 WebView2 和 DSH。** 安装器会检测已有环境。跳过 DSH 后也可以稍后从[官网下载](https://deepseek.com/harness/)，完成登录和初始化。
+3. **部署 SnowLuma。** 打开管理器，选「全新安装」。阅读并接受 SnowLuma 许可后确认位置，或点「自选目录」。如果目标目录里已有完整安装，向导会复用它。目录非空且运行文件不完整时会停止复制。
+4. **部署 QQ Bridge。** 在「环境安装」选择独立空目录，安装后点「设为路径」。按[配置清单](docs/CONFIG-INVENTORY.md)核对 OneBot 地址、令牌、主人 QQ、私聊和群白名单。
+5. **确认连接。** 登录 SnowLuma 和 DSH，再启动 QQ Bridge。到「总览」确认 QQ 链路，在「服务」检查每个组件的状态。需要管理器代为启停时，再打开服务控制开关。
+
+更详细的步骤见[环境安装](docs/ENVIRONMENT-INSTALL.md)和[首次设置与凭据](docs/FIRST-RUN-CREDENTIALS.md)。
+
+### 首次登录用哪个密码
+
+| 入口 | 登录方式 |
 | --- | --- |
-| Rust 管理器、官方 SnowLuma 2.4.0、Node、QQ Bridge `0.2.0-r4-custom.10` 及离线依赖、Rust 原生模块、社交工具和 Python 3.13、翻唱引擎源码、WebView2 引导程序 | DSH、缺失的 WebView2 运行时、账号和密钥、绘图与语音模型、音色、音源及个人曲库 |
+| SnowLuma WebUI，默认 `http://127.0.0.1:5099` | 用户名 `admin`。已有配置继续用原密码。新安装在首次设置时指定初始密码，首次启动通过环境变量传入，登录后请改密。 |
+| QQ Bridge 控制台，默认 `http://127.0.0.1:3100` | 桥接首次启动生成 `state\console-token`。从管理器内打开时自动认证，外部浏览器可能要求输入令牌。请勿将令牌粘贴到公开日志。 |
+| DeepSeek Harness | 在 DSH 自己的窗口登录。快速通道的 API Key 与 DSH 账号分开配置。 |
 
-## 2.1.0 的变化
+<a id="changes"></a>
 
-- 关闭窗口后释放 WebView，服务可留在后台。托盘可以选择仅退出管理器，或停止托管服务并退出。关闭前请保存编辑。
-- 服务页会自动刷新，启停操作期间会重新核对进程和端口，减少过期结果覆盖新状态的情况。
-- 新版桥接在已配置密钥且启用快速通道时优先处理适合的短文本私聊。需要工具的请求或快速调用失败时交给 DSH。可在「设置 → 常用设置」核对模型、接口和密钥。
-- 管理器和 QQ Bridge 均已移除在线更新。向导也不再提供本地升级。后续版本请手动查看 [GitHub Releases](https://github.com/taoshur/dafiyu-qq-desktop/releases)。
-- Rust 负责桌面主程序和部分桥接处理。QQ Bridge 仍使用 Node，SnowLuma 使用获准随包分发的原版运行包。
+## 最近更新
 
-## 点歌与翻唱
+### v2.1.0 · Rust 标准完整版
 
-打开侧栏的 **翻唱**，可以搜索本地曲库、试听参考音、生成翻唱、回听成品，设置 QQ 默认发送方式。修改 QQ 点歌设置后重启 QQ Bridge 生效。
+- **关闭窗口后释放 WebView。** 服务可以留在后台，从托盘重新打开会回到总览。关闭前请先保存正在编辑的内容。
+- **服务状态自动刷新。** 服务页可见时通常每 2 秒重新检查一次，启动过程中约每 0.9 秒检查一次。切回窗口会重新核对状态，旧请求的结果不会覆盖新的启停操作。
+- **退出时并行停止托管服务。** 管理器检查进程归属后再停止自己托管的 SnowLuma 和 QQ Bridge。外部启动的实例继续由原启动方式管理。
+- **短文本私聊优先走快速通道。** 新版 QQ Bridge 可在 DSH 等待消息时优先处理符合条件的私聊，并避免同一条消息被重复回复。
+- **安装向导保留两个入口。** 管理器与 QQ Bridge 已移除在线更新，向导里的「备份并升级」也已移除。后续版本从 [GitHub Releases](https://github.com/taoshur/dafiyu-qq-desktop/releases) 获取。
 
-- **普通独唱**默认用两遍 Seed-VC 转换，按全曲选择音区。检测到合唱、异常音域或手动移调时走兼容流程。未标注的合唱可能识别不准，原录音的咬字与音质仍会影响结果。
-- **私聊点歌**支持同名歌曲选版。默认可以发语音，也可补发音频文件。
-- **首次配置**需把安装目录中的 `resources\singing` 复制到独立可写目录，准备有使用权的参考音、模型和本地推理环境。当前实现依赖支持 CUDA 的 NVIDIA 显卡，分轨还需要 Vulkan。完整清单和试唱命令见[翻唱引擎指南](engines/singing/README.md)。
+**原样接入会保留旧版 QQ Bridge。** 如果原版缺少快速回复或翻唱接口，安装管理器本身不会补上这些功能。需要使用内置桥接时，请在独立空目录部署，保留原环境，核对配置和数据后再切换。
 
-翻唱默认关闭，普通聊天不需要上述推理环境。若接入旧版桥接后提示缺少翻唱接口，请先在安装与迁移向导中检查 QQ Bridge 版本。
+<details>
+<summary>查看 1.3.0 及更早版本的更新记录</summary>
 
-## 功能
+以下为各版本发布时的功能。2.1.0 已取消管理器和 QQ Bridge 在线更新，以及向导里的本地桥接升级。
 
-- **安装与迁移**支持全新安装、跨盘查找、原样接入与记忆库核对。
-- **翻唱**提供本地曲库、试听、翻唱任务和 QQ 发送设置。
-- **总览**：三件套端口/进程状态、QQ 链路、Memory V3/V4 计数、数据库完整性、模型、运行时长
-- **服务管理**：按 SnowLuma → DSH → qq-bridge 顺序启动；只停止本软件启动且身份校验通过的进程
-- **启动与恢复**：登录自启、机器人自启、异常自动恢复三个互相独立的开关，默认关闭
-- **恢复引擎**：崩溃识别、退避、租约、BusyGuard、整树停止、watchdog 协调
-- **运行日志**：只读 tail，不删除、不截断原文件
-- **环境检查**：Node、目录、配置、依赖、state 可写性
-- **长期记忆**：内置 qq-bridge 包含 Memory V3 + V4；支持生产候选审核（显式解锁、批准/编辑/拒绝/撤销、审计与幂等）、已确认事实/事件的编辑/软删除/恢复/审计、三层质量过滤、概念扩展召回、生命周期；支持 MaiBot 记忆一键导入为待审核候选；默认观察模式、不自动晋升
-- **日记**：大肥鱼自己决定什么时候写，没有固定定时任务；支持标题、正文、心情标签、当天片段；管理器可查看和关闭；日记工具需要重启一次 DSH 才会加载
-- **记忆自动审核**：管理器可设置开关、可信度阈值、每日上限、事实/事件类型；写入 `socialV2.memory.autoReview`，重启 qqbridge 生效
-- **聊天设置**：快速通道开关、Base URL、API Key、模型下拉框和 `/models` 检测；写入 `socialV2.fastPath`
-- **好友与白名单**：可选择自动通过带正常验证消息、无风险词的好友申请；通过后立即加入私聊白名单，支持每日上限
-- **B站活动**：记录搜索、热榜、排行、视频详情、字幕、评论，以及回复、动态、专栏、私信等写操作；区分“累计动作”和“按 BV 去重的视频数”；侧边栏未读提示
-- **抖音值班**：管理器原生刷抖音，不依赖 DSH 插件；真实推荐流、DeepSeek 判断、Memory V4 直接写事件、QQ 摘要、多好友视频卡片、互关联系人、自动回私信、页面接口评论与真实 @；活动记录分页
-- **数据备份**：SQLite `VACUUM INTO` 一致性快照 + manifest/SHA256 校验 + 恢复演练
-- **服务网页**：内嵌 SnowLuma WebUI（5099）和 qq-bridge 控制台（3100）
-- **首次设置**通过安装与迁移向导进入。SnowLuma 密码仅在首次初始化时通过环境变量传入。
-- **新手教程**：聚光灯逐步引导，覆盖服务启动、记忆审核和正确退出；不会代替你执行危险操作
-- **称呼设置**：首次向导询问“大肥鱼对您的称呼”，可在配置页修改；默认“爸爸”，只用于界面问候
-- **环境安装**：检测 SnowLuma / qq-bridge / DSH、系统依赖和官方来源；qq-bridge 源码和 SnowLuma 运行包随安装包内置，DSH 提供手动安装指引
-- **新手提示词**：首次设置/环境页可复制一段交给 DeepSeek 的部署提示词，限定官方来源、许可边界和凭据安全
-- **安全基线**：`contextIsolation`、sandbox、固定 IPC 白名单、无 Node 渲染进程、令牌不进入 URL/页面
+- **[1.3.0](docs/RELEASE-1.3.0.md)**　新增安装与迁移向导、原记忆库核对和 QQ 点歌与翻唱。
 
-## 安全边界
 
-- 只操作**由本软件启动**的进程；外部实例只检测，不误杀
-- 真实服务控制默认关闭，必须在服务页显式开启
-- 生产 Memory 库默认只读；审核动作必须显式解锁，事务写入并留下审计记录；`observeOnly` 保持不变
-- qq-bridge 控制台令牌只由主进程从 `state/console-token` 注入，不进入 URL、不写日志
-- 不包含任何 API Key、QQ 登录态、聊天记录或生产配置
+- **1.2.3**　管理器原生抖音值班；真实推荐流、Memory V4 直接事件、QQ/抖音分享、联系人、自动回私信、页面接口评论
+- **1.2.1**　安装包内置 SnowLuma 运行包；移除已闭源的 SnowLuma 在线更新
+- **1.1.11**　安装包内置 SnowLuma 运行包；首次运行自动部署
+- **1.1.4**　兼容新版 DSH 图片字段，同时保留旧版 DSH 回退
+- **1.1.3**　成长候选评审、生产审核过期修复
+- **1.1.1**　已确认事实/事件增删改查、软删除恢复、人格成长详情
+- **1.0.11**　好友自动审核与白名单、识图 MIME 修复
+- **1.0.10**　聊天快速通道设置、模型检测、表情发送链路修复
+- **1.0.9**　日记大屏、记忆自动审核设置、主题外观、来源消息滚动
+- **1.0.8**　日记；记忆自动审核；自唤醒；完整数据导出
+- **1.0.7**　完整数据导出；记忆自动审核；自唤醒机制
+- **1.0.6**　SnowLuma 差异化组件更新；浅色主题日志对比度修复
+- **1.0.5**　qqbridge 一键组件更新；管理器 + qqbridge 全部更新
+- **1.0.4**　启动检查更新并立即提示；浅色主题导航对比度修复
+- **1.0.2**　修复真实记忆候选详情不显示来源消息
+- **1.0.1**　深色/浅色/跟随系统主题；页面单元与基础体验优化；配置导入导出
+- **0.9.3**　轮询保留滚动/展开状态；导航分组；总览状态摘要；记忆左右分栏；配置字段标签
+- **0.9.0**　快速退出与托盘说明；聚光灯手把手新手教程
+- **0.8.10**　下拉选项在深色主题下强制可读；B 站观看台账显示具体视频列表
+- **0.8.9**　MaiBot 记忆一键导入（待审核候选、自动去重/备份）、更新下载进度
+- **0.8.8**　凌晨 0–5 点“明天”按当天写入、原生下拉框不再被轮询刷新关闭
+- **0.8.7**　Legacy Growth 候选 stale guard、历史证据对账、旧候选隔离
+- **0.8.6**　人格证据消费水位、撤销召回隔离、重要经历排序保护、回答评测框架
+- **0.8.5**　生产候选审核、脱敏回放评测、全链路追踪增强
+- **0.8.4**　长期记忆三层质量过滤、概念召回、模糊时间、空召回诊断、成长审核面板
+- **0.8.3**　复审修复：租约原子接管、更新字节复核、死信 UI、Windows 进程测试
+- **0.8.2**　审查修复批次 1–5（安全、恢复、Memory、工程）
+- **0.8.1**　修复页面拆分导致的 `PAGE_META` 缺失，恢复总览加载
+- **0.8.0**　工作台架构重构（IPC/页面/任务/数据迁移）；数据自动迁移且保留备份
+- **0.7.1**　B站活动记录搜索/热榜/排行/评论等全部动作，统计区分“动作数”和“BV 去重视频数”
+- **0.7.0**　Memory V4 多信号召回 + 可逆遗忘（Active/Dormant/Archived，不物理删除）
+- **0.6.0**　安装包内置带 Memory V3 的 qq-bridge 源码
+- **0.5.1**　安装失败可复制排查提示词；管理器版本升级
+
+</details>
+
+<a id="features"></a>
 
 ## 功能详解
 
-### 抖音值班
-
-管理器内置原生抖音 worker，不依赖 `dsh-douyin-scroll` 插件；上游 MIT 浏览器脚本放在 `vendor/douyin`。
-
-- 使用已登录的 Chrome profile 读取推荐流，Cookie 用 Windows 帐户 DPAPI 加密，只在运行时临时落盘
-- 首次运行自动创建 Python venv，安装 `curl_cffi` / `httpx`
-- 复用 qqbridge 的 DeepSeek 配置做内容判断，也可用 `DAFIYU_DOUYIN_API_KEY` 覆盖
-- 发现内容直接写入 Memory V4 `events`（owner 范围，按 `aweme_id` 去重），不再进入待审核队列
-- 通过 QQ 给 owner 发摘要；视频卡片可多选互关好友
-- 通过 HTTP 接口读取互关联系人（`imdesktop.douyin.com/aweme/v1/web/familiar/list/`）
-- 自动回复互关好友私信，注入主人记忆，抑制重复/答旧问题
-- 评论走页面上下文 `/comment/publish/`，真实 @ 使用 `text_extra`（数字 uid + sec_uid）
-- 评论/私信/卡片记录分页展示
-
-边界：抖音自动化不是官方接口，可能触发风控；只对配置的主人和选定互关好友发内容，保留每日上限与静音时段。评论/私信自动化默认关闭，建议使用专用账号。
-
 ### 桌面端页面
 
-| 页面 | 能做什么 | 边界 |
-|---|---|---|
-| 总览 | 三件套在线状态、端口、PID、QQ 链路、Memory 计数、数据库完整性、模型、运行时长 | 只展示，不自动修改服务 |
-| 服务 | 按 SnowLuma → DSH → qq-bridge 顺序启动；停止/重启；查看归属和恢复策略 | 真实控制默认关闭；只停止本软件启动且身份校验通过的实例 |
-| 服务网页 | 内嵌 SnowLuma WebUI（5099）和 qq-bridge 控制台（3100） | 只允许回环地址；独立 `WebContentsView` |
-| 首次设置 | 安装与迁移向导、称呼设置、SnowLuma WebUI 初始化、部署提示词 | 密码只作为一次环境变量传入，不落盘 |
-| 环境安装 | 检测 SnowLuma / qq-bridge / DSH、依赖、路径、端口、官方来源；按目录安装 | QQ Bridge 通过内置源码安装，SnowLuma 由向导部署，DSH 手动安装 |
-| 翻唱 | 搜索歌曲、生成翻唱、试听、设置 QQ 发送方式 | 需要独立配置本地引擎、模型及参考音 |
-| 启动与恢复 | 登录自启、机器人自启、异常自动恢复三个独立开关；恢复历史与所有权 | 默认全关；外部实例不接管 |
-| 运行日志 | 只读 tail、来源切换、跟随刷新、复制排查信息 | 不删除、不截断原日志；展示时脱敏 |
-| 环境检查 | Node/目录/配置/依赖/state 可写性/端口预检 | 只读检查，不自动修复 |
-| 配置 | 路径、称呼、控制开关、恢复开关；只显示非机密字段 | 令牌、Cookie、API Key 不返回界面 |
-| 长期记忆 | facts/events/candidates 浏览搜索；证据、置信度、时间精度、质量；生产审核；MaiBot 记忆导入 | 生产默认只读；审核需显式解锁；导入只写待审核候选 |
-| B站活动 | 搜索/热榜/排行/视频/字幕/评论/弹幕等动作；未读提示；按 BV 去重 | 只读本地 JSONL 台账，不上传 |
-| 抖音 | 真实推荐流、判断、Memory V4 直接事件、QQ 摘要、多好友视频卡片、互关联系人、自动回私信、页面接口评论和真实 @、分页活动记录 | 非官方浏览器自动化；默认只发主人和选定互关好友；有每日上限；评论/私信有风控风险 |
-| 数据备份 | SQLite `VACUUM INTO` 快照、manifest/SHA256、恢复演练、保留策略 | 只删除本软件创建的 `desktop-*` 备份 |
-| 关于 | 版本、架构、许可、数据路径 | 不包含账号凭据 |
+| 页面 | 能做什么 | 使用时注意 |
+| --- | --- | --- |
+| 总览 | 查看 QQ 连接、组件状态、运行时长、模型和记忆计数 | 进程在运行时，QQ 仍可能需要重新登录。 |
+| 服务 | 启停组件，查看进程归属、端口与恢复状态 | 真实控制默认关闭。外部启动的进程只检测。 |
+| 服务网页 | 在管理器里打开 SnowLuma WebUI 和 QQ Bridge 控制台 | 仅允许受支持的本机回环地址。 |
+| 启动与恢复 | 分别设置登录自启、机器人自启和异常恢复 | 三个开关相互独立，默认关闭。 |
+| 记忆与日记 | 检索事实、事件、候选，查看来源、时间和日记 | 真实记忆默认只读。写入和审核需显式解锁。 |
+| 翻唱 | 搜索曲库、试听、生成和回听，选择 QQ 发送方式 | 需另配本地引擎、参考音和模型。 |
+| 抖音与 B 站 | 查看值班记录、分享和视频活动 | 登录、私信、评论和分享权限需分别确认。 |
+| 日志与环境检查 | 按来源跟随日志，检查路径、配置、端口和依赖 | 排查问题请先检查日志中是否仍含个人信息。 |
+| 数据备份 | 创建 SQLite 一致性快照，查看清单和校验结果 | 自定义数据库、模型和曲库需另外核对备份范围。 |
+| 设置与关于 | 设置称呼、主题、组件路径、聊天、好友和记忆策略，查看版本与许可 | 保存后按页面提示重启受影响的组件。 |
 
-### qq-bridge / DSH 侧能力
+### 聊天、好友与快速通道
 
-- **快速通道**：短纯文字优先直连配置的 OpenAI 兼容模型；复杂/媒体/工具请求回退 DSH Agent；管理器可检测模型
-- **DSH 图片字段兼容**：新版 DSH 使用 `mediaType`，旧版使用 `mimeType`；桥接先按新版发送，遇到 `boundary validation` 时自动回退旧字段
-- **日记**：`qq_diary_context` / `qq_diary_write`，无固定定时任务，不自动发 QQ
-- **好友与白名单**：安全好友申请自动通过、通过后立即加入私聊白名单
-- **表情包**：自动补表情、表情库同步、收藏、备注、按场景发送
-- **Memory V3/V4**：消息入库、批量抽取、三层质量过滤、概念扩展召回、多信号评分、可逆归档；记忆页有生产审核、事实/候选/人格成长审核总览
-- **记忆评测**：脱敏基线脚本 `npm run eval:memory`，覆盖准确/模糊/时间/跨人物/多轮/不存在事件；报告在 `artifacts/memory-eval-report.md`
-- **B站活动**：搜索、热榜、排行、视频详情、字幕、评论、弹幕、UP 主、收藏等
-- **QQ 空间**：看动态、点赞、评论、回复、发说说、改签名
-- **语音/唱歌**：支持语音库、TTS 和固定音色翻唱。本机引擎的缺项提示、曲库和试听入口在「翻唱」页。翻唱备份包含参考音色与曲库索引。
-- **Android 模拟器**：截图、UI 树、点击、滑动、输入、启动/关闭 App、受控 adb
-- **联网搜索**：只读 `web_search` / `web_fetch`
-- **游戏/画图**：通过可选 MCP 工具完成，是否启用取决于配置
+在 **设置 → 常用设置** 填写兼容接口的 Base URL、模型和自己的 API Key，启用快速通道后保存并重启 QQ Bridge。接口配置写入当前桥接目录的 `config.json`，对应 `socialV2.fastPath`。使用前请确认你愿意将聊天内容交给所选模型服务处理。
 
-### DSH 版本兼容
+| 消息 | 通常由谁处理 |
+| --- | --- |
+| 符合条件的短文本，如“今天过得怎么样” | 快速通道。默认私聊最多 160 个字符，群聊最多 120 个字符。 |
+| 图片、语音、绘图、点歌、需要调用工具的请求 | DSH 和已启用的工具。 |
+| 未配置密钥、超过长度上限或快速调用失败 | 交给 DSH 继续处理。 |
 
-新版 DSH 的 `session/prompt` 要求图片块使用：
+允许聊天的范围由私聊和群白名单控制。按需开启好友申请处理，可以设置每日上限。自动通过的好友会加入私聊白名单。接入旧版桥接时，以原版本支持的字段为准。
+
+### 长期记忆和日记
+
+- **查看和审核。** 可以按人物、关键词和时间查找记录，查看来源、置信度、时间精度与作用域。先在隔离测试库练习，再解锁真实记忆进行批准、编辑、拒绝或撤销。
+- **自动审核。** 在 `socialV2.memory.autoReview` 里设置开关、阈值和每日上限。默认有效置信度阈值为 0.55。没有来源消息、无法确认主体或不符合规则的候选会被跳过。不要为了通过审核而随意补填别人的 QQ。
+- **旧库导入。** [MaiBot 导入](docs/MAIBOT-IMPORT.md)把信息写成待审核候选。旧 QQ Bridge 记忆库导入用于恢复整库，两者用途不同。
+- **日记。** 大肥鱼通过工具自行决定何时写日记。管理器可以查看日期、正文、心情和当天片段。日记单独保存在 `state\diary.db`，仅备份记忆库不会包含日记。
+
+### 点歌与翻唱
+
+打开侧栏的 **翻唱**，先检查本地引擎和参考音，再搜索曲库、试听、生成翻唱和回听成品。私聊点歌遇到同名歌曲时可以选择版本。修改发送方式后重启 QQ Bridge 生效。
+
+- 首次配置时将 `resources\singing` 复制到独立可写目录，按[翻唱引擎指南](engines/singing/README.md)准备推理环境、模型和有使用权的参考音及歌曲。当前公开引擎需要支持 CUDA 的 NVIDIA 显卡，分轨还需要 Vulkan。
+- 普通独唱默认由 Seed-VC 分两遍转换。检测到合唱、异常音域或手动移调时会使用兼容流程。未标注的合唱可能识别不准。
+- 翻唱默认关闭。只使用文字聊天时无需安装这些模型。
+
+### 绘图、语音与社交工具
+
+- **本地绘图**可以配置绘图模型、角色参考和构图。先在本机检查成图，再决定是否发送。详见[绘图配置](docs/CONFIG-INVENTORY.md#drawing)。
+- **语音与表情**可按需接入语音库、TTS、语音识别、表情收藏与发送。模型和语音素材需单独准备。
+- **抖音值班**由管理器运行，可以读取推荐、筛选视频、记录活动、发送摘要和处理互关好友消息。标准版随附 Python 及相关依赖。Rust 版使用 Windows 账户加密保存登录信息，首次使用可能需要重新扫码。评论和私信会对外发送内容，开启前请核对对象与权限。详见[抖音设置](docs/CONFIG-INVENTORY.md#douyin)。
+- **B 站活动**展示搜索、视频、字幕和评论等操作，分别统计动作总数和按 BV 去重的视频数。配置方法见[B 站接入指南](docs/BILIBILI.md)。
+
+### MCP 工具清单
+
+QQ Bridge 可向 DSH 提供 QQ 会话、日记、QQ 空间、安卓模拟器、联网搜索和媒体工具。实际可用项由桥接配置、依赖和授权决定，以 `qq_get_prompt` 返回的 `enabledTools` 为准。新增工具后重启对应的 MCP 进程。详见[按类别整理的工具清单](docs/MCP-TOOLS.md)。
+
+<a id="faq"></a>
+
+## 常见问题
+
+**关闭窗口后，大肥鱼还会回复吗？**
+
+关闭窗口只释放界面。选择托盘的「仅退出管理器」也会保留正在运行的独立服务。需要一起停止时，选择「停止托管服务并退出」。如果你在其他地方启动了桥接，请从原来的启动方式停止它。
+
+**为什么服务显示在运行，QQ 却没回复？**
+
+依次确认 SnowLuma 已登录、OneBot 地址和令牌匹配、QQ Bridge 已连接、当前好友或群在允许范围内，最后检查 DSH 会话和模型接口。只有进程或端口在线，不能证明消息已送达。
+
+**为什么管理器打开后只有只读模式？**
+
+先检查系统托盘里有没有旧版管理器。退出旧版并重新打开 Rust 版。若仍有安全模式提示，按界面显示的原因检查配置、目录和访问权限。
+
+**旧版 DSH 能接收图片吗？**
+
+桥接先发送新版图片字段 `mediaType`。如果含图片的请求遭遇字段校验错误，会尝试旧字段 `mimeType`。完全不支持图片输入的版本仍需使用文字。MCP 图片工具沿用自己的字段格式。
+
+**只备份 memory.db 就够了吗？**
+
+记忆库不包含日记、角色、登录数据和模型。常规备份使用 SQLite 一致性快照并生成校验清单。自定义记忆库请单独备份。运行中的数据库可能还有尚未合入主文件的 WAL 数据，避免直接复制单个 `.db` 文件作为完整备份。
+
+## 配置文件清单（Agent 修改指南）
+
+先在管理器「设置 → 常用设置」核对当前组件目录。安装目录里的 `resources` 保存随包文件。运行中的机器人读取你选定的工作目录，直接修改安装包内的模板不会改变已有机器人的配置。
+
+| 要改什么 | 看哪个文件 | 需要核对什么 |
+| --- | --- | --- |
+| 管理器路径、称呼、主题 | `%APPDATA%\dafiyu-desktop\config\config.json` | `repoRoot`、`snowlumaRoot`、`dshExe`、`controlEnabled` |
+| QQ 连接、好友、群和模型 | `<QQ Bridge>\config.json` | `snowluma`、`dsh`、`ownerQQ`、`allow`、`socialV2.fastPath` |
+| 角色设定 | `<QQ Bridge>\roles\*.md` | 先确认当前正在使用的角色卡，修改前保留副本。 |
+| 提取、自动审核和召回 | `<QQ Bridge>\config.json` | `socialV2.memory`，详见[记忆与其他设置](docs/CONFIG-INVENTORY.md#memory-controls)。 |
+| OneBot、WebUI | `<SnowLuma>\config\` | 用 WebUI 管理密码，核对端口和令牌是否与 QQ Bridge 一致。 |
+| 抖音值班 | `%APPDATA%\dafiyu-desktop\state\douyin\config.json` | [值班时间、分享对象、评论和私信权限](docs/CONFIG-INVENTORY.md#douyin) |
+| 翻唱和绘图 | 当前 QQ Bridge 配置及独立引擎目录 | [音色与曲库](docs/CONFIG-INVENTORY.md#singing) · [模型与参考图](docs/CONFIG-INVENTORY.md#drawing) |
+
+新装模板见 [config.example.json](vendor/qq-bridge/config.example.json)。已有配置请保留未知字段，尤其是不同版本的自定义设置。请勿直接用示例文件覆盖正在使用的 `config.json`。
+
+<details>
+<summary>交给 Agent 修改前，可以复制这段要求</summary>
 
 ```text
-mediaType
+先确认管理器当前使用的 SnowLuma、QQ Bridge 和 DSH 路径，列出需要修改的配置文件。
+只修改我指定的设置，先备份原文件，保留其他配置和角色。
+令牌、密码、密钥、Cookie 和账号只报告是否已设置，不要显示原值。
+不要改写数据库、登录数据或安装包内的模板。
+保存后验证 JSON。说明哪些服务需要重启，给出验证方法和备份位置。
 ```
 
-旧版 DSH 使用：
+</details>
+
+完整字段、敏感信息标记及操作示例请看 **[配置文件清单](docs/CONFIG-INVENTORY.md)**。
+
+### 数据位置
+
+| 数据 | 默认位置 |
+| --- | --- |
+| 管理器设置、日志和状态 | `%APPDATA%\dafiyu-desktop\` |
+| 隔离测试记忆库 | `%APPDATA%\dafiyu-desktop\state\memory-test.db` |
+| 真实记忆库 | `<QQ Bridge>\state\memory.db`，自定义位置取决于 `socialV2.memory.dbPath` |
+| 日记、B 站活动 | `<QQ Bridge>\state\diary.db`、`<QQ Bridge>\state\bili-watch.jsonl` |
+| 常规备份 | `<QQ Bridge>\backups\desktop-*`，以备份页显示为准 |
+| SnowLuma 登录与数据 | `<SnowLuma>\config\`、`<SnowLuma>\data\` |
+
+## 架构与运行方式
 
 ```text
-mimeType
+大肥鱼管理器（Rust / Tauri 2 / WebView2）
+  ├─ 服务状态、托盘、进程归属、日志、备份和记忆查询
+  └─ Node 兼容进程与可选社交工具
+
+QQ ↔ SnowLuma ↔ QQ Bridge（Node + Rust 原生模块）
+                    ├─ 快速通道 → 已配置的模型接口
+                    ├─ DSH → 会话和 MCP 工具
+                    └─ SQLite → 记忆、证据与日记
 ```
 
-桥接现在会：
+桌面程序和机器人服务各自运行。关掉管理窗口可以释放界面占用，同时保留聊天服务。QQ Bridge 保留 Node 业务代码，通过 Rust 模块处理部分 OneBot 通信、去重、权限检查、记忆检索和任务调度。SnowLuma 的客户端和登录组件沿用官方原版。
 
-```text
-先按新版 mediaType 发送
-→ 如果 DSH 返回 input-invalid / boundary validation
-→ 且本次 prompt 含图片
-→ 自动改用旧版 mimeType 重试
-```
+### Memory V3 + V4
 
-因此：
+桥接把消息按会话保存，批量提取事实与事件，附带来源、人物、时间和可信度。在观察模式下，提取结果先作为候选保留，经过人工或已启用的自动审核后才进入正式记忆。
 
-- 新版 DSH：使用 `mediaType`
-- 上一版及旧版 DSH：自动回退 `mimeType`
-- 纯文字消息：不受影响
-- MCP 图片工具：仍使用 `mimeType`，与 DSH 会话字段分开
+- **按上下文召回。** 结合近期消息、当前话题、人物与时间范围筛选记录，再根据相关性、可信度、重要性、时间和活跃度排序。遇到“昨天”“明天”等表述，按来源消息发生的时间推算。
+- **可逆归档。** 记忆可在活跃、休眠和归档之间切换。归档保留原始记录，事实是否有效由独立状态决定。
+- **核对来源。** 候选、批次和证据可帮助定位信息从哪条消息来。审核异常时先核对人物与来源，避免把不确定的内容写入长期记忆。
 
-如果旧版 DSH 完全不支持图片输入，回退只能保证文字消息可用，图片仍无法识别。
+[记忆召回与生命周期](docs/MEMORY-V4.md) · [记忆追踪](docs/MEMORY-TRACE.md) · [召回评测](docs/MEMORY-EVAL.md) · [数据迁移与兼容](docs/DATA-MIGRATION.md)
 
-### 数据安全
+### 安全边界
 
-- 桌面配置自动迁移，迁移前备份，保留未知字段
-- Memory V4 迁移前自动 `VACUUM INTO` 备份；备份失败停止迁移
-- 只增量加列，不删除 facts/events/messages
-- 候选 apply 使用事务，状态更新失败会回滚正式写入
-- 接入已有组件时保留原配置、角色和记忆库。
-- 日志、IPC 错误和结构化日志做递归脱敏
+- 服务控制默认关闭。停止进程前核对管理器的启动记录和进程身份，不按进程名批量结束。
+- 嵌入的服务网页只连接受支持的本机地址。QQ Bridge 控制台令牌由后端注入请求头，不写进访问地址。
+- 图像、语音和社交工具按配置启用。模型调用及对外发布可能将内容发给第三方，启用前请核对接口、权限和接收对象。
+- 不要把真实配置、登录数据、备份、数据库或完整运行日志上传到仓库。报告问题时请按[安全说明](SECURITY.md)脱敏。
 
-详见：[docs/DATA-MIGRATION.md](docs/DATA-MIGRATION.md)
+<a id="build"></a>
 
-## MCP 工具清单
+## 开发与构建
 
-完整、按分类整理的工具清单见：
-
-[docs/MCP-TOOLS.md](docs/MCP-TOOLS.md)
-
-说明：
-
-- 工具由内置 qq-bridge 的 MCP server 提供
-- 实际启用状态由 `config.json` 的 `socialV2.tools`、表情、语音、RVC 等开关决定
-- 运行时以 `qq_get_prompt` 返回的 `enabledTools` 为准
-- 新增 MCP 工具后需要重启一次 DSH 的 MCP 进程
-
-覆盖范围：
-
-- QQ / 宿主工具
-- Android 模拟器工具
-- 联网搜索
-- B 站 MCP
-- 抖音：管理器原生功能，不是 MCP 工具
-
-## SnowLuma 署名与授权
-
-SnowLuma 由 **SnowLumaDevs** 开发，官方项目：
-
-- https://github.com/SnowLuma/SnowLuma
-- License：https://github.com/SnowLuma/SnowLuma/blob/main/LICENSE
-- EULA：https://github.com/SnowLuma/SnowLuma/blob/main/EULA.md
-
-根据[第三方声明](THIRD_PARTY_NOTICES.md)，项目维护者已获得 SnowLumaDevs 的书面授权，范围包括以下用途。
-
-- 随本项目安装包分发未经修改的官方运行包。
-- 以非商业方式公开发布。
-- 允许用户主动启动、停止其**自行安装或由本项目安装的官方未修改完整发行版** SnowLuma。
-- 允许内嵌访问本机 SnowLuma WebUI。
-- **2026-10-29 补充授权（历史）**：在非商业用途下，经用户主动确认并接受 LICENSE、EULA 后，可从 SnowLuma 官方发布渠道自动下载未修改的完整发行版，并完成本地安装及基础配置。该在线下载入口已因上游闭源停止使用。
-
-该授权**不包括**修改 SnowLuma 代码或原生组件、自建镜像或商业使用。分发时仍需保留 SnowLumaDevs 署名、官方链接及完整 LICENSE/EULA。
-超出上述范围需要另行申请书面授权。SnowLuma 仍适用其自身 LICENSE/EULA，不受本项目的许可覆盖。
-
-## 首次设置与登录
-
-### SnowLuma
-
-SnowLuma 使用 **WebUI 密码**，不是控制台令牌。
-
-- 已有 `C:\path\to\SnowLuma\config\webui.json`：继续使用原密码
-- 全新安装：在向导里设置一个强密码；桌面把它作为 `SNOWLUMA_WEBUI_BOOTSTRAP_PASSWORD` 只传给这一次启动
-- 登录设备：`http://127.0.0.1:5099`，用户名 `admin`
-- 登录后请立即在 SnowLuma 内改密
-
-详细说明：[docs/FIRST-RUN-CREDENTIALS.md](docs/FIRST-RUN-CREDENTIALS.md)
-
-环境安装能力与限制：[docs/ENVIRONMENT-INSTALL.md](docs/ENVIRONMENT-INSTALL.md)
-B站活动与接入：[docs/BILIBILI.md](docs/BILIBILI.md)
-版本获取方式见 [docs/UPDATE.md](docs/UPDATE.md)
-Memory V4 召回与生命周期：[docs/MEMORY-V4.md](docs/MEMORY-V4.md)
-MaiBot 记忆导入：[docs/MAIBOT-IMPORT.md](docs/MAIBOT-IMPORT.md)
-数据迁移与兼容性：[docs/DATA-MIGRATION.md](docs/DATA-MIGRATION.md)
-
-### qq-bridge
-
-- 首次启动 bridge 自动生成 `state/console-token`
-- 内嵌「qq-bridge 控制台」不需要手动输入令牌；主进程自动注入请求头
-- 外部浏览器打开 `http://127.0.0.1:3100/` 时才需要手动读取该文件
-- 不要把 `console-token` 提交到 Git 或打进分享包
-
-## 开发与验证
-
-Windows x64 发布入口为 `rust-manager`。准备好[构建依赖和授权运行包](docs/WINDOWS-BUILD.md)后，在仓库根目录执行以下命令。
+使用 Windows x64、Node.js 24、PowerShell 7 和 Rust MSVC 工具链。普通源码检查无需登录 QQ。
 
 ```powershell
+git clone https://github.com/taoshur/dafiyu-qq-desktop.git
+cd dafiyu-qq-desktop
 npm ci --ignore-scripts
 npm test
+cargo check --locked --manifest-path rust-manager/core/Cargo.toml
+```
+
+制作标准完整版前，按 **[Windows 构建说明](docs/WINDOWS-BUILD.md)** 准备获准使用的 SnowLuma 官方运行包、Python 嵌入式环境、WebView2 引导程序和 NSIS。请勿直接使用已有登录数据的组件目录作为构建输入。
+
+```powershell
 npm run build
 npm run test:rust
 npm run verify:build
 ```
 
-`npm test` 可独立运行。`npm run build` 生成标准完整版，`npm start` 启动本地构建。旧 Electron 工具仅用于兼容性开发，见 `legacy:*` 脚本。[Rust 管理器](rust-manager/README.md)和[桥接原生模块](rust-manager/core/README.md)分别说明运行边界与测试方法。
+安装包和校验清单位于 `rust-manager\dist`。构建完成后可用 `npm start` 打开本地管理器。原 Electron 工具保留在 `legacy:*` 脚本中。
 
-### Memory V3 + V4 架构
+[管理器源码与验证](rust-manager/README.md) · [桥接原生模块](rust-manager/core/README.md) · [贡献指南](CONTRIBUTING.md)
 
-Memory 的核心在 qq-bridge/DSH 侧，桌面的定位是**可观测、可审核、可备份，而不是绕过生产写入**。
+## SnowLuma 署名与授权
 
-```text
-QQ 消息
-  → qq-bridge 接收
-  → messages 表（去重/游标）
-  → extraction worker 批量
-  → 模型抽取候选
-  → memory_candidates（pending）
-  → 自动审核（可选，管理器配置）
-       ├─ 质量通过 / 来源存在 / 超过阈值 → 自动 apply
-       └─ 低可信 / 敏感 / 缺来源 → 保持 pending
-  → facts / events
-  → V4 多信号召回
-  → 按 token 预算注入 DSH 上下文
-```
+[SnowLuma](https://github.com/SnowLuma/SnowLuma) 由 **SnowLumaDevs** 开发。本项目已取得书面授权，在授权范围内以非商业形式随安装包分发未经修改的官方运行包，并支持用户主动启停和内嵌访问本机 WebUI。
 
-自动审核的边界：
-
-- 只处理 `fact` / `event`
-- 有效可信度默认 `>= 0.55`
-- 必须有来源消息
-- 排除 `privacy_risk`、`ops_event`、`over_inference`、`uncertain`、`misattribution`
-- 可设置每日上限，`0` 表示不限
-- 只通过 `socialV2.memory.autoReview` 生效，管理器负责读写配置，实际写入仍在 qqbridge
-- 自动审核是 `observeOnly=true` 下的显式例外；没有开启时，所有候选仍需人工确认
-
-优势：
-
-- **批量 + 游标**：避免每条消息单独调用模型，控制成本；游标保证中断后可继续。
-- **候选层**：模型输出先进入 `memory_candidates`，不直接污染长期事实；`facts/events` 只接收审核或自动审核通过的内容。
-- **证据与质量**：候选带来源会话、批次、证据、质量/置信度、时间精度和作用域，方便回溯。
-- **去重与幂等**：`dedupe_key`、`batch_key`、消息唯一键避免重复抽取和重复候选。
-- **观察模式**：生产库 `observeOnly=true` 时默认不会自动晋升候选；开启自动审核后，只有满足规则的安全事实/事件例外。
-- **桌面边界**：浏览默认用 SQLite `query_only`；审核和 MaiBot 导入是显式动作，分别写审计/备份，不清理 WAL。
-- **测试库隔离**：`%APPDATA%\dafiyu-desktop\state\memory-test.db` 可安全演练 apply/reject，不与生产库混用。
-- **备份一致性**：`VACUUM INTO` 生成包含已提交 WAL 数据的一致性快照，并校验 manifest/SHA256/表计数。
-
-#### V4 召回
-
-- 最近 3 条非 bot 消息 + 当前话题构造查询，不再只看最后一句
-- 人物、时间范围、事件参与者、关键词多路候选
-- 相关性 40% / 可信度 25% / 重要性 15% / 时间 10% / 活跃度 10% 重排
-- 时间类问题优先保留时间范围内的事件
-- 事实/事件去重，单人最多 3 条
-- 真实 token 预算，默认 600
-- `memory_recall_diagnostics` 记录候选数、选中 ID、token、时间过滤，不保存聊天原文
-
-#### V4 可逆遗忘
-
-- `facts/events` 增加 `importance`、`activation`、`last_recalled_at`、`reinforcement_count`、`lifecycle_state`
-- 可信度、重要性、活跃度互相独立
-- `Active ⇄ Dormant ⇄ Archived`；归档不删除、不改变 `status`
-- 高重要性（默认 >= 0.8）不会被归档
-- 只有实际注入的记忆才轻微提升活跃度；召回不增加 `reinforcement_count`
-- 归档记忆仍可被深度检索；事实有效性仍由 `status` 单独决定
-
-详细说明：[docs/MEMORY-V4.md](docs/MEMORY-V4.md)
-
-桌面的 Memory 页面提供：
-
-- facts / events / pending candidates 浏览与搜索
-- 候选证据、置信度、时间精度、作用域、质量
-- 生产候选审核（显式解锁、批准/编辑/拒绝/撤销、审计）
-- 隔离测试库审核
-- MaiBot 记忆一键导入为待审核候选
-- 数据库完整性检查
-
-## 配置文件清单（Agent 修改指南）
-
-**[打开配置文件清单（Agent 修改指南）](docs/CONFIG-INVENTORY.md)**
-
-先核对「设置 → 常用设置」中的组件路径。控制中心安装包带有 QQ Bridge 源码和 SnowLuma 运行文件，运行时读取用户选定的目录。直接修改 `resources` 下的副本可能不生效，重新安装时也可能丢失改动。
-
-| 要做的事 | 先看哪里 |
-| --- | --- |
-| 接回旧机器人、确认原记忆或备份 | [安装、迁移与备份](docs/CONFIG-INVENTORY.md#setup-and-backup) |
-| 调整翻唱音色、曲库与发送方式 | [翻唱配置](docs/CONFIG-INVENTORY.md#singing) |
-| 选择本地绘图模型或检查运行文件 | [本地绘图](docs/CONFIG-INVENTORY.md#drawing) |
-| 调整抖音值班、分享和回复权限 | [抖音数据与设置](docs/CONFIG-INVENTORY.md#douyin) |
-| 检查自动审核、好友申请和日记 | [记忆与其他开关](docs/CONFIG-INVENTORY.md#memory-controls) |
-
-### 组件与配置文件
-
-| 组件 | 主要配置文件 | 是否可手改 | 说明 |
-|---|---|---|---|
-| 管理器 | `%APPDATA%\dafiyu-desktop\config\config.json` | 可以 | 路径、主题、控制开关；不含 QQ token |
-| qqbridge | `<qq-bridge>\config.json` | 可以，先备份 | 机器人主配置，包含敏感 token |
-| qqbridge 角色 | `<qq-bridge>\roles\*.md` | 可以 | 角色卡，先复制再改 |
-| SnowLuma | `<SnowLuma 目录>\config\*.json` | 部分可以 | 端口/OneBot 可读；密码哈希只通过 WebUI |
-| SnowLuma 数据 | `<SnowLuma 目录>\data\` | **不要手改** | 消息、身份数据库 |
-| DSH | `%USERPROFILE%\.dsh\profiles\desktop\` | **不建议手改** | 通过 DSH 界面管理 |
-| DSH 凭据 | `%USERPROFILE%\.dsh\.credentials.yaml` | **绝对不要读给外部** | 模型凭据 |
-
-### 最小配置清单
-
-如果要让大肥鱼真正跑起来，至少需要：
-
-```text
-管理器：
-  repoRoot
-  snowlumaRoot
-  dshExe
-  controlEnabled
-
-qqbridge：
-  dsh.baseUrl / dsh.authToken
-  snowluma.httpUrl / wsUrl / accessToken
-  ownerQQ
-  allow.private / allow.groups
-  agentPreset
-  socialV2.enabled
-
-角色：
-  roles/*.md
-
-SnowLuma：
-  QQ 登录完成
-  OneBot HTTP 3000 / WS 3001 就绪
-
-DSH：
-  provider / model / 凭据
-```
-
-如果要允许主动发消息，还需要：
-
-```text
-socialV2.proactive.enabled = true
-```
-
-但主动模式只给模型“主动机会”，不保证每次一定发言。
-
-### Agent 修改流程
-
-```text
-1. 确认要改哪个组件、哪个文件
-2. 读取当前文件和 config.example.json
-3. 备份 config.json / roles/
-4. 只改目标字段，保留未知字段
-5. 检查 JSON 合法性
-6. 停止受影响的服务
-7. 启动并检查 3000 / 3001 / 3100
-8. 失败立即恢复备份
-```
-
-### 禁止事项
-
-```text
-不要读取或输出：
-  authToken
-  accessToken
-  apiKey
-  ownerQQ
-  cookie
-  passwordHash / passwordSalt
-  .credentials.yaml
-
-不要直接修改：
-  state/*.db
-  state/*.db-wal
-  state/*.db-shm
-  SnowLuma/data/*.db
-  任何 token / key 文件
-```
-
-详细字段表、默认值、敏感标记和 Agent 提示词模板都在：
-
-**[docs/CONFIG-INVENTORY.md](docs/CONFIG-INVENTORY.md)**
-
-## 数据位置
-
-- 桌面配置/日志/测试库：`%APPDATA%\dafiyu-desktop`
-- 生产记忆默认位于 `<qq-bridge>/state/memory.db`，自定义位置见 `socialV2.memory.dbPath`
-- 日记：`<qq-bridge>/state/diary.db`
-- B站活动台账：`<qq-bridge>/state/bili-watch.jsonl`
-- 备份：`<qq-bridge>/backups/desktop-*`（以实际配置为准）
-- MaiBot 导入前备份：`%APPDATA%\dafiyu-desktop\state\maibot-import-*.db`
-
-这些目录中的用户数据**不进入仓库**。
+安装包保留原版 EULA 和隐私声明，源码仓库不提交 SnowLuma 专有运行文件。授权范围不包括修改其原生组件、自建镜像或商业使用。请参阅[第三方声明](THIRD_PARTY_NOTICES.md)及随包的 `resources\SnowLuma\EULA.md`。
 
 ## License
 

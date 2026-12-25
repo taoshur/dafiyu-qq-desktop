@@ -221,7 +221,7 @@ rust-manager/installer.nsi -> dist/Dafiyu-Rust-Setup.exe
 | `writes.comments`、`writes.dm`、`writes.autoComment`、`writes.autoDm`、`writes.requireConfirm` | 评论、私信及自动化权限，可能实际对外发送。 |
 | `writes.commentMention.enabled`、`writes.mentionPollSeconds`、`writes.maxMentionRepliesPerDay` | 提及回复、轮询间隔和每日上限。排查时区分发现通知、生成草稿和提交结果。 |
 
-`cookie.bin`、`douyin_cookie.txt` 属凭据，`activity.jsonl`、`mention-state.json`、`dm-state.json` 和 `share-queue.json` 属活动记录、去重状态和发送队列。勿把这些文件当配置改写。不要通过删除去重状态或试发真实评论来验证设置。
+Rust 版的 `cookie-rust.dpapi`、旧版的 `cookie.bin` 和临时文件 `douyin_cookie.txt` 属凭据，`activity.jsonl`、`mention-state.json`、`dm-state.json` 和 `share-queue.json` 属活动记录、去重状态和发送队列。勿把这些文件当配置改写。不要通过删除去重状态或试发真实评论来验证设置。
 
 实现见 [抖音设置](../src/main/douyin/config.js) 和 [运行目录](../src/main/douyin/runtime.js)。
 
