@@ -68,10 +68,9 @@ upstream `LICENSE` and the respective projects' licenses before use.
     and basic configuration.
   - The project separately obtained written permission from SnowLumaDevs to
     distribute the unmodified runtime bundled in the installer.
-- The permission does **not** cover modifying SnowLuma code/native components,
-  self-hosting mirrors, or commercial use (except the separately authorized
-  unmodified runtime bundled in the installer). SnowLuma
-  remains under its own LICENSE/EULA; this project's license does not override it.
+- The permissions listed above summarize historical correspondence. The
+  scope of the project's permissions is governed by its written agreements
+  with SnowLumaDevs. SnowLuma retains its own LICENSE/EULA.
 - The current installer includes a SnowLuma runtime under the separate
   written permission described above; retain SnowLumaDevs attribution,
   official links, and the complete LICENSE/EULA.
