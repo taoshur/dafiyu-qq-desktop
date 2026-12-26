@@ -157,9 +157,16 @@ function memoryPage() {
       <section class="card stat"><span>待你确认</span><b class="${counts.pending ? 'warn' : ''}">${counts.pending}</b><small>其中已采纳 ${counts.applied} 条</small></section>
       <section class="card stat"><span>数据库自检</span><b class="${status.integrity === 'ok' ? 'ok' : 'warn'}">${status.integrity === 'ok' ? '正常' : '需检查'}</b><small>数据库 ${fmtSize(status.file.size)} + 写日志 ${fmtSize(status.wal.size)}</small></section>
     </div>
+    ${status.extraction ? `<section class="card panel" style="margin-top:14px">
+      <div class="section-title"><h3>消息提取</h3><span>共 ${Number(counts.messages)} 条消息</span></div>
+      <div class="actions"><span class="meta-pill">已处理 ${Number(status.extraction.done)}</span>
+        <span class="meta-pill">待提取 ${Number(status.extraction.pending)}</span>
+        <span class="meta-pill ${status.extraction.failed ? 'warn' : ''}">提取失败 ${Number(status.extraction.failed)}</span></div>
+      ${status.extraction.failed ? '<p class="service-detail">原消息仍在库中。排查下方的失败原因后，可以按批次重新提取。</p>' : ''}
+    </section>` : ''}
     ${m.dead && m.dead.length ? `<section class="card panel" style="margin-top:14px">
-      <div class="section-title"><h3>提取死信</h3><span>${m.dead.length} 个失败批次</span></div>
-      <p class="service-detail">这些批次已超过最大重试次数，消息被暂时跳过。重试只会重新排队抽取，不会删除已有记忆。</p>
+      <div class="section-title"><h3>提取失败的批次</h3><span>${m.dead.length} 个失败批次</span></div>
+      <p class="service-detail">重试会将本批次的消息重新排队，沿用现有模型和审核设置。</p>
       <div class="memory-table-wrap"><table class="table memory-table">
         <thead><tr><th>批次</th><th>会话</th><th>消息数</th><th>尝试</th><th>错误</th><th>操作</th></tr></thead>
         <tbody>${m.dead.map((row) => `<tr>

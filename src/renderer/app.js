@@ -76,11 +76,12 @@ const state = {
 const PAGE_META = {
   diary: ['日记', '大肥鱼自己决定什么时候写；没有定时任务'],
   overview: ['总览', ''],
+  performance: ['性能监控', '资源占用、回复耗时与记忆库检查'],
   services: ['服务', '按依赖顺序启动，只停止由本软件启动的服务'],
   embed: ['服务网页', '内嵌本机 WebUI；页面权限与原服务一致'],
   setup: ['首次设置', '首次部署时设置 SnowLuma 密码；bridge 令牌由本机自动生成'],
   environment: ['环境安装', '检测 SnowLuma / qq-bridge / DSH；可自动安装的部分才提供一键安装'],
-  startup: ['启动与恢复', '三个开关互相独立；默认全部关闭'],
+  startup: ['启动与恢复', '各开关互相独立；默认全部关闭'],
   logs: ['运行日志', '只读查看，不会删除或截断原文件'],
   env: ['环境检查', '启动前先确认运行时、配置与数据目录'],
   config: ['设置', '桌面外观、聊天与好友设置'],
@@ -303,6 +304,7 @@ function render() {
   normalizeMemoryReviewSession();
   let html = '';
   if (state.page === 'overview') html = overview(snapshot);
+  else if (state.page === 'performance') html = performancePage();
   else if (state.page === 'services') html = servicesPage(snapshot);
   else if (state.page === 'embed') html = embedPage(snapshot);
   else if (state.page === 'setup') html = setupPage();
@@ -313,7 +315,7 @@ function render() {
   else if (state.page === 'startup') html = startupPage();
   else if (state.page === 'logs') html = logsPage();
   else if (state.page === 'env') html = envPage(snapshot);
-  else if (state.page === 'config') html = configPage(snapshot);
+  else if (state.page === 'config') { html = configPage(snapshot); }
   else if (state.page === 'memory') html = memoryPage();
   else if (state.page === 'diary') html = diaryPage();
   else if (state.page === 'backups') html = backupsPage();
@@ -393,12 +395,32 @@ function renderLogBody() {
     body.innerHTML = `<span class="log-empty">${query ? '没有匹配的行' : '（空）'}</span>`;
     return;
   }
-  body.innerHTML = lines.map((line, index) => {
+  const prev=body._renderedLog;
+  let offset=0, reused=0;
+  if (prev && prev.query===query && prev.source===data.file && prev.lines.length===body.childElementCount && body.firstElementChild?.classList.contains('log-line')) {
+    // Reuse an unchanged prefix or a sliding tail, including repeated log lines.
+    for(;offset<prev.lines.length;offset++){
+      if(prev.lines[offset]!==lines[0])continue;
+      const n=Math.min(lines.length,prev.lines.length-offset);
+      let i=1;
+      while(i<n && prev.lines[offset+i]===lines[i])i++;
+      if(i===n){reused=n;break;}
+    }
+  }
+  if (!reused) body.replaceChildren();
+  else {
+    for(let i=0;i<offset;i++)body.firstElementChild.remove();
+    while(body.childElementCount>reused)body.lastElementChild.remove();
+    if(offset)for(let i=0;i<reused;i++)body.children[i].firstElementChild.textContent=String(i+1);
+  }
+  const appended = lines.slice(reused).map((line, index) => {
     const cls = /error|失败|异常|fatal|exception/i.test(line) ? 'err'
       : /warn|警告|超时|timeout/i.test(line) ? 'warn'
         : /info|在线|已启动|connected/i.test(line) ? 'info' : '';
-    return `<span class="log-line ${cls}"><span class="ln">${index + 1}</span>${highlight(line)}</span>`;
+    return `<span class="log-line ${cls}"><span class="ln">${reused + index + 1}</span>${highlight(line)}</span>`;
   }).join('');
+  if(appended)body.insertAdjacentHTML('beforeend',appended);
+  body._renderedLog={query,source:data.file,lines};
   const meta = $('log-meta');
   if (meta) meta.textContent = `${fmtSize(data.size)} · ${fmtTime(data.mtimeMs)} · 显示 ${lines.length} 行${data.truncated ? '（已截断）' : ''}`;
   const file = $('log-file');
@@ -406,14 +428,23 @@ function renderLogBody() {
   if (state.logs.follow) body.scrollTop = body.scrollHeight;
 }
 
-async function loadLogs(force = true) {
-  if (!force || state.busy) return;
+let logRequest = 0;
+async function loadLogs(force = true, follow = false) {
+  if (!force || state.busy || (follow && state.logs.viewCleared)) return;
+  const revision = ++logRequest;
+  const { source, lines, data: old } = state.logs;
+  const current = () => revision === logRequest && state.page === 'logs' &&
+    state.logs.source === source && state.logs.lines === lines && (!follow || state.logs.follow);
   try {
-    const data = await api.logsTail({ source: state.logs.source, lines: state.logs.lines });
+    const previous = follow && old?.source === source
+      ? { file: old.file, size: old.size, exists: old.exists, mtimeMs: old.mtimeMs, limit: old.limit } : undefined;
+    const data = await api.logsTail({ source, lines, previous });
+    if (!current() || data.unchanged) return;
     state.logs.data = data;
     state.logs.viewCleared = false;
     renderLogBody();
   } catch (error) {
+    if (!current()) return;
     const body = $('log-body');
     if (body) body.innerHTML = `<span class="log-empty">读取失败：${esc(error.message)}</span>`;
   }
@@ -641,6 +672,7 @@ function refreshServices() {
 
 function syncServiceWatch() {
   if (!api.serviceSnapshot) return;
+  api.watchServices?.(servicesVisible()).catch(() => {});
   serviceWatch.revision++;
   clearTimeout(serviceWatch.timer);
   if (servicesVisible()) {
@@ -939,7 +971,7 @@ async function importDesktopConfig() {
     const labels = {
       ownerTitle: '称呼', theme: '界面主题', repoRoot: 'qq-bridge 目录', snowlumaRoot: 'SnowLuma 目录',
       dshExe: 'DSH 可执行文件', controlEnabled: '真实控制', managerAutostart: '管理器登录自启',
-      botAutostart: '机器人自启', autoRecovery: '异常自动恢复'
+      botAutostart: '机器人自启', autoRecovery: 'SnowLuma 异常恢复', bridgeRecovery: 'QQ Bridge 异常恢复'
     };
     const diff = (preview.diff || []).map((row) => `${labels[row.key] || row.key}: ${row.before ?? '空'} → ${row.after ?? '空'}`);
     showModal({
@@ -999,7 +1031,35 @@ async function discoverDesktopPaths(chooseFolder = false) {
   }
 }
 
+let profileBusy=false;
+function migrateProfile(back) {
+  const source=state.settings?.repoRoot;
+  if(!source||profileBusy)return;
+  showModal({
+    title:back?'切回迁移前的项目？':'复制并迁移当前项目？',
+    body:back?`将使用 ${state.settings.migrationOrigin}。当前副本和新增数据会保留，不合并到原项目。`:
+      `从 ${source} 复制到本机应用数据目录 DafiyuProfiles。核对配置、文件和数据库后才切换。请预留空间，完成前不要启动或修改桥接。`,
+    confirmText:back?'切回原项目':'开始迁移',
+    onConfirm:async()=>{
+      if(profileBusy||state.settings?.repoRoot!==source)return;
+      profileBusy=true;
+      toast(back?'正在核对原项目…':'正在复制并核对数据，请稍候…');
+      let result;
+      try {
+        result=await api.migrationApply({source,action:back?'profile-return':'profile-copy',confirmed:true});
+        state.settings=await api.settingsGet();
+        state.info=await api.info();
+        await refresh(true);
+        toast(back?'已切回原项目，迁移副本已保留':`已迁移 ${result.files} 个文件、${result.databases} 个数据库。启动前请核对记忆和设置。`);
+      } catch(error){
+        toast((result?'项目已切换，请刷新界面。':'未切换项目。')+error.message);
+      } finally {profileBusy=false}
+    }
+  });
+}
+
 async function saveDesktopPaths() {
+  if(profileBusy)return toast('请等待迁移完成');
   const ownerTitle = $('cfg-ownerTitle')?.value.trim();
   const repoRoot = $('cfg-repoRoot')?.value.trim();
   const snowlumaRoot = $('cfg-snowlumaRoot')?.value.trim();
@@ -1007,7 +1067,11 @@ async function saveDesktopPaths() {
   const theme = $('cfg-theme')?.value || state.settings?.theme || 'dark';
   try {
     const current = await api.settingsGet();
-    const saved = await api.settingsSave({ ...current, ownerTitle, repoRoot, snowlumaRoot, dshExe, theme });
+    const saved = await api.settingsSave({
+      ownerTitle, repoRoot, snowlumaRoot, dshExe, theme,
+      residentTools: $('cfg-owner-tools')?.checked ?? current.residentTools === true,
+      resourceMode: $('cfg-resource-mode')?.value || current.resourceMode || 'balanced'
+    });
     state.settings = saved;
     applyTheme(saved.theme);
     toast('桌面设置已保存（未重启服务，未改项目配置）');
@@ -1654,8 +1718,14 @@ function askMemoryEdit(id) {
   const isEvent = String(selected.kind) === 'event';
   const current = isEvent ? (selected.summary || '') : (selected.value || '');
   const next = window.prompt(isEvent ? '编辑事件摘要' : '编辑事实内容', current);
-  if (next == null || next.trim() === current) return;
-  const edit = isEvent ? { summary: next.trim() } : { value: next.trim() };
+  if (next == null) return;
+  const edit = next.trim() === current ? {} : isEvent ? { summary: next.trim() } : { value: next.trim() };
+  if (!isEvent && !selected.subject_qq) {
+    const qq = window.prompt('补全主体 QQ（仅限这批消息中的发言人或私聊对方，留空暂不补全）', '');
+    if (qq == null) return;
+    if (qq.trim()) edit.subject_qq = qq.trim();
+  }
+  if (!Object.keys(edit).length) return;
   reviewProductionCandidate('edit', id, edit);
 }
 
@@ -1723,6 +1793,7 @@ function isFormInteractionActive() {
 }
 
 async function refresh(showSpin = true) {
+  if (state.page === 'performance') return refreshPerformance();
   if (servicesVisible()) {
     if (showSpin) $('refresh-btn').classList.add('is-spinning');
     try {
@@ -1737,6 +1808,13 @@ async function refresh(showSpin = true) {
   if (state.busy) return;
   state.busy = true;
   const firstSnapshot = !state.snap;
+  // The overview counters are independent of the service scan. Keep them local
+  // until the page revision is checked, and never block migration on this read.
+  const initialOverview = firstSnapshot && state.page==='overview';
+  const controls = initialOverview ? api.controlState().then(value=>({value}),()=>null) : null;
+  const watchdog = initialOverview ? api.watchdogStatus().catch(()=>null) : null;
+  const initialMemory = initialOverview
+    ? api.memoryStatus('prod').catch(()=>null) : null;
   if (showSpin) $('refresh-btn').classList.add('is-spinning');
   try {
     try {
@@ -1748,19 +1826,29 @@ async function refresh(showSpin = true) {
       if (revision !== serviceWatch.revision && state.snap) return;
       state.error = `无法读取运行状态：${error.message}`;
     }
-    if (firstSnapshot) render();
+    // Render a slow first scan progressively. In the common case all the
+    // auxiliary reads are ready and we can avoid constructing the view twice.
+    const progressive = initialOverview ? setTimeout(()=>{
+      if(revision===serviceWatch.revision && state.page==='overview') render();
+    },80) : null;
+    if(firstSnapshot && !initialOverview) render();
 
     const checks = [
-      refreshControl(),
-      api.watchdogStatus().then((value) => { state.watchdog = value; }, () => { state.watchdog = null; })
+      controls ? controls.then(result=>{
+        if(result && revision===serviceWatch.revision) state.control=result.value;
+      }) : refreshControl(),
+      (watchdog || api.watchdogStatus()).then((value) => {
+        if(revision===serviceWatch.revision) state.watchdog = value;
+      }, () => { if(revision===serviceWatch.revision) state.watchdog = null; })
     ];
     if (['services', 'startup'].includes(state.page)) {
       checks.push(api.startupStatus().then((value) => { state.startupStatus = value; }, () => { state.startupStatus = null; }));
     }
     if (state.page === 'overview' || state.page === 'memory') {
-      checks.push(api.memoryStatus('prod').then((value) => { state.memoryOverview = value; }, () => { state.memoryOverview = null; }));
+      checks.push((initialMemory || api.memoryStatus('prod')).then((value) => { if(revision===serviceWatch.revision) state.memoryOverview = value; }, () => { if(revision===serviceWatch.revision) state.memoryOverview = null; }));
     }
-    await Promise.all(checks);
+    try { await Promise.all(checks); } finally { if(progressive!==null)clearTimeout(progressive); }
+    if(initialOverview && revision!==serviceWatch.revision)return;
 
     // Background refreshes preserve open native form controls.
     if (showSpin === false && isFormInteractionActive()) return;
@@ -1790,24 +1878,43 @@ async function placeEmbed() {
   } catch { /* ignore */ }
 }
 
-async function syncEmbed() {
+// Keep view creation and teardown in order, even across fast tab changes.
+let embedRevision = 0;
+let embedQueue = Promise.resolve();
+function hideEmbed() {
+  ++embedRevision;
+  state.embed.busy = false;
+  embedQueue = embedQueue.then(() => api.embedHide()).catch(() => {});
+  return embedQueue;
+}
+function syncEmbed() {
   if (state.page !== 'embed') return;
   const e = state.embed;
+  const service = e.service, revision = ++embedRevision;
+  const active = () => revision === embedRevision && state.page === 'embed' && service === e.service;
   e.busy = true;
   e.error = null;
+  e.result = null;
   render();
-  try {
-    const result = await api.embedShow(e.service);
-    e.result = result;
-    if (!result?.ok) e.error = result?.reason || '内嵌页面加载失败';
-  } catch (error) {
-    e.result = null;
-    e.error = error.message;
-  } finally {
-    e.busy = false;
-    render();
-    await placeEmbed();
-  }
+  const show = async () => {
+    if (!active()) return;
+    try {
+      const result = await api.embedShow(service);
+      if (!active()) return;
+      e.result = result;
+      if (!result?.ok) e.error = result?.reason || '内嵌页面加载失败';
+    } catch (error) {
+      if (active()) e.error = error.message;
+    } finally {
+      if (active()) {
+        e.busy = false;
+        render();
+        await placeEmbed();
+      }
+    }
+  };
+  embedQueue = embedQueue.then(show, show);
+  return embedQueue;
 }
 
 async function copyDeepSeekPrompt() {
@@ -2549,10 +2656,12 @@ async function openPage(page) {
     window.scrollTo(0, 0);
   }
   state.page = page;
+  if (previous === 'performance' && page !== previous) stopPerformance();
   if (page === 'services' || previous === 'services') syncServiceWatch();
   if (previous === 'embed' && page !== 'embed') {
-    try { await api.embedHide(); } catch { /* ignore */ }
+    await hideEmbed();
   }
+  if (page === 'performance') { render(); await refreshPerformance(); return; }
   if (page === 'logs' && !state.logsList) {
     try { state.logsList = await api.logsList(); } catch { state.logsList = []; }
   }
@@ -2590,6 +2699,9 @@ async function openPage(page) {
 
 function bind() {
   document.addEventListener('visibilitychange', syncServiceWatch);
+  window.addEventListener('dafiyu-services-changed', () => {
+    if (servicesVisible()) refreshServices();
+  });
   window.addEventListener('focus', syncServiceWatch);
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => openPage(btn.dataset.page));
@@ -2741,10 +2853,7 @@ function bind() {
       const service = embedTab.dataset.embedService;
       if (service !== state.embed.service) {
         state.embed.service = service;
-        state.embed.result = null;
-        state.embed.error = null;
-        api.embedHide().catch(() => {});
-        render();
+        hideEmbed();
         syncEmbed();
       }
       return;
@@ -2788,6 +2897,8 @@ function bind() {
       applyTheme(theme);
       return;
     }
+    if (event.target.closest('#cfg-profile-copy')) { migrateProfile(false); return; }
+    if (event.target.closest('#cfg-profile-return')) { migrateProfile(true); return; }
     if (event.target.closest('#cfg-save-theme')) { saveDesktopPaths(); return; }
     if (event.target.closest('#chat-detect-models')) { detectChatModels(); return; }
     if (event.target.closest('#chat-save')) { saveChatSettings(); return; }
@@ -2897,7 +3008,9 @@ function bind() {
     }
     if (event.target.closest('#log-copy')) {
       const body = $('log-body');
-      const text = body ? body.innerText : '';
+      // Off-screen log rows may not have a layout yet.
+      const rows = body?.querySelectorAll('.log-line');
+      const text = rows?.length ? Array.from(rows, row => row.textContent).join('\n') : body?.innerText || '';
       const area = document.createElement('textarea');
       area.value = text;
       document.body.appendChild(area);
@@ -2909,6 +3022,7 @@ function bind() {
       return;
     }
     if (event.target.closest('#log-clear')) {
+      logRequest++;
       state.logs.viewCleared = true;
       renderLogBody();
       toast('视图已清空，原日志文件未改动');
@@ -2965,9 +3079,24 @@ function applyTheme(theme = state.settings?.theme || 'dark') {
   document.documentElement.style.colorScheme = resolved;
 }
 
-async function boot() {  bind();
+async function awaitProfileStartup() {
+  let current=await api.info().catch(()=>null);
+  let status=current?.profileStartup;
+  if(status?.state!=='checking')return current;
+  const main=$('view');
+  main.innerHTML='<section class="card panel" role="status"><h3>正在核对旧项目</h3><p>识别到 1.x 配置后会自动复制并校验数据。完成后会自动进入控制台。请暂时不要启动旧桥接或修改文件。</p></section>';
+  while(status?.state==='checking'){
+    await new Promise(resolve=>setTimeout(resolve,350));
+    const info=await api.info().catch(()=>null);
+    if(info){current=info;status=info.profileStartup;}
+  }
+  return current;
+}
+async function boot() {
+  const startupInfo=await awaitProfileStartup();
+  bind();
   startClock();
-  try { state.info = await api.info(); } catch { state.info = {}; }
+  try { state.info = startupInfo || await api.info(); } catch { state.info = {}; }
   try { state.settings = await api.settingsGet(); } catch { state.settings = null; }
   applyTheme();
   render();
@@ -2982,6 +3111,7 @@ async function boot() {  bind();
   refreshComponent({ silent: true }).catch(() => {});
   await maybeOpenWizard();
   setTimeout(() => {
+    if (state.settings?.profileMigrationV1 || state.info?.profileStartup || state.info?.safeMode) return;
     if (state.guide.open || state.wizard.open) return;
     let seen = false;
     try { seen = localStorage.getItem('dafiyu.guide.completed.v1') === '1'; } catch { /* ignore */ }
@@ -2996,7 +3126,7 @@ async function boot() {  bind();
     refresh(false);
   }, 20000);
   setInterval(() => {
-    if (!document.hidden && state.page === 'logs' && state.logs.follow) loadLogs();
+    if (!document.hidden && state.page === 'logs' && state.logs.follow) loadLogs(true, true);
   }, 4000);
 }
 

@@ -1,9 +1,9 @@
 """Exercise only the isolated NSIS child. Never send keystrokes to the user's desktop."""
 from pathlib import Path
-import tempfile,subprocess,time
+import tempfile,subprocess,time,sys
 import win32gui as gui,win32con as wc,win32process
 base=Path(__file__).resolve().parents[1]
-exe=base/'dist/Dafiyu-Rust-Setup.exe'
+exe=(Path(sys.argv[1]).resolve() if len(sys.argv)>1 else base/'dist')/'Dafiyu-Rust-Setup.exe'
 parent=Path(tempfile.mkdtemp(prefix='目录测试-',dir=base/'target'))
 initial=parent/'original'
 chosen=parent/'自选 路径'

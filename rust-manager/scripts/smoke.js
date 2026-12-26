@@ -16,6 +16,10 @@
       report.readyMs=Math.round(performance.now());
       report.overview=document.getElementById('view').innerText.slice(0,120);
       report.memory=state.memoryOverview?.counts?.messages;
+      const panel=document.createElement('div');
+      panel.innerHTML=bridgeDiagnostics({nativeDispatch:true,nativeCore:'4.6.0',nativePrepareP95:12,adapterRunning:false,lastNativeReply:{total:89,gateway:4,memory:2},feedSaveFailures:1});
+      if(!panel.textContent.includes('89 ms')||!panel.textContent.includes('已释放')||!panel.textContent.includes('保存失败')||bridgeDiagnostics(null)) throw Error('桥接运行指标渲染失败');
+      report.bridgePanel=true;
       if(sessionStorage.getItem('reopened')||localStorage.getItem('reopened')){
         await send('reopened');return;
       }
@@ -51,10 +55,12 @@
         await openPage('overview');
         if(serviceWatch.timer && servicesVisible())throw Error('离开服务页后仍在轮询');
       } finally { delete document.hidden; }
-      for(const page of ['services','startup','env','diary','memory','logs','bilibili','config','backups','setup','singing','overview']){
+      for(const page of ['services','performance','startup','env','diary','memory','logs','bilibili','config','backups','setup','singing','overview']){
         const start=performance.now();
-        await openPage(page);
+        if(page==='performance')Object.defineProperty(document,'hidden',{configurable:true,value:false});
+        try { await openPage(page); } finally { if(page==='performance')delete document.hidden; }
         const content=document.getElementById('view').textContent.trim();
+        if(page==='performance'&&(!document.querySelector('#perf-live')||!perfView.data?.isolated))throw Error('性能页隔离检查失败');
         if(!content||state.page!==page)throw Error('页面渲染失败 '+page);
         report.pages.push({page,ms:Math.round(performance.now()-start),length:content.length});
       }

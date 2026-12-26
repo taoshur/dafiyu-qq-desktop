@@ -175,7 +175,6 @@ test('private cover requests distinguish a known artist prefix from 的 within a
     },
   });
   try {
-    h.setMode('reserved2');
     for (const [index, text] of ['大肥鱼唱汪苏泷的小星星', '唱说好的幸福呢'].entries()) {
       await h.handleIncoming('private', '123', {
         user_id: 123, self_id: 999, message_id: 8840 + index,
@@ -213,7 +212,6 @@ test('追加的已准备歌曲在主人私聊直达文件发送，并且相同�
     }
   });
   try {
-    h.setMode('reserved2');
     const event = { user_id: 123, self_id: 999, message_id: 8801, message: [{ type: 'text', data: { text: '还有耀斑' } }] };
     await h.handleIncoming('private', '123', event, h.cfg);
     await h.handleIncoming('private', '123', event, h.cfg);
@@ -260,7 +258,6 @@ test('a private request bypasses fast chat and permits an uncached lookup', asyn
     }
   });
   try {
-    h.setMode('reserved2');
     const base = { user_id: 123, self_id: 999 };
     const event = (id, text) => ({ ...base, message_id: id, message: [{ type: 'text', data: { text } }] });
     const key = 'private:123';
@@ -309,7 +306,6 @@ test('只有主人的私聊点歌会交给 Chrome 助手并复用翻唱发送', 
     },
   });
   try {
-    h.setMode('reserved2');
     const message = [{ type: 'text', data: { text: '唱《目及皆是你》 - 小蓝背心' } }];
     await h.handleIncoming('group', '456', { message_id: 8901, user_id: 123, self_id: 999, group_id: 456, message }, h.cfg);
     assert.deepEqual(loaded, []);
@@ -359,7 +355,6 @@ test('其他人点歌直接处理通用曲库，群里需要明确叫大肥鱼',
     message_id: messageId, user_id: 124, self_id: 999, group_id: 456, message
   }, h.cfg);
   try {
-    h.setMode('reserved2');
     await send('private', 8991, segments('你能唱一下《樱花草》吗？'));
     await send('private', 8991, segments('你能唱一下《樱花草》吗？'));
     await send('group', 8992, [{ type: 'at', data: { qq: 888 } }, ...segments('唱樱花草')]);
@@ -413,7 +408,6 @@ test('QQ 好友首次私聊可以联网点歌和选择确切版本', async () =>
     message_id, user_id, self_id: 999, group_id: 456, message: [{ type: 'text', data: { text } }]
   }, h.cfg);
   try {
-    h.setMode('reserved2');
     await send(124, 9101, '大肥鱼我想听你唱《测试歌曲》');
     await send(125, 9102, '唱《测试歌曲》');
     await send(126, 9103, '大肥鱼唱《测试歌曲》', true);
@@ -466,7 +460,6 @@ test('没指定歌时直接挑有缓存的歌，列歌单后可只回歌名或�
     message_id: messageId, user_id: user, self_id: 999, message: [{ type: 'text', data: { text } }]
   }, h.cfg);
   try {
-    h.setMode('reserved2');
     await send(9000, '最后一页');
     assert.deepEqual(delivered, ['最后一页']);
     delivered.length = 0;
@@ -497,7 +490,6 @@ test('普通语音接口拒发曲库原音和未绑定歌名的旧翻唱', async
   });
   let server;
   try {
-    h.setMode('reserved2');
     const key = 'private:123';
     const token = h.getSocialV2State(key).agentToken;
     server = h.startConsoleServer();
@@ -539,7 +531,6 @@ test('artist corrections and choices retry the last owner-private song', async (
     }
   });
   try {
-    h.setMode('reserved2');
     const key = 'private:123';
     const messages = ['大肥鱼来唱白月光与朱砂痣', '大籽是原唱', '那选大仔的吧'];
     for (const [index, text] of messages.entries()) {
@@ -583,7 +574,6 @@ test('bare and prefixed QQ choices retry the exact song and page without asking 
     },
   });
   try {
-    h.setMode('reserved2');
     for (const [index, text] of ['唱稻香', '唱《有点甜》，发文件', '1', '有点甜呀', '选２'].entries()) {
       await h.handleIncoming('private', '123', {
         user_id: 123, self_id: 999, message_id: 8830 + index,
@@ -645,7 +635,6 @@ test('voice is the default, a file follow-up reuses the sent cover, and voice re
     }
   });
   try {
-    h.setMode('reserved2');
     const send = (id, text) => h.handleIncoming('private', '123', {
       user_id: 123, self_id: 999, message_id: id, message: [{ type: 'text', data: { text } }]
     }, h.cfg);

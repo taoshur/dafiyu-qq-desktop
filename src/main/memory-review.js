@@ -428,6 +428,15 @@ async function reviewProductionCandidate({
       if (candidate.status !== 'pending') throw new Error('只能编辑待审候选');
       const allowed = ['summary', 'detail', 'attr', 'value', 'confidence', 'scope', 'visibility', 'happened_at', 'time_precision', 'category'];
       const changes = {};
+      if (edit && Object.hasOwn(edit, 'subject_qq')) {
+        if (candidate.kind !== 'fact') throw new Error('仅事实候选可设置主体');
+        const qq = String(edit.subject_qq ?? '').trim();
+        if (!/^[1-9]\d{4,11}$/.test(qq)) throw new Error('主体 QQ 格式无效');
+        if (candidate.conv_key !== 'private:' + qq && !db.prepare(
+          'SELECT 1 FROM messages WHERE conv_key=? AND sender_qq=? AND batch_key=? LIMIT 1'
+        ).get(candidate.conv_key, qq, candidate.batch_key)) throw new Error('原会话这批消息中没有该主体 QQ 的发言');
+        changes.subject_qq = qq;
+      }
       for (const key of allowed) {
         if (!edit || !Object.prototype.hasOwnProperty.call(edit, key)) continue;
         let value = edit[key];

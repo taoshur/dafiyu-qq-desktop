@@ -1,7 +1,7 @@
 use super::*;
 use std::io::Write;
 
-pub const FIELDS: [&str; 9] = [
+pub const FIELDS: [&str; 12] = [
     "ownerTitle",
     "theme",
     "repoRoot",
@@ -11,6 +11,9 @@ pub const FIELDS: [&str; 9] = [
     "managerAutostart",
     "botAutostart",
     "autoRecovery",
+    "bridgeRecovery",
+    "resourceMode",
+    "residentTools",
 ];
 pub fn read(path: impl AsRef<Path>) -> Result<Value> {
     let s = fs::read_to_string(path)?;
@@ -43,7 +46,7 @@ pub fn save(path: &Path, v: &Value) -> Result<()> {
 pub fn settings(home: &Path, safe: bool) -> Value {
     let raw = load(home.join("config/config.json"));
     let user = PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default());
-    let mut s = json!({"schemaVersion":1,"safeMode":safe,"ownerTitle":"爸爸","theme":"dark",
+    let mut s = json!({"resourceMode":"balanced","schemaVersion":1,"safeMode":safe,"ownerTitle":"爸爸","theme":"dark",
         "repoRoot":user.join("qq-bridge"),"snowlumaRoot":user.join("SnowLuma"),
         "dshExe":PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Programs\DeepSeek Harness\DeepSeek Harness.exe")});
     for k in FIELDS.into_iter().chain(["onboardingDismissed"]) {
@@ -55,6 +58,15 @@ pub fn settings(home: &Path, safe: bool) -> Value {
             s[k] = json!(raw[k] == true);
         }
     }
+    if !matches!(txt(&s["resourceMode"]), "eco" | "balanced" | "performance") {
+        s["resourceMode"] = json!("balanced");
+    }
+    if raw["profileMigrationV1"] == true {
+        s["profileMigrationV1"] = json!(true);
+    }
+    if raw["migrationOrigin"].is_string() {
+        s["migrationOrigin"] = raw["migrationOrigin"].clone();
+    }
     if safe {
         s["controlEnabled"] = json!(false);
     }
@@ -64,9 +76,15 @@ fn subset(p: &Value) -> Result<Value> {
     let mut out = json!({});
     for (i, k) in FIELDS.iter().copied().enumerate() {
         let Some(v) = p.get(k) else { continue };
-        if i < 5 {
+        if i < 5 || k == "resourceMode" {
             ensure!(v.is_string() && txt(v).len() <= 6000, "字段 {k} 无效");
             let value = txt(v).trim();
+            if k == "resourceMode" {
+                ensure!(
+                    matches!(value, "eco" | "balanced" | "performance"),
+                    "资源模式无效"
+                );
+            }
             if k == "theme" {
                 ensure!(matches!(value, "dark" | "light" | "auto"), "主题值无效");
             }
@@ -119,6 +137,11 @@ pub fn update(home: &Path, p: &Value) -> Result<Value> {
             );
         }
         data[k] = v.clone();
+    }
+    // Keep historical keys private for rollback. They no longer select a runtime.
+    if baseline["repoRoot"] != data["repoRoot"] && data["repoRoot"].is_string() {
+        data.as_object_mut().unwrap().remove("migrationOrigin");
+        data["residentTools"] = json!(false);
     }
     if let Some(b) = p["onboardingDismissed"].as_bool() {
         data["onboardingDismissed"] = json!(b);
@@ -295,4 +318,38 @@ pub fn social(repo: &Path, ch: &str, p: &Value) -> Result<Value> {
         result["needsBridgeRestart"] = json!(true);
     }
     Ok(result)
+}
+
+pub struct Resources {
+    pub sample_s: u64,
+    pub cache_s: u64,
+    pub worker_s: u64,
+    pub watch_ms: u64,
+    pub health_ms: u64,
+    pub refresh_ms: u64,
+}
+pub fn resources(s: &Value) -> Resources {
+    let (sample_s, cache_s, worker_s, watch_ms, health_ms, refresh_ms) =
+        match txt(&s["resourceMode"]) {
+            "eco" => (60, 8, 30, 500, 1500, 10000),
+            "performance" => (15, 2, 180, 150, 450, 3000),
+            _ => (30, 4, 60, 250, 750, 5000),
+        };
+    Resources {
+        sample_s,
+        cache_s,
+        worker_s,
+        watch_ms,
+        health_ms,
+        refresh_ms,
+    }
+}
+#[test]
+fn resource_profiles() {
+    assert_eq!(resources(&json!({})).sample_s, 30);
+    assert!(subset(&json!({"resourceMode":"fast"})).is_err());
+    for (mode, secs) in [("eco", 60), ("balanced", 30), ("performance", 15)] {
+        let s = subset(&json!({"resourceMode":mode})).unwrap();
+        assert_eq!(resources(&s).sample_s, secs);
+    }
 }

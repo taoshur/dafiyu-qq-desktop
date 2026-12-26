@@ -12,15 +12,21 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, Webview};
+#[path = "../core/src/bridge_abi.rs"]
+mod bridge_abi;
 mod config;
 mod db;
 mod desktop;
 mod evidence;
 mod files;
 mod health;
+mod performance;
 mod service;
 mod singing;
+mod stop;
 mod system;
+mod upgrade;
+mod migration;
 mod worker;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn txt(v: &Value) -> &str {
@@ -49,7 +55,11 @@ struct Context {
     worker: worker::Worker,
     start: Instant,
     writes: Mutex<()>,
+    profile_startup: Mutex<Value>,
     exit: AtomicBool,
+    performance: Mutex<performance::Monitor>,
+    warm_generation: std::sync::atomic::AtomicU64,
+    watch_generation: std::sync::atomic::AtomicU64,
     embed: Mutex<String>,
     watchdog: Mutex<Option<(Instant, Value)>>,
     snapshot: Mutex<Option<(Instant, Value)>>,
@@ -75,7 +85,11 @@ impl Context {
             legacy,
             start: Instant::now(),
             writes: Mutex::new(()),
+            profile_startup: Mutex::new(Value::Null),
             exit: AtomicBool::new(false),
+            performance: Default::default(),
+            warm_generation: Default::default(),
+            watch_generation: Default::default(),
             embed: Mutex::new(String::new()),
             watchdog: Mutex::new(None),
             snapshot: Mutex::new(None),
@@ -93,6 +107,7 @@ impl Context {
             include_str!("../channels.tmp").lines().any(|k| k == ch),
             "未知接口"
         );
+        ensure!(ch=="app:info" || !migration::pending(self),"正在核对旧项目，请等待迁移完成");
         let readonly = matches!(
             ch,
             "app:info"
@@ -146,7 +161,10 @@ impl Context {
                 | "chat-settings:save"
                 | "diary:set-enabled"
                 | "memory:auto-review-save"
+                | "memory:retry-dead"
                 | "singing:settings"
+                | "backups:export"
+                | "backups:export-latest"
                 | "backups:create"
                 | "backups:restore-drill"
                 | "autostart:register"
@@ -166,8 +184,8 @@ impl Context {
         let sl = Path::new(txt(&s["snowlumaRoot"]));
         let home = &self.home;
         let result=match ch{
-            "app:info"=>Ok(json!({"name":"大肥鱼 · Rust 控制台","version":VERSION,"phase":"Windows x64","node":env!("DF_NODE"),"uptimeSec":self.start.elapsed().as_secs(),"mockMode":false,"backupEnabled":!self.safe,"restoreEnabled":false,"safeMode":self.safe,"reason":if self.legacy{"旧版管理器正在运行，当前只读。请从旧版托盘选择仅退出管理器，再重新打开 Rust 版。"}else{"安全模式已开启，服务控制和写入已暂停。"},"controlEnabled":s["controlEnabled"],"paths":{"userData":home,"config":home.join("config/config.json"),"logs":home.join("logs")}})),
-            "settings:get"=>Ok(s),
+            "app:info"=>Ok(json!({"profileStartup":self.profile_startup.lock().unwrap().clone(),"name":"大肥鱼 · Rust 控制台","version":VERSION,"phase":"Windows x64","node":env!("DF_NODE"),"uptimeSec":self.start.elapsed().as_secs(),"mockMode":false,"backupEnabled":!self.safe,"restoreEnabled":false,"safeMode":self.safe,"reason":if self.legacy{"旧版管理器正在运行，当前只读。请从旧版托盘选择仅退出管理器，再重新打开 Rust 版。"}else{"安全模式已开启，服务控制和写入已暂停。"},"controlEnabled":s["controlEnabled"],"paths":{"userData":home,"config":home.join("config/config.json"),"logs":home.join("logs")}})),
+            "settings:get"=>{let mut view=s.clone();view["existingProfile"]=upgrade::info(home,&s);view["migrationOrigin"]=config::load(home.join("config/config.json"))["migrationOrigin"].clone();Ok(view)},
             "settings:save"=>config::update(home,&p),
             "control:set-enabled"=>{let on=p["enabled"]==true;config::update(home,&json!({"controlEnabled":on}))?;Ok(json!({"enabled":on}))},
             "settings:find-installations"=>{
@@ -178,7 +196,16 @@ impl Context {
                 }
                 Ok(rows)
             },
+            "install:status" if self.worker.absent()=>Ok(Value::Null),
+            "memory:retry-dead"=>db::retry_dead(home,repo,&p),
             "install:pick-target"=>Ok(json!(rfd::FileDialog::new().set_title("选择组件安装目录（空文件夹）").pick_folder())),
+            "migration:apply" if matches!(txt(&p["action"]),"profile-copy"|"profile-return")=>{
+                self.worker.release_idle();
+                ensure!(!self.test && p["confirmed"]==true && self.worker.absent(),"需先关闭正在运行的辅助任务，稍后重试");
+                let result=migration::apply(home,txt(&p["source"]),p["action"]=="profile-return")?;
+                *self.profile_startup.lock().unwrap()=Value::Null;
+                Ok(result)
+            },
             "migration:apply"=>{
                 ensure!(matches!(p["action"].as_str(),Some("fresh" | "reuse")),"只支持全新安装和原样接入");
                 if p["action"]=="fresh" {ensure!(p["licenseAccepted"]==true,"请先接受 SnowLuma LICENSE 和 EULA");}
@@ -194,16 +221,16 @@ impl Context {
             "install:catalog"=>{let mut data:Value=serde_json::from_str(include_str!("../catalog.tmp"))?;
                 data["defaultRoot"]=json!(PathBuf::from(env::var_os("LOCALAPPDATA").context("缺少本地目录")?).join("Dafiyu/components"));Ok(data)},
             "memory:maibot-pick"|"memory:qqbridge-pick"=>Ok(rfd::FileDialog::new().set_title("选择记忆数据库").add_filter("SQLite",&["db","sqlite","sqlite3"]).pick_file().map(|file|json!({"ok":true,"path":file})).unwrap_or(json!({"ok":false,"cancelled":true}))),
-            "backups:list"|"backups:create"|"backups:verify"|"backups:restore-drill"=>files::backups(self,repo,ch,&p),
+            "backups:export"|"backups:export-latest"|"backups:list"|"backups:create"|"backups:verify"|"backups:restore-drill"=>files::backups(self,repo,ch,&p),
             "health:snapshot"=>{
                 let mut cache=self.snapshot.lock().unwrap();
-                if let Some((t,v))=&*cache{if p["fresh"] != true && t.elapsed()<Duration::from_millis(750){return Ok(v.clone());}}
+                if let Some((t,v))=&*cache{if p["fresh"] != true && t.elapsed()<Duration::from_millis(config::resources(&s).health_ms){return Ok(v.clone());}}
                 let v=health::snapshot(self,&s)?;*cache=Some((Instant::now(),v.clone()));Ok(v)
             },
-            "setup:status"=>{let map=health::listeners()?;Ok(json!({"snowlumaRoot":sl,"repoRoot":repo,"bridgeInstalled":repo.join("src/bridge.js").is_file(),"webuiInitialized":sl.join("config/webui.json").is_file(),"bridgeTokenReady":health::token(repo).is_some(),"controlEnabled":s["controlEnabled"],"snowlumaOnline":map.contains_key(&5099),"bridgeOnline":map.contains_key(&3100)}))},
+            "setup:status"=>{let map=health::listeners()?;Ok(json!({"snowlumaRoot":sl,"repoRoot":repo,"bridgeInstalled":repo.join("src/bridge.js").is_file(),"webuiInitialized":sl.join("config/webui.json").is_file(),"bridgeTokenReady":health::token(repo).is_some(),"controlEnabled":s["controlEnabled"],"snowlumaOnline":map.contains_key(&5099),"bridgeOnline":map.contains_key(&health::ports(repo)[3])}))},
             "clipboard:write"=>{let text=txt(&p["text"]);let len=text.encode_utf16().count();ensure!((1..=20000).contains(&len),"文本为空或过长");arboard::Clipboard::new()?.set_text(text)?;Ok(json!({"ok":true,"length":len}))},
             "app:open-external"=>{let url=tauri::Url::parse(txt(&p["url"]))?;ensure!(url.origin().ascii_serialization()=="https://github.com"&&url.path().starts_with("/taoshur/dafiyu-qq-desktop/releases")&&url.username().is_empty(),"仅允许项目发布页");worker::shell(url.as_str())?;Ok(json!({"ok":true}))},
-            "control:state"|"control:preflight"|"control:start"|"control:stop"|"services:action"|"recovery:status"|"startup:info"|"startup:status"|"watchdog:status"|"autostart:status"|"autostart:register"|"autostart:unregister"=>service::route(self,&s,ch,p),
+            "control:recover-sentinel"|"control:state"|"control:preflight"|"control:start"|"control:stop"|"services:action"|"recovery:status"|"startup:info"|"startup:status"|"watchdog:status"|"autostart:status"|"autostart:register"|"autostart:unregister"=>service::route(self,&s,ch,p),
             "bilibili:status"|"bilibili:ack"=>system::bili(home,repo,ch,&p),
             "environment:detect"=>self.worker.call("@environment",json!({"snapshot":self.run("health:snapshot",Value::Null)?,"network":!self.test&&p["network"]!=false})),
             _=>self.worker.call(ch,p)
@@ -225,6 +252,10 @@ async fn dispatch(
         return Err("仅限本地控制台".into());
     }
     let ctx = app.state::<Arc<Context>>().inner().clone();
+    if channel == "health:watch" {
+        desktop::watch_services(ctx, webview, payload == true);
+        return Ok(json!(true));
+    }
     if ctx.test && channel == "qa:report" {
         let phase = txt(&payload["phase"]);
         if !matches!(
@@ -241,7 +272,9 @@ async fn dispatch(
         return Ok(json!(true));
     }
     tauri::async_runtime::spawn_blocking(move || {
-        if channel.starts_with("embed:") {
+        if channel == "health:performance" {
+            performance::report(&ctx)
+        } else if channel.starts_with("embed:") {
             desktop::embed(&app, &ctx, &channel, &payload)
         } else {
             ctx.run(&channel, payload)
@@ -264,10 +297,11 @@ fn start() -> Result<()> {
     } else {
         PathBuf::from(env::var_os("APPDATA").context("APPDATA 缺失")?).join("dafiyu-desktop")
     };
+    let protected = !test && !legacy && !flag("--inspect") && !flag("--safe-mode") && upgrade::preserve(&home).is_err();
     let ctx = Arc::new(Context::new(
         home,
         resources(),
-        legacy || flag("--safe-mode") || flag("--inspect"),
+        protected || legacy || flag("--safe-mode") || flag("--inspect"),
         legacy,
         test,
     )?);

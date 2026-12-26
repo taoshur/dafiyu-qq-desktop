@@ -1,5 +1,4 @@
 use super::*;
-use napi_derive::napi;
 use regex::Regex;
 use rusqlite::{params, types::ValueRef, Connection, OpenFlags};
 use std::{
@@ -8,7 +7,7 @@ use std::{
 };
 static CONCEPTS: OnceLock<Vec<(String, Vec<String>)>> = OnceLock::new();
 static STOP: OnceLock<HashSet<String>> = OnceLock::new();
-#[napi]
+
 pub fn dictionary(entries: Vec<(String, Vec<String>)>, stop: Vec<String>) {
     let _ = CONCEPTS.set(entries);
     let _ = STOP.set(stop.into_iter().collect());
@@ -71,7 +70,7 @@ fn tokens(input: &str) -> Vec<String> {
     }
     out
 }
-#[napi]
+
 pub fn tokenize(text: String) -> Vec<String> {
     tokens(&text)
 }
@@ -88,7 +87,45 @@ fn s(v: &V) -> String {
         _ => v.to_string(),
     }
 }
-#[napi]
+
+pub(super) fn lifecycle(row: &V, now: f64, cfg: &V) -> (f64, f64) {
+    let val = |k: &str| num(&row[k], 0.);
+    let first = |keys: [&str; 3]| keys.into_iter().map(val).find(|n| *n != 0.).unwrap_or(0.);
+    let cat = s(&row["category"]).to_lowercase();
+    let tau = (num(&cfg["tauDays"], 30.)
+        * match cat.as_str() {
+            "trait" | "habit" | "profile" | "relationship" => 2.,
+            "plan" => 0.5,
+            "tech" => 0.25,
+            _ => 1.,
+        })
+    .max(1.);
+    let mut last = val("last_recalled_at").max(val("activation_updated_at"));
+    if last == 0. {
+        last = first(["updated_at", "happened_at", "created_at"])
+    }
+    if last == 0. {
+        last = now
+    }
+    let base = if val("activation") == 0. {
+        1.
+    } else {
+        val("activation")
+    };
+    let activation = (base * (-(now - last).max(0.) / 86400000. / tau).exp())
+        .max((val("importance") * 0.3).min(0.3))
+        .clamp(0., 1.);
+    let penalty = if val("importance") >= num(&cfg["protectImportance"], 0.8)
+        || activation >= num(&cfg["dormantThreshold"], 0.35)
+    {
+        0.
+    } else if activation >= num(&cfg["archiveThreshold"], 0.15) {
+        0.1
+    } else {
+        0.25
+    };
+    (activation, penalty)
+}
 #[allow(clippy::too_many_arguments)] // Fixed N-API signature avoids wrapping the candidate pool in another JS object.
 pub fn recall(
     pool: Vec<V>,
@@ -123,39 +160,7 @@ pub fn recall(
         let first = |keys: [&str; 3]| keys.into_iter().map(val).find(|n| *n != 0.).unwrap_or(0.);
         let conf = num(&row["confidence"], 0.5).clamp(0., 1.);
         let imp = num(&row["importance"], 0.5).clamp(0., 1.);
-        let cat = s(&row["category"]).to_lowercase();
-        let tau = (num(&cfg["tauDays"], 30.)
-            * match cat.as_str() {
-                "trait" | "habit" | "profile" | "relationship" => 2.,
-                "plan" => 0.5,
-                "tech" => 0.25,
-                _ => 1.,
-            })
-        .max(1.);
-        let mut last = val("last_recalled_at").max(val("activation_updated_at"));
-        if last == 0. {
-            last = first(["updated_at", "happened_at", "created_at"])
-        }
-        if last == 0. {
-            last = now
-        }
-        let base = if val("activation") == 0. {
-            1.
-        } else {
-            val("activation")
-        };
-        let activation = (base * (-(now - last).max(0.) / 86400000. / tau).exp())
-            .max((val("importance") * 0.3).min(0.3))
-            .clamp(0., 1.);
-        let penalty = if val("importance") >= num(&cfg["protectImportance"], 0.8)
-            || activation >= num(&cfg["dormantThreshold"], 0.35)
-        {
-            0.
-        } else if activation >= num(&cfg["archiveThreshold"], 0.15) {
-            0.1
-        } else {
-            0.25
-        };
+        let (activation, penalty) = lifecycle(row, now, &cfg);
         let time = if let Some(r) = &range {
             if !fact
                 && val("happened_at") >= num(&r["from"], 0.)
@@ -251,7 +256,7 @@ pub fn recall(
     json!({"selected":picked,"order":scored.iter().map(|v|v.1).collect::<Vec<_>>(),"metrics":scored.iter().map(|v|&v.4).collect::<Vec<_>>()})
 }
 
-fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<V>> {
+pub(super) fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<V>> {
     let mut st = db.prepare_cached(sql).map_err(err)?;
     let names = st
         .column_names()
@@ -281,7 +286,7 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<V
     }
     Ok(out)
 }
-#[napi]
+
 pub fn diary(path: String, op: String, v: V) -> Result<V> {
     let write = op == "save";
     if !write && !std::path::Path::new(&path).exists() {
@@ -312,7 +317,7 @@ pub fn diary(path: String, op: String, v: V) -> Result<V> {
             .unwrap_or(V::Null),
     )
 }
-#[napi]
+
 pub fn growth_context(
     traits: Vec<String>,
     topics: Vec<String>,
@@ -355,7 +360,7 @@ pub fn growth_context(
 
 // Read a single WAL snapshot. Score IDs before projecting rows, to avoid
 // constructing one JS object and preparing one SQL statement per token match.
-#[napi]
+
 #[allow(clippy::too_many_arguments)] // Fixed N-API signature avoids wrapping the candidate pool in another JS object.
 pub fn search(
     path: String,
@@ -367,13 +372,29 @@ pub fn search(
     range: Option<V>,
     own: Option<String>,
 ) -> Result<String> {
-    use rusqlite::{params_from_iter, types::Value};
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
     db.busy_timeout(Duration::from_millis(250)).map_err(err)?;
     db.execute_batch(
         "PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;PRAGMA cache_size=-1536;BEGIN",
     )
     .map_err(err)?;
+    serde_json::to_string(&search_rows(&db, conv, qqs, text, limit, now, range, own)?).map_err(err)
+}
+
+// The standalone engine already owns a connection and a read transaction.
+// Only the JS API needs the JSON encoding of its results.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn search_rows(
+    db: &Connection,
+    conv: String,
+    qqs: Vec<String>,
+    text: String,
+    limit: u32,
+    now: f64,
+    range: Option<V>,
+    own: Option<String>,
+) -> Result<Vec<V>> {
+    use rusqlite::{params_from_iter, types::Value};
     let scope = if conv.starts_with("private:") {
         "visibility IN ('private','group','global')"
     } else {
@@ -506,12 +527,166 @@ pub fn search(
         } else {
             ("event", "SELECT * FROM events WHERE id=?")
         };
-        if let Some(row) = rows(&db, sql, [id])?.pop() {
+        if let Some(row) = rows(db, sql, [id])?.pop() {
             results.push(json!({"type":kind,"score":score,"row":row}))
         }
         if results.len() >= limit as usize {
             break;
         }
     }
-    serde_json::to_string(&results).map_err(err)
+    Ok(results)
+}
+
+// N-API can represent a JS safe integer outside the 32-bit range as a JSON double.
+// Preserve milliseconds and long sequence IDs without accepting fractions or rounding.
+pub(super) fn safe_integer(v: &V) -> Option<i64> {
+    v.as_f64()
+        .filter(|n| n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0)
+        .map(|n| n as i64)
+}
+// Reuse one connection per memory hook. A duplicate must not advance its cursor.
+
+pub struct MessageWriter(Mutex<Option<Connection>>);
+
+impl MessageWriter {
+    pub fn new(file: String) -> Result<Self> {
+        let db =
+            Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(err)?;
+        db.busy_timeout(Duration::from_millis(60)).map_err(err)?;
+        db.pragma_update(None, "foreign_keys", true).map_err(err)?;
+        Ok(Self(Mutex::new(Some(db))))
+    }
+
+    pub fn close(&self) -> Result<()> {
+        self.0.lock().map_err(|_| err("memory writer lock"))?.take();
+        Ok(())
+    }
+
+    pub fn ingest(&self, msg: V) -> Result<bool> {
+        let mut guard = self.0.lock().map_err(|_| err("memory writer lock"))?;
+        let db = guard.as_mut().ok_or_else(|| err("writer closed"))?;
+        Self::ingest_on(db, msg)
+    }
+
+    pub(crate) fn ingest_on(db: &mut Connection, msg: V) -> Result<bool> {
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let conv = msg["conv"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| err("missing conversation"))?;
+        let key = msg["key"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| err("missing message key"))?;
+        let seq = if msg["seq"].is_null() {
+            None
+        } else {
+            Some(safe_integer(&msg["seq"]).ok_or_else(|| err("invalid sequence"))?)
+        };
+        let sent = safe_integer(&msg["sent"]).ok_or_else(|| err("missing timestamp"))?;
+        let at = safe_integer(&msg["at"]).unwrap_or(sent);
+        let changed=tx.prepare_cached("INSERT OR IGNORE INTO messages
+            (conv_key,msg_key,seq,sender_qq,sender_name,text,media_note,sent_at,is_self,is_owner,extracted)
+            VALUES(?,?,?,?,?,?,?,?,?,?,0)").map_err(err)?.execute(params![conv,key,seq,
+            msg["qq"].as_str(),msg["name"].as_str(),msg["text"].as_str(),msg["media"].as_str(),
+            sent,msg["self"]==true,msg["owner"]==true]).map_err(err)?;
+        if changed == 1 {
+            tx.prepare_cached("INSERT INTO extract_cursors(conv_key,last_msg_key,last_seq,updated_at) VALUES(?,?,?,?)
+                ON CONFLICT(conv_key) DO UPDATE SET last_msg_key=excluded.last_msg_key,
+                last_seq=MAX(COALESCE(extract_cursors.last_seq,0),COALESCE(excluded.last_seq,0)),updated_at=excluded.updated_at")
+                .map_err(err)?.execute(params![conv,key,seq,at]).map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(changed == 1)
+    }
+}
+
+// Worker queries are separate from the chat connection. Preserve the exact queue window,
+// including interleaved conversations, so retry keys are unchanged.
+fn extraction_db(path: String, write: bool) -> Result<Connection> {
+    let db = Connection::open_with_flags(
+        path,
+        if write {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        },
+    )
+    .map_err(err)?;
+    db.busy_timeout(Duration::from_millis(350)).map_err(err)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA foreign_keys=ON;PRAGMA cache_size=-1024")
+        .map_err(err)?;
+    Ok(db)
+}
+
+pub async fn extract_window(path: String, limit: u32, context: u32) -> Result<V> {
+    tokio::task::spawn_blocking(move || {
+        if limit == 0 || limit > 1000 || context > 1000 {
+            return Err(err("invalid extraction window"));
+        }
+        let mut db = extraction_db(path, false)?;
+        let tx = db.transaction().map_err(err)?;
+        let mut batch = rows(
+            &tx,
+            "SELECT * FROM messages WHERE extracted=0 ORDER BY id LIMIT ?",
+            [limit],
+        )?;
+        if batch.is_empty() {
+            return Ok(V::Null);
+        }
+        let key = batch[0]["conv_key"]
+            .as_str()
+            .ok_or_else(|| err("invalid chat"))?
+            .to_string();
+        batch.retain(|m| m["conv_key"] == key);
+        let mut previous = rows(
+            &tx,
+            "SELECT * FROM messages WHERE conv_key=? AND id<? ORDER BY id DESC LIMIT ?",
+            params![key, batch[0]["id"].as_i64(), context],
+        )?;
+        previous.reverse();
+        Ok(json!({"convKey":key,"rows":batch,"contextRows":previous}))
+    })
+    .await
+    .map_err(|_| err("memory reader unavailable"))?
+}
+
+pub async fn extraction_failure(
+    path: String,
+    key: String,
+    conv: String,
+    ids: Vec<f64>,
+    reason: String,
+    maximum: u32,
+    now: i64,
+) -> Result<u32> {
+    tokio::task::spawn_blocking(move||{
+  if ids.is_empty() || ids.len()>1000 || maximum==0 || ids.iter().any(|n|!n.is_finite()||*n<1.||*n>9007199254740991.||n.fract()!=0.){return Err(err("invalid message IDs"))}
+  let ids:Vec<i64>=ids.into_iter().map(|n|n as i64).collect();
+  if ids.windows(2).any(|p|p[0]>=p[1]){return Err(err("unordered message IDs"))}
+  let mut db=extraction_db(path,true)?;
+  let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+  let mut seqs=vec![];
+  {
+   let mut stmt=tx.prepare("SELECT seq FROM messages WHERE id=? AND conv_key=? AND extracted=0").map_err(err)?;
+   for id in &ids {seqs.push(stmt.query_row(params![id,conv],|row|row.get::<_,Option<i64>>(0)).map_err(|_|err("batch already resolved or changed"))?);}
+  }
+  let reason:String=reason.chars().take(300).collect();
+  tx.execute("INSERT INTO extraction_batches(batch_key,conv_key,from_seq,to_seq,status,attempts,last_error,created_at,updated_at)
+     VALUES(?,?,?,?,'failed',1,?,?,?) ON CONFLICT(batch_key) DO UPDATE SET status='failed',attempts=attempts+1,last_error=excluded.last_error,updated_at=excluded.updated_at",
+     params![key,conv,seqs[0],seqs[seqs.len()-1],reason,now,now]).map_err(err)?;
+  let attempts:u32=tx.query_row("SELECT attempts FROM extraction_batches WHERE batch_key=?",[&key],|r|r.get(0)).map_err(err)?;
+  if attempts>=maximum{
+    tx.execute("INSERT INTO extract_dead_letters(batch_key,conv_key,message_ids,attempts,error,created_at) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(batch_key) DO UPDATE SET message_ids=excluded.message_ids,attempts=excluded.attempts,error=excluded.error,created_at=excluded.created_at",
+      params![key,conv,serde_json::to_string(&ids).map_err(err)?,attempts,reason,now]).map_err(err)?;
+    for id in ids{
+      if tx.execute("UPDATE messages SET extracted=2 WHERE id=? AND conv_key=? AND extracted=0",params![id,conv]).map_err(err)?!=1{return Err(err("batch changed"))}
+    }
+  }
+  tx.commit().map_err(err)?;
+  Ok(attempts)
+ }).await.map_err(|_|err("memory transaction unavailable"))?
 }

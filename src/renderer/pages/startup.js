@@ -14,7 +14,8 @@ function startupPage() {
   const toggles = [
     ['managerAutostart', '管理器自启', '登录 Windows 时启动控制中心（托盘常驻）。只影响管理器，不会自动启动机器人。'],
     ['botAutostart', '机器人自启', '管理器启动后自动拉起 SnowLuma 与 qq-bridge。不包含 DSH（默认仅检测）；用户主动停止的服务不会被拉起。'],
-    ['autoRecovery', '异常自动恢复', '仅对“由管理器启动、且管理器正在运行”的服务生效。限速 3 次/小时、连续失败 5 次熔断；用户主动停止不恢复。']
+    ['bridgeRecovery', 'QQ Bridge 异常恢复', '仅在原 watchdog 已禁用或不存在时生效。连续两次确认托管进程退出后重启，每小时最多 3 次，连续失败 5 次后请手动启动。'],
+    ['autoRecovery', 'SnowLuma 异常恢复', '仅对“由管理器启动、且管理器正在运行”的服务生效。限速 3 次/小时、连续失败 5 次熔断；用户主动停止不恢复。']
   ].map(([key, title, desc]) => `
     <div class="check-row">
       <span class="check-icon ${s[key] ? 'ok' : 'warn'}">${s[key] ? '✓' : '·'}</span>
@@ -77,7 +78,7 @@ function startupPage() {
           <div class="check-main"><h5>${esc(item.id)} · ${esc(ownerText)}</h5><p>${esc(liveText)}</p></div>
         </div>`;
       }).join('')}
-      <p class="service-detail" style="margin-top:8px">bridge 交给原 watchdog 是为了避免双重恢复；管理器只监控 bridge，不自动重启它。SnowLuma 由管理器恢复，DSH 不自动恢复。</p>
+      <p class="service-detail" style="margin-top:8px">原 watchdog 运行时管理器不会重启桥接。主动停止、端口冲突和身份不明均不重启。DSH 不自动恢复。</p>
     </section>
     <section class="card panel" style="margin-top:16px">
       <div class="section-title"><h3>最近恢复记录</h3><span>仅在自动恢复开启、管理器运行且服务由桌面托管时产生</span></div>

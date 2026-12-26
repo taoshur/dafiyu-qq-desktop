@@ -12,7 +12,7 @@ use tokio_tungstenite::{
 };
 use url::Url;
 
-fn local(url: &str, scheme: &str) -> Result<Url> {
+pub(super) fn local(url: &str, scheme: &str) -> Result<Url> {
     let u = Url::parse(url).map_err(|_| err("invalid endpoint"))?;
     if u.scheme() != scheme
         || !matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
@@ -25,12 +25,14 @@ fn local(url: &str, scheme: &str) -> Result<Url> {
     Ok(u)
 }
 // Never follow a redirect carrying the gateway token, or retry ambiguous sends.
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+pub(super) static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .pool_max_idle_per_host(2)
+        .pool_max_idle_per_host(4)
+        .pool_idle_timeout(Duration::from_secs(45))
+        .tcp_nodelay(true)
         .timeout(Duration::from_secs(15))
         .build()
         .expect("HTTP client")
@@ -41,6 +43,13 @@ pub async fn send_onebot(base: String, action: String, token: String, body: Stri
         return Err(err("unknown action"));
     }
     let url = local(&format!("{}/{action}", base.trim_end_matches('/')), "http")?;
+    // Preserve per-chat ordering in the bridge. Limit only independent local HTTP sends.
+    static SLOTS: LazyLock<tokio::sync::Semaphore> =
+        LazyLock::new(|| tokio::sync::Semaphore::new(8));
+    let _slot = timeout(Duration::from_secs(3), SLOTS.acquire())
+        .await
+        .map_err(|_| err("发送队列已满"))?
+        .map_err(err)?;
     let mut r = HTTP
         .post(url)
         .header("content-type", "application/json")
@@ -87,6 +96,22 @@ impl Channel {
         self.out
             .try_send(s)
             .map_err(|_| err("WebSocket 已关闭或发送队列已满"))
+    }
+    #[napi]
+    pub async fn next_frames(&self) -> Vec<V> {
+        // Never wait to fill a batch. Keep the existing four-frame backpressure.
+        let mut rx = self.input.lock().await;
+        let Some(first) = rx.recv().await else {
+            return Vec::new();
+        };
+        let mut frames = vec![first];
+        while frames.len() < 4 {
+            match rx.try_recv() {
+                Ok(frame) => frames.push(frame),
+                Err(_) => break,
+            }
+        }
+        frames
     }
     #[napi]
     pub async fn next_frame(&self) -> Option<V> {

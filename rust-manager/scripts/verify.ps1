@@ -1,12 +1,12 @@
-param([string]$PreviousInstaller)
+param([string]$PreviousInstaller, [string]$InstallerDirectory='dist', [string]$StageDirectory='stage')
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 $root=(Get-Location).Path
 $target=Join-Path $root ('target\install-test-'+[guid]::NewGuid().ToString('N'))
 $exe=Join-Path $target 'dafiyu-rs.exe'
-$installer=(Resolve-Path 'dist\Dafiyu-Rust-Setup.exe').Path
-if ((Get-FileHash $installer).Hash -ne (Get-Content dist/SHA256SUMS.txt).Split(' ')[0]) {throw 'Checksum mismatch'}
-$report=Join-Path $root 'dist\verification'
+$installer=(Resolve-Path -LiteralPath (Join-Path $InstallerDirectory 'Dafiyu-Rust-Setup.exe')).Path
+if ((Get-FileHash $installer).Hash -ne (Get-Content -LiteralPath (Join-Path $InstallerDirectory 'SHA256SUMS.txt')).Split(' ')[0]) {throw 'Checksum mismatch'}
+$report=Join-Path $InstallerDirectory 'verification'
 New-Item -ItemType Directory -Path $report -Force | Out-Null
 function Invoke-TestProcess([string]$File,[string]$Parameters,[int]$Seconds) {
   $p=Start-Process -FilePath $File -ArgumentList $Parameters -WindowStyle Hidden -PassThru
@@ -16,21 +16,29 @@ function Invoke-TestProcess([string]$File,[string]$Parameters,[int]$Seconds) {
 }
 if ($PreviousInstaller) {
   $prev=(Resolve-Path -LiteralPath $PreviousInstaller).Path
-  if ((Get-FileHash $prev).Hash -ne '0BE1C83FF6A0E01FFEB4DA4DBD0FD0562DF71FB7FDD50BBBED1B0E219AA3169B') {throw 'Invalid baseline'}
+  $baseline=switch ((Get-FileHash -LiteralPath $prev).Hash) {
+    '0BE1C83FF6A0E01FFEB4DA4DBD0FD0562DF71FB7FDD50BBBED1B0E219AA3169B' { '2.1' }
+    '6784C0FA5DBB3EA76822800F6BCA4D1AB9DF9981FBF907B46CD6546E09D5F8FE' { '2.3' }
+    '5DDAA5F1E3F43DB394209218F9D2B3CF2E76249B055FCBE5EC621AF4103ADD21' { '2.6' }
+    'AF1E0F905B993041F697E35233DE4CF4FB3553A815C4710E1C920950312CCDCA' { '3.0' }
+    'A619C10B6CC73544C9B41511053C027D2C7FAE0D0631962F3696BCC2F4FB406A' { '4.0' }
+    default { throw 'Invalid baseline' }
+  }
   $null=Invoke-TestProcess $prev "/S /ISOLATED /D=$target" 180
-  if (!(Test-Path "$target\isolated.install") -or (Test-Path "$target\resources\offline")) {throw 'Baseline failed'}
+  if (!(Test-Path "$target\isolated.install") -or (($baseline -eq "2.1") -eq (Test-Path "$target\resources\offline"))) {throw 'Baseline failed'}
   Set-Content "$target\user-owned-test.txt" 'Keep me'
-  "Installed 2.1 standard baseline"
+  "Installed $baseline standard baseline"
 }
 $null=Invoke-TestProcess $installer "/S /ISOLATED /D=$target" 270
 if (!(Test-Path -LiteralPath "$target\isolated.install")) {throw 'Isolated installation failed'}
 if (!(Test-Path -LiteralPath "$target\Uninstall.exe")) {throw 'No uninstaller'}
 if ($PreviousInstaller -and (Get-Content "$target\user-owned-test.txt") -ne 'Keep me') {throw 'Lost baseline data'}
 Set-Content "$target\user-owned-test.txt" 'Keep me'
+if (Test-Path -LiteralPath "$target\resources\qq-bridge\node_modules\@snowluma\mcp\package.json"){throw "Retired test dependency still present"}
 "First full install passed"
 $null=Invoke-TestProcess $installer "/S /ISOLATED /D=$target" 270
 if ((Get-Content "$target\user-owned-test.txt") -ne 'Keep me') { throw 'Upgrade touched unowned files' }
-$base=(Resolve-Path stage).Path
+$base=(Resolve-Path -LiteralPath $StageDirectory).Path
 $files=Get-ChildItem $base -Recurse -File
 foreach ($file in $files) {
   $dest=Join-Path $target $file.FullName.Substring($base.Length+1)
@@ -44,13 +52,13 @@ if (Test-Path "$target\resources\python\python.exe") {
 $qa=Invoke-TestProcess $exe '--self-test' 120
 $fixture=Get-ChildItem $env:TEMP -Directory -Filter "df-rust-qa-$qa-*" | Sort-Object CreationTime -Descending | Select-Object -First 1
 $data=Get-Content -LiteralPath "$($fixture.FullName)\report.json" -Raw | ConvertFrom-Json
-if (!$data.ok -or $data.channels -ne 101 -or !$data.service.stop -or $data.taskErrors.Count -gt 0) {throw 'Service or data tests failed'}
+if (!$data.ok -or $data.channels -ne 101 -or !$data.service.stop -or !$data.service.textOwned -or !$data.service.hostOwned -or $data.taskErrors.Count -gt 0) {throw 'Service or data tests failed'}
 $data.PSObject.Properties.Remove('fixture')
 $data | ConvertTo-Json -Depth 10 | Set-Content "$report\backend.json"
 $bench=python scripts/bench.py $exe
 if ($LASTEXITCODE -ne 0) { throw 'WebView2 benchmark failed' }
 $stats=$bench|ConvertFrom-Json
-if ($stats.pages -ne 16 -or !(Test-Path -LiteralPath "$($stats.folder)\embed-ok.log")) {throw 'Embedded view authentication failed'}
+if ($stats.pages -ne 17 -or !(Test-Path -LiteralPath "$($stats.folder)\embed-ok.log")) {throw 'Embedded view authentication failed'}
 $wiz=(Get-Content -LiteralPath "$($stats.folder)\rendered.json" -Raw | ConvertFrom-Json).detail.migration
 if (!$wiz){throw 'Wizard smoke test missing'}
 $wiz

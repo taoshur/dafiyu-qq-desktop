@@ -6,10 +6,24 @@ use std::{
     sync::Mutex,
     time::Duration,
 };
+mod shared;
+mod bindings;
+mod approval;
 mod desktop;
+mod fast;
+mod full;
+mod dsh;
+mod onebot;
+mod media_probe;
+mod operations;
+mod completion;
+mod sessions;
+mod host;
+mod outbox;
 mod memory;
 mod tasks;
 mod transport;
+mod lifecycle;
 
 fn err(s: impl ToString) -> Error {
     Error::from_reason(s.to_string())
@@ -117,3 +131,6 @@ pub fn allowed(id: String, deny: Vec<String>, allow: Vec<String>, empty: bool) -
         }
 }
 mod relay;
+mod relay_io;
+mod policy;
+mod logic;

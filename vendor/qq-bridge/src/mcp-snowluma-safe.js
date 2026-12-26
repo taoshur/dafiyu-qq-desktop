@@ -17,13 +17,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 // 出站文本的敏感信息拦截**统一由桥接负责**（bridge.js 的 auditAndSend / 各发送端点的
 // SENSITIVE_RE 校验）：所有 QQ 发送都经由桥接 HTTP API，因此 MCP 侧不再重复实现一遍。
-// 这里 import 只用于「出站审计口径一致」的说明，不在 MCP 内做拦截——
-// 在 MCP 里拦会连「安全拒绝理由」都拿不到，反而让模型无法把话说清楚。
-import { SENSITIVE_RE } from './sensitive.js';
 import { serializeModelData } from './qq-model-view.js';
-import { rvcCachePath } from './rvc-cache.js';
-import { makeDafiyuCover, singingAudioLimits } from './dafiyu-cover.js';
-import { artistFromSongRequest, findLibraryTrack, musicName, resolveOwnerSongSource } from './music-source.js';
 import { AUDIO_EXTS } from './voice-core.js';
 import { randomUUID } from 'node:crypto';
 
@@ -59,16 +53,6 @@ function recordSingingResult(stage, ok) {
   }
 }
 
-function getAccess() {
-  const c = getConfig();
-  return {
-    allowGroups: (c.allow?.groups ?? []).map(String),
-    allowPrivate: (c.allow?.private ?? []).map(String),
-    denyGroups: (c.deny?.groups ?? []).map(String),
-    denyPrivate: (c.deny?.private ?? []).map(String),
-    allowAllWhenEmpty: c.allowAllWhenEmpty === true
-  };
-}
 
 function getOneBotConfig() {
   const c = getConfig();
@@ -79,14 +63,6 @@ function getOneBotConfig() {
 }
 
 // 与 bridge.allowed 保持一致：allow 列表为空时按 allowAllWhenEmpty 放行
-function isAllowed(allowList, denyList, id, allowAllWhenEmpty) {
-  const s = String(id);
-  if (denyList.includes(s)) return false;
-  if (allowList.length > 0) return allowList.includes(s);
-  return allowAllWhenEmpty;
-}
-
-// 兼容模型把单条消息序列化成 JSON 字符串的情况，例如 "\"你好\"" → "你好"。
 function unquoteJsonString(value) {
   if (typeof value !== 'string') return value;
   const t = value.trim();
@@ -170,6 +146,19 @@ function errorText(value, fallback) {
   return fallback;
 }
 
+// Ordinary JSON tools share the transport and model serializer. Streaming and
+// media responses have their own handlers.
+async function postTool(path, token, payload, prefix, timeoutMs) {
+  try {
+    const data = await agentApi(path, {
+      method: 'POST', body: JSON.stringify(payload), headers: { 'x-agent-token': token }, timeoutMs
+    });
+    return { content: [{ type: 'text', text: serializeModelData(data) }] };
+  } catch (error) {
+    return { content: [{ type: 'text', text: prefix + (error?.message ?? error) }], isError: true };
+  }
+}
+
 async function agentApi(path, init = {}) {
   const timeoutMs = init.timeoutMs || 15000;
   const { timeoutMs: _omit, ...rest } = init;
@@ -204,7 +193,6 @@ function agentHeaders(extra = {}) {
   // 退化成「管理端全权」——所以这个头绝不能随 token 一起被省略。历史上 331/355/379/877
   // 行用 `...(token ? {headers:{...}} : {})` 把整个头省掉了，于是「模型漏传 token」
   // 不是被拒绝，反而提权成控制台权限（confused deputy）。
-  // 令牌本身仍然只在真有时才发：/api/status 的模式探测（legacyReadToolAllowed）本来就是
   // 无令牌调用，桥接对它单独放行并按最小对象返回。
   headers['x-agent-call'] = '1';
   return headers;
@@ -295,24 +283,6 @@ function agentApiLongPoll(path, init = {}) {
   });
 }
 
-async function authorizeRead(key) {
-  // 会话令牌必须显式携带：桥接已把空令牌的请求一律拒绝（避免把该端点变成免鉴权入口）。
-  // 旧只读工具没有令牌，因此它们改由 legacyReadToolAllowed() 做模式判定，不再调用本函数。
-  throw new Error('旧只读工具没有会话令牌；请使用带会话令牌的 v2 读工具');
-}
-
-// 旧只读工具（qq_status 之外的 qq_list_groups / qq_get_group_members / qq_get_group_history）
-// 没有会话令牌，因此**只能在封闭 agent（管理员私聊）里使用**。
-//
-// 这里用「确认是 closed-agent 才放行」的白名单写法，而不是「看到 reserved2 就拒绝」的黑名单写法：
-// 桥接的 /api/status 在「带 agent 令牌」时返回的是最小状态对象（不含 mode 字段），
-// 用 `status?.mode === 'reserved2'` 判断会得到 undefined ⇒ 黑名单判定为假 ⇒ 旧工具被放行，
-// 等于在二代仿真模式下把白名单群名、群成员名单注入模型上下文。
-async function legacyReadToolAllowed() {
-  const status = await agentApi('/api/status');
-  return String(status?.mode ?? '') === 'closed-agent';
-}
-
 const server = new McpServer({ name: 'snowluma-safe', version: '0.2.0-r4' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
@@ -324,9 +294,6 @@ const server = new McpServer({ name: 'snowluma-safe', version: '0.2.0-r4' });
 // 这里用一个注册过滤器统一处理：开关关闭 ⇒ 该工具根本不注册 ⇒ 既省 token 又不给模型误调的机会。
 // DSH 在启动时读取工具清单，所以关掉/打开后需要重启 DSH 才会刷新（控制台面板已注明）。
 //
-// 只列**各模式共用的工具不在其中**：qq_send_group_message / qq_send_private_message / qq_reply
-// 同时服务 chat / reserved / closed-agent 模式，用 v2 的开关去决定它们是否注册会误伤其它模式，
-// 所以这三个仍然只在调用时由桥接校验。
 const TOOL_CONFIG_FLAGS = {
   qq_get_prompt: 'getPrompt',
   qq_get_unread_messages: 'getUnread',
@@ -461,95 +428,13 @@ server.tool(
 );
 
 server.tool(
-  'qq_list_groups',
-  '列出机器人所在的全部 QQ 群（只读）：群号、群名。',
-  {},
-  async () => {
-    // 旧只读工具没有 agent token：只允许在封闭 agent（管理员私聊）里使用。
-    // 判定失败一律拒绝（fail-closed），不依赖「看到某个模式才拒绝」的黑名单写法。
-    try {
-      if (!(await legacyReadToolAllowed())) {
-        return { content: [{ type: 'text', text: '旧只读工具仅在封闭 agent（管理员私聊）模式可用；其它模式请使用带会话令牌的 v2 读工具' }], isError: true };
-      }
-    } catch (error) {
-      return { content: [{ type: 'text', text: `无法确认当前模式，拒绝执行：${error?.message ?? error}` }], isError: true };
-    }
-    try {
-      const a = getAccess();
-      const data = await onebot('get_group_list');
-      const list = (Array.isArray(data) ? data : (data?.data ?? []))
-          .filter((g) => isAllowed(a.allowGroups, a.denyGroups, g.group_id, a.allowAllWhenEmpty))
-          .map((g) => ({ group_id: g.group_id, group_name: g.group_name }));
-      return { content: [{ type: 'text', text: serializeModelData(list) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `查询失败：${error?.message ?? error}` }], isError: true };
-    }
-  }
-);
-
-server.tool(
-  'qq_get_group_members',
-  '列出指定群的成员列表（只读）：QQ 号、昵称、群名片。',
-  { groupId: z.union([z.number(), z.string()]).describe('群号') },
-  async ({ groupId }) => {
-    const g = String(groupId);
-    try {
-      if (!(await legacyReadToolAllowed())) {
-        return { content: [{ type: 'text', text: '旧只读工具仅在封闭 agent（管理员私聊）模式可用；其它模式请使用带会话令牌的 v2 读工具' }], isError: true };
-      }
-    } catch (error) {
-      return { content: [{ type: 'text', text: `无法确认当前模式，拒绝读取：${error?.message ?? error}` }], isError: true };
-    }
-    const a = getAccess();
-    if (!isAllowed(a.allowGroups, a.denyGroups, g, a.allowAllWhenEmpty)) {
-      return { content: [{ type: 'text', text: `拒绝：群 ${g} 不在只读白名单中` }], isError: true };
-    }
-    try {
-      const data = await onebot('get_group_member_list', { group_id: Number(g) });
-      const list = (Array.isArray(data) ? data : (data?.data ?? [])).map((m) => ({ user_id: m.user_id, nickname: m.nickname, card: m.card }));
-      return { content: [{ type: 'text', text: serializeModelData(list) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `查询失败：${error?.message ?? error}` }], isError: true };
-    }
-  }
-);
-
-server.tool(
-  'qq_get_group_history',
-  '获取指定群的最近消息历史（只读）。messageSeq 可选：从该消息序号往前取。注意：是否可用取决于 SnowLuma 是否实现 get_group_msg_history。',
-  { groupId: z.union([z.number(), z.string()]).describe('群号'), messageSeq: z.number().optional().describe('起始消息序号（可选）') },
-  async ({ groupId, messageSeq }) => {
-    const g = String(groupId);
-    try {
-      if (!(await legacyReadToolAllowed())) {
-        return { content: [{ type: 'text', text: '旧只读工具仅在封闭 agent（管理员私聊）模式可用；其它模式请使用带会话令牌的 v2 读工具' }], isError: true };
-      }
-    } catch (error) {
-      return { content: [{ type: 'text', text: `无法确认当前模式，拒绝读取：${error?.message ?? error}` }], isError: true };
-    }
-    const a = getAccess();
-    if (!isAllowed(a.allowGroups, a.denyGroups, g, a.allowAllWhenEmpty)) {
-      return { content: [{ type: 'text', text: `拒绝：群 ${g} 不在只读白名单中` }], isError: true };
-    }
-    try {
-      const params = { group_id: Number(g) };
-      if (messageSeq !== undefined) params.message_seq = messageSeq;
-      const data = await onebot('get_group_msg_history', params);
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `查询失败：${error?.message ?? error}` }], isError: true };
-    }
-  }
-);
-
-server.tool(
   'qq_send_group_message',
-  '向指定 QQ 群发送一条纯文本消息；如需引用某条消息，可传 replyToMessageId（非零整数，可为负数），可先用 qq_get_recent_messages / qq_get_message_detail 查询。二代模式（reserved2）下这是可用的发送工具之一，但优先使用 qq_send_message；reserved2 下调用时必须携带会话令牌 token，否则会被拒绝。不要在发送后输出“已发送”类汇报。目标群必须命中系统白名单（config.json 的 allow.groups），否则拒绝。',
+  '向指定 QQ 群发送一条纯文本消息；如需引用某条消息，可传 replyToMessageId（非零整数，可为负数），可先用 qq_get_recent_messages / qq_get_message_detail 查询。优先使用 qq_send_message；调用时必须携带会话令牌 token，否则会被拒绝。不要在发送后输出“已发送”类汇报。目标群必须命中系统白名单（config.json 的 allow.groups），否则拒绝。',
   {
     groupId: z.union([z.number(), z.string()]).describe('群号（必须在白名单内）'),
     message: z.string().describe('消息文本，纯文本，不要用 Markdown 或 CQ 码'),
     replyToMessageId: z.union([z.number(), z.string()]).optional().describe('要引用/回复的消息 id（非零整数，可为负数，可选）'),
-    token: z.string().optional().describe('二代会话令牌（reserved2 模式下必填；closed-agent 模式不需要）')
+    token: z.string().min(1).describe('必填，见唤醒提示中的【会话令牌】')
   },
   async ({ groupId, message, replyToMessageId, token }) => {
     try {
@@ -570,12 +455,12 @@ server.tool(
 
 server.tool(
   'qq_reply',
-  '在指定 QQ 群里引用/回复某条消息，并发送一条文本。适合群消息很多、需要明确“我回的是哪条”时使用；replyToMessageId 是被引用消息的 id（非零整数，QQ 消息 id 可能为负数），可先用 qq_get_recent_messages / qq_get_unread_messages / qq_get_message_detail 查到具体消息内容和 id。发送前桥接会校验该 id 存在且属于当前会话。二代模式下这是你正常可用的引用工具，但不要每条都引用。只有以下情况才需要引用：① 你这条消息指向的人或消息并非最新一条别人的消息（也就是你在回更早的某条）；② 你连续几句话里不同消息指代的是不同的消息或不同的人。其他情况（上下文唯一、刚在接同一条最新消息）不要引用，别让对方猜，也别为了用工具而用。reserved2 下调用时必须携带会话令牌 token。目标群必须命中系统白名单（config.json 的 allow.groups），否则拒绝。',
+  '在指定 QQ 群里引用/回复某条消息，并发送一条文本。适合群消息很多、需要明确“我回的是哪条”时使用；replyToMessageId 是被引用消息的 id（非零整数，QQ 消息 id 可能为负数），可先用 qq_get_recent_messages / qq_get_unread_messages / qq_get_message_detail 查到具体消息内容和 id。发送前桥接会校验该 id 存在且属于当前会话。二代模式下这是你正常可用的引用工具，但不要每条都引用。只有以下情况才需要引用：① 你这条消息指向的人或消息并非最新一条别人的消息（也就是你在回更早的某条）；② 你连续几句话里不同消息指代的是不同的消息或不同的人。其他情况（上下文唯一、刚在接同一条最新消息）不要引用，别让对方猜，也别为了用工具而用。调用时必须携带会话令牌 token。目标群必须命中系统白名单（config.json 的 allow.groups），否则拒绝。',
   {
     groupId: z.union([z.number(), z.string()]).describe('群号（必须在白名单内）'),
     replyToMessageId: z.union([z.number(), z.string()]).describe('被引用/回复的消息 id（非零整数，可为负数）'),
     message: z.string().describe('要发送的文本，纯文本，不要用 Markdown 或 CQ 码'),
-    token: z.string().optional().describe('二代会话令牌（reserved2 模式下必填；closed-agent 模式不需要）')
+    token: z.string().min(1).describe('必填，见唤醒提示中的【会话令牌】')
   },
   async ({ groupId, replyToMessageId, message, token }) => {
     try {
@@ -594,12 +479,12 @@ server.tool(
 
 server.tool(
   'qq_send_private_message',
-  '向指定 QQ 好友发送一条私聊消息。若提供 replyToMessageId，会以 QQ 引用/回复形式发出（引用条 + 文本）。replyToMessageId 必须是非零整数消息 id（QQ 消息 id 可能为负数），可先用 qq_get_message_detail 查询。二代模式（reserved2）下这是可用的发送工具之一，但优先使用 qq_send_message；调用时必须携带会话令牌 token，否则会被拒绝。不要在发送后输出“已发送”类汇报。目标 QQ 必须命中系统白名单（config.json 的 allow.private），否则拒绝。',
+  '向指定 QQ 好友发送一条私聊消息。若提供 replyToMessageId，会以 QQ 引用/回复形式发出（引用条 + 文本）。replyToMessageId 必须是非零整数消息 id（QQ 消息 id 可能为负数），可先用 qq_get_message_detail 查询。优先使用 qq_send_message；调用时必须携带会话令牌 token，否则会被拒绝。不要在发送后输出“已发送”类汇报。目标 QQ 必须命中系统白名单（config.json 的 allow.private），否则拒绝。',
   {
     userId: z.union([z.number(), z.string()]).describe('好友 QQ 号（必须在白名单内）'),
     message: z.string().describe('消息文本，纯文本，不要用 Markdown 或 CQ 码'),
     replyToMessageId: z.union([z.number(), z.string()]).optional().describe('要引用/回复的消息 id（非零整数，可为负数，可选）'),
-    token: z.string().optional().describe('二代会话令牌（reserved2 模式下必填；closed-agent 模式不需要）')
+    token: z.string().min(1).describe('必填，见唤醒提示中的【会话令牌】')
   },
   async ({ userId, message, replyToMessageId, token }) => {
     try {
@@ -616,7 +501,7 @@ server.tool(
   }
 );
 
-// ── 二代仿真模式（reserved2）工具 ─────────────────────────────────────────
+// ── 聊天工具 ─────────────────────────────────────────
 server.tool(
   'qq_get_prompt',
   '查看当前二代仿真模式的提示词/角色/推荐值/可用工具/当前唤醒配置（只读）。',
@@ -738,7 +623,7 @@ server.tool(
 
 server.tool(
   'qq_send_burst',
-  '在指定 QQ 群分多条发送消息（二代仿真模式专用），桥接会按真人化随机间隔发送。暂不支持引用，需要引用请用 qq_reply。注意：数组里的每个字符串就是一条 QQ 消息，字符串内部不要用空格分隔中文短句，需要多条请用数组元素；每条消息要读起来完整，不要把同一句话拆到两条里。',
+  '在指定 QQ 群分多条发送消息（分条发送），桥接会按真人化随机间隔发送。暂不支持引用，需要引用请用 qq_reply。注意：数组里的每个字符串就是一条 QQ 消息，字符串内部不要用空格分隔中文短句，需要多条请用数组元素；每条消息要读起来完整，不要把同一句话拆到两条里。',
   {
     groupId: z.union([z.number(), z.string()]).describe('群号（必须在白名单内）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
@@ -780,7 +665,7 @@ server.tool(
 
 server.tool(
   'qq_send_message',
-  '统一发送工具：可发一条或多条，可引用某条消息，可自定义/按字数计算条间时间差。二代仿真模式专用。注意：字符串=一条消息，数组=多条消息；每个字符串内部不要用空格分隔中文短句，需要多条请用数组元素；每条消息要读起来完整，不要把同一句话拆到两条里。只有以下情况才需要传 replyToMessageId 引用：① 你这条消息指向的人或消息并非最新一条别人的消息（也就是你在回更早的某条）；② 你连续几句话里不同消息指代的是不同的消息或不同的人。其他情况（上下文唯一、刚在接同一条最新消息）不要引用，别让对方猜，也别为了用工具而用。',
+  '统一发送工具：可发一条或多条，可引用某条消息，可自定义/按字数计算条间时间差。分条发送。注意：字符串=一条消息，数组=多条消息；每个字符串内部不要用空格分隔中文短句，需要多条请用数组元素；每条消息要读起来完整，不要把同一句话拆到两条里。只有以下情况才需要传 replyToMessageId 引用：① 你这条消息指向的人或消息并非最新一条别人的消息（也就是你在回更早的某条）；② 你连续几句话里不同消息指代的是不同的消息或不同的人。其他情况（上下文唯一、刚在接同一条最新消息）不要引用，别让对方猜，也别为了用工具而用。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
@@ -827,24 +712,14 @@ server.tool(
 if (cfg.socialV2?.tools?.sendPoke !== false) {
   server.tool(
     'qq_send_poke',
-    '发送 QQ 拍一拍（群聊/私聊）。适合用“戳一下”代替一句废话、提醒对方、自然回应别人的拍一拍，或偶尔主动戳一下正在聊的人/熟人——这样更拟真；但别频繁，真人不会一直戳人。群聊必须传 targetUserId（要拍的群友 QQ 号，可从 qq_get_active_members / qq_get_message_detail 的 userId 获取）；私聊可不传 targetUserId（默认拍当前私聊对象）。reserved2 下必须携带会话令牌 token，发送会受桥接白名单与发送频率限制。',
+    '发送 QQ 拍一拍（群聊/私聊）。适合用“戳一下”代替一句废话、提醒对方、自然回应别人的拍一拍，或偶尔主动戳一下正在聊的人/熟人——这样更拟真；但别频繁，真人不会一直戳人。群聊必须传 targetUserId（要拍的群友 QQ 号，可从 qq_get_active_members / qq_get_message_detail 的 userId 获取）；私聊可不传 targetUserId（默认拍当前私聊对象）。必须携带会话令牌 token，发送会受桥接白名单与发送频率限制。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       targetUserId: z.union([z.number(), z.string()]).optional().describe('要拍的群友 QQ 号（群聊必填；私聊可选）')
     },
     async ({ key, token, targetUserId }) => {
-      try {
-        const data = await agentApi('/api/socialV2/send-poke', {
-          method: 'POST',
-          body: JSON.stringify({ key, targetUserId: targetUserId != null ? String(targetUserId) : '' }),
-          headers: { 'x-agent-token': token },
-          timeoutMs: 60000
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `拍一拍失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/send-poke', token, { key, targetUserId: targetUserId != null ? String(targetUserId) : '' }, '拍一拍失败：', 60000);
     }
   );
 }
@@ -887,16 +762,7 @@ server.tool(
     message: z.string().describe('反馈内容')
   },
   async ({ key, token, level, message }) => {
-    try {
-      const data = await agentApi('/api/socialV2/feedback', {
-        method: 'POST',
-        body: JSON.stringify({ key, level, message }),
-        headers: { 'x-agent-token': token }
-      });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `反馈失败：${error?.message ?? error}` }], isError: true };
-    }
+    return postTool('/api/socialV2/feedback', token, { key, level, message }, '反馈失败：');
   }
 );
 
@@ -973,16 +839,7 @@ server.tool(
     }).optional().describe('附加信息')
   },
   async ({ key, token, category, content, extra }) => {
-    try {
-      const data = await agentApi('/api/socialV2/memory-append', {
-        method: 'POST',
-        body: JSON.stringify({ key, category, content, extra: extra || {} }),
-        headers: { 'x-agent-token': token }
-      });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `记忆写入失败：${error?.message ?? error}` }], isError: true };
-    }
+    return postTool('/api/socialV2/memory-append', token, { key, category, content, extra: extra || {} }, '记忆写入失败：');
   }
 );
 
@@ -1017,16 +874,7 @@ server.tool(
     target: z.string().optional().describe('memberImpression 时要删除的群友名字')
   },
   async ({ key, token, category, content, target }) => {
-    try {
-      const data = await agentApi('/api/socialV2/memory-remove', {
-        method: 'POST',
-        body: JSON.stringify({ key, category, content: content || '', target: target || '' }),
-        headers: { 'x-agent-token': token }
-      });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `记忆删除失败：${error?.message ?? error}` }], isError: true };
-    }
+    return postTool('/api/socialV2/memory-remove', token, { key, category, content: content || '', target: target || '' }, '记忆删除失败：');
   }
 );
 
@@ -1039,16 +887,7 @@ server.tool(
     category: z.enum(['activeTopic', 'pendingThought', 'memberImpression']).optional().describe('要清空的类别，缺省清空全部')
   },
   async ({ key, token, category }) => {
-    try {
-      const data = await agentApi('/api/socialV2/memory-clear', {
-        method: 'POST',
-        body: JSON.stringify({ key, category: category || '' }),
-        headers: { 'x-agent-token': token }
-      });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `记忆清空失败：${error?.message ?? error}` }], isError: true };
-    }
+    return postTool('/api/socialV2/memory-clear', token, { key, category: category || '' }, '记忆清空失败：');
   }
 );
 
@@ -1085,16 +924,7 @@ server.tool(
     sourceFacts: z.number().optional().describe('当天记忆事实数量')
   },
   async ({ key, token, date, title, body, mood, highlights, sourceMessages, sourceEvents, sourceFacts }) => {
-    try {
-      const data = await agentApi('/api/socialV2/diary-write', {
-        method: 'POST',
-        body: JSON.stringify({ key, date, title, body, mood: mood || [], highlights: highlights || [], sourceMessages, sourceEvents, sourceFacts }),
-        headers: { 'x-agent-token': token }
-      });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `日记写入失败：${error?.message ?? error}` }], isError: true };
-    }
+    return postTool('/api/socialV2/diary-write', token, { key, date, title, body, mood: mood || [], highlights: highlights || [], sourceMessages, sourceEvents, sourceFacts }, '日记写入失败：');
   }
 );
 
@@ -1148,7 +978,7 @@ if (cfg.socialV2?.tools?.getImages !== false) {
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       messageId: z.union([z.number(), z.string()]).describe('要查看的消息 id（QQ 消息 id 可为负数；二代也可用本地 seq）'),
-      token: z.string().optional().describe('二代会话令牌（reserved2 下必填，见唤醒提示中的【会话令牌】）')
+      token: z.string().min(1).describe('必填，见唤醒提示中的【会话令牌】')
     },
     async ({ key, messageId, token }) => {
       try {
@@ -1284,17 +1114,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.sendSticker
       atUserId: z.union([z.number(), z.string()]).optional().describe('要 @ 的群成员 QQ 号（群聊中可选，私聊不可用）')
     },
     async ({ key, token, stickerId, replyToMessageId, atUserId }) => {
-      try {
-        const data = await agentApi('/api/socialV2/send-sticker', {
-          method: 'POST',
-          body: JSON.stringify({ key, stickerId: String(stickerId), replyToMessageId, atUserId: atUserId ?? null }),
-          headers: { 'x-agent-token': token },
-          timeoutMs: 300000
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `发送表情失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/send-sticker', token, { key, stickerId: String(stickerId), replyToMessageId, atUserId: atUserId ?? null }, '发送表情失败：', 300000);
     }
   );
 }
@@ -1312,17 +1132,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.collectStic
       remark: z.string().optional().describe('简短备注，最多 20 字，例如“好图偷了，兄弟”')
     },
     async ({ key, token, messageId, remark }) => {
-      try {
-        const data = await agentApi('/api/socialV2/collect-sticker', {
-          method: 'POST',
-          body: JSON.stringify({ key, messageId: String(messageId), remark: remark || '' }),
-          headers: { 'x-agent-token': token },
-          timeoutMs: 60000
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `收藏表情失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/collect-sticker', token, { key, messageId: String(messageId), remark: remark || '' }, '收藏表情失败：', 60000);
     }
   );
 }
@@ -1452,16 +1262,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.setStickerR
       remark: z.string().describe('新的表情备注，最多 50 字')
     },
     async ({ key, token, stickerId, remark }) => {
-      try {
-        const data = await agentApi('/api/socialV2/sticker-remark', {
-          method: 'POST',
-          body: JSON.stringify({ key, stickerId: String(stickerId), remark: String(remark || '') }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `修改表情备注失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/sticker-remark', token, { key, stickerId: String(stickerId), remark: String(remark || '') }, '修改表情备注失败：');
     }
   );
 }
@@ -1633,6 +1434,8 @@ function resolveLibraryAudio(file) {
 }
 
 async function resolveDafiyuSong({ key, token, file, artist, sourceUrl }, config) {
+  const { artistFromSongRequest, findLibraryTrack, musicName, resolveOwnerSongSource } = await import('./music-source.js');
+  const { singingAudioLimits } = await import('./dafiyu-cover.js');
   const library = path.join(ROOT, 'audio');
   const requested = String(file).trim();
   const extension = path.extname(requested);
@@ -1772,6 +1575,7 @@ if (cfg.socialV2?.voice?.enabled !== false && cfg.socialV2?.tools?.say !== false
         if (config.singing?.enabled === true) {
           stage = 'render';
           const format = delivery ?? (config.singing.delivery === 'file' ? 'file' : 'voice');
+          const { makeDafiyuCover, singingAudioLimits } = await import('./dafiyu-cover.js');
           const { name, output, cached } = await makeDafiyuCover(ROOT, src, config.singing,
             singingAudioLimits(config.singing, config.voice), { title, privateSource });
           stage = 'delivery';
@@ -1806,6 +1610,7 @@ if (cfg.socialV2?.voice?.enabled !== false && cfg.socialV2?.tools?.say !== false
         const s = rvcSettings();
         // 同一首歌 + 同一套参数只转一次：缓存文件名带内容指纹，命中就直接发，秒出。
         // 参数（模型/升调/索引率/protect/分段）或源文件改动都会换新指纹，不会误用旧音频。
+        const { rvcCachePath } = await import('./rvc-cache.js');
         const cache = rvcCachePath(src, {
           audioDir: path.join(ROOT, 'audio'),
           model: String(model || s.model),
@@ -1850,16 +1655,7 @@ if (cfg.socialV2?.tools?.approveFriend !== false) {
       approve: z.boolean().optional().describe('true=通过（默认），false=拒绝')
     },
     async ({ key, token, qq, approve }) => {
-      try {
-        const data = await agentApi('/api/socialV2/approve-friend', {
-          method: 'POST',
-          body: JSON.stringify({ key, qq, approve: approve !== false }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `处理好友申请失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/approve-friend', token, { key, qq, approve: approve !== false }, '处理好友申请失败：');
     }
   );
 }
@@ -1873,16 +1669,7 @@ if (cfg.socialV2?.tools?.whitelistAdd !== false) {
       qq: z.string().describe('要加入白名单的 QQ 号')
     },
     async ({ key, token, qq }) => {
-      try {
-        const data = await agentApi('/api/socialV2/whitelist-add', {
-          method: 'POST',
-          body: JSON.stringify({ key, qq }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `加白名单失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/whitelist-add', token, { key, qq }, '加白名单失败：');
     }
   );
 }
@@ -1972,16 +1759,7 @@ if (cfg.socialV2?.tools?.pokeStyle !== false) {
       text: z.string().describe('回话内容，最多 20 字；空字符串表示清空')
     },
     async ({ key, token, text }) => {
-      try {
-        const data = await agentApi('/api/socialV2/poke-style', {
-          method: 'POST',
-          body: JSON.stringify({ key, text }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `设置失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/poke-style', token, { key, text }, '设置失败：');
     }
   );
 }
@@ -1999,16 +1777,7 @@ if (cfg.socialV2?.tools?.qzoneReply !== false) {
       uin: z.string().optional().describe('说说所属 QQ 号（省略=机器人自己；回爸爸的说说时传爸爸的 QQ）')
     },
     async ({ key, token, tid, toUin, content, toName, uin }) => {
-      try {
-        const data = await agentApi('/api/socialV2/qzone-reply', {
-          method: 'POST',
-          body: JSON.stringify({ key, tid, toUin, toName, content, uin }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `回复评论失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/qzone-reply', token, { key, tid, toUin, toName, content, uin }, '回复评论失败：');
     }
   );
 }
@@ -2057,16 +1826,7 @@ if (cfg.socialV2?.tools?.friendRequest !== false) {
       approve: z.boolean().describe('true=通过，false=拒绝')
     },
     async ({ key, token, flag, approve }) => {
-      try {
-        const data = await agentApi('/api/socialV2/friend-request', {
-          method: 'POST',
-          body: JSON.stringify({ key, flag, approve }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `处理好友申请失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/friend-request', token, { key, flag, approve }, '处理好友申请失败：');
     }
   );
 }
@@ -2081,16 +1841,7 @@ if (cfg.socialV2?.tools?.getQzoneFeeds !== false) {
       count: z.number().optional().describe('要看几条，默认 8，最多 20')
     },
     async ({ key, token, count }) => {
-      try {
-        const data = await agentApi('/api/socialV2/qzone-feeds', {
-          method: 'POST',
-          body: JSON.stringify({ key, count }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `刷空间失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/qzone-feeds', token, { key, count }, '刷空间失败：');
     }
   );
 }
@@ -2105,16 +1856,7 @@ if (cfg.socialV2?.tools?.sendImage !== false) {
       message: z.string().optional().describe('配一句话（最多 300 字），说说好看在哪、你的感受')
     },
     async ({ key, token, shareId, message }) => {
-      try {
-        const data = await agentApi('/api/socialV2/send-image', {
-          method: 'POST',
-          body: JSON.stringify({ key, shareId, message }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `发图失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/send-image', token, { key, shareId, message }, '发图失败：');
     }
   );
 }
@@ -2130,16 +1872,7 @@ if (cfg.socialV2?.tools?.getQzoneDetail !== false) {
       num: z.number().optional().describe('要看多少条一级评论，默认 20，最多 50')
     },
     async ({ key, token, tid, uin, num }) => {
-      try {
-        const data = await agentApi('/api/socialV2/qzone-detail', {
-          method: 'POST',
-          body: JSON.stringify({ key, tid, uin, num }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `看说说详情失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/qzone-detail', token, { key, tid, uin, num }, '看说说详情失败：');
     }
   );
 }
@@ -2155,16 +1888,7 @@ if (cfg.socialV2?.tools?.likeQzone !== false) {
       abstime: z.number().optional().describe('说说发表时间（unix 秒，qq_qzone_feeds 返回的 time）')
     },
     async ({ key, token, tid, uin, abstime }) => {
-      try {
-        const data = await agentApi('/api/socialV2/qzone-like', {
-          method: 'POST',
-          body: JSON.stringify({ key, tid, uin, abstime }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `点赞失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/qzone-like', token, { key, tid, uin, abstime }, '点赞失败：');
     }
   );
 }
@@ -2180,16 +1904,7 @@ if (cfg.socialV2?.tools?.commentQzone !== false) {
       uin: z.string().optional().describe('说说作者 QQ 号（qq_qzone_feeds 返回的 uin）')
     },
     async ({ key, token, tid, content, uin }) => {
-      try {
-        const data = await agentApi('/api/socialV2/qzone-comment', {
-          method: 'POST',
-          body: JSON.stringify({ key, tid, content, uin }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `留言失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/qzone-comment', token, { key, tid, content, uin }, '留言失败：');
     }
   );
 }
@@ -2203,16 +1918,7 @@ if (cfg.socialV2?.tools?.setSignature !== false) {
       text: z.string().describe('新签名，最多 60 字')
     },
     async ({ key, token, text }) => {
-      try {
-        const data = await agentApi('/api/socialV2/set-signature', {
-          method: 'POST',
-          body: JSON.stringify({ key, text }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `改签名失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/set-signature', token, { key, text }, '改签名失败：');
     }
   );
 }
@@ -2227,16 +1933,7 @@ if (cfg.socialV2?.tools?.postQzone !== false) {
       imageId: z.string().optional().describe('可选：配一张图，用自己收藏表情的 id/md5（见 qq_list_stickers）')
     },
     async ({ key, token, content, imageId }) => {
-      try {
-        const data = await agentApi('/api/socialV2/post-qzone', {
-          method: 'POST',
-          body: JSON.stringify({ key, content, imageId }),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `发说说失败：${error?.message ?? error}` }], isError: true };
-      }
+      return postTool('/api/socialV2/post-qzone', token, { key, content, imageId }, '发说说失败：');
     }
   );
 }

@@ -3,6 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+// Bound only by the Rust distribution, after it has installed the matching addon.
+const managedStopCore = null;
 const {
   listProcessDetails,
   listFastProcessDetails,
@@ -50,6 +52,17 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     return { services: raw.services && typeof raw.services === 'object' ? raw.services : {} };
   };
   const saveState = (state) => writeJson(stateFile, state);
+
+  async function askBridgeToSave(record, details) {
+    if (!managedStopCore?.requestBridgeStop || !Number.isSafeInteger(record.startMs)) return false;
+    const session = readJson(path.join(stateDir, 'bridge-stop.json'), {});
+    if (session?.pid !== record.pid || session?.startMs !== record.startMs || !/^[a-f0-9]{32}$/i.test(session.key)) return false;
+    const children = details.filter(p => p.parentPid === record.pid && p.startMs >= record.startMs
+      && p.exe && p.exe.toLowerCase() === record.exe?.toLowerCase()
+      && commandMatchesSignature(p.cmdline, 'bridge.js'));
+    if (children.length !== 1 || (record.child && children[0].pid !== record.child.pid)) return false;
+    return managedStopCore.requestBridgeStop(children[0].pid, session.key);
+  }
 
   const buildDefinitions = () => {
     const settings = getSettings();
@@ -117,6 +130,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     fs.writeFileSync(file, '', 'utf8');
     writeJson(sentinelMarker, {
       createdByDesktop: true,
+      sentinelPath: path.resolve(file),
       createdAt: new Date(now()).toISOString(),
       operationId: `stop-bridge-${now()}`
     });
@@ -559,12 +573,16 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
         if (!(await waitUntilGone(target.pid, left))) alive.push(target);
       }
     } else {
-      await taskkill(record.pid, { force: false, tree: true });
-      if (quitSnapshot) {
+      // Only signal a freshly verified direct child. Acknowledgement means receipt,
+      // never success: both the process tree and the service record must be rechecked.
+      const cooperative = id === 'bridge' && await askBridgeToSave(record, beforeKill.fresh).catch(() => false);
+      if (!cooperative) await taskkill(record.pid, { force: false, tree: true });
+      if (quitSnapshot || cooperative) {
         // Keep the full grace period for recent work. Otherwise all PIDs share one short wait.
         const recent = Object.values(busy.signals || {}).some(s => s.exists && s.ageMs <= BUSY_WINDOW_MS);
-        const grace = recent ? stopTimeoutMs : Math.min(900, stopTimeoutMs);
-        await Promise.all(targets.map(t => waitUntilGone(t.pid, grace, 60)));
+        const grace = recent || cooperative ? stopTimeoutMs : Math.min(900, stopTimeoutMs);
+        const waited = managedStopCore?.waitForExit && await managedStopCore.waitForExit(targets.map(t => t.pid), Math.ceil(grace)).catch(() => false);
+        if (!waited) await Promise.all(targets.map(t => waitUntilGone(t.pid, grace, 60)));
         alive.push(...targets.filter(t => isAlive(t.pid)));
       } else {
         for (const target of targets) {
@@ -631,6 +649,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     if (sentinel.created) {
       writeJson(sentinelMarker, {
         createdByDesktop: true,
+        sentinelPath: path.resolve(sentinelPath()),
         createdAt: new Date(now()).toISOString(),
         operationId: `stop-${id}-${now()}`
       });

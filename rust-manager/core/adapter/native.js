@@ -7,7 +7,7 @@ process.env.TOKIO_WORKER_THREADS ??= '2';
 const enabled = process.env.DAFIYU_NATIVE !== '0';
 export const core = enabled && existsSync(file) ? require(file) : null;
 if (enabled && !core) console.warn('[bridge] Rust 模块缺失，使用 JS 兼容路径');
-if (core && core.coreVersion() !== '2.1.0') throw Error('Rust 核心与桥接版本不一致');
+if (core && core.coreVersion() !== '4.6.0') throw Error('Rust 核心与桥接版本不一致');
 export function localEndpoint(value, protocol) {
   try {
     const u = new URL(value);
@@ -35,11 +35,14 @@ export class Socket extends EventTarget {
       this.readyState=1;
       this.dispatchEvent(new Event('open'));
       while(this.readyState===1){
-        const frame=await this.channel.nextFrame();
-        if(this.readyState!==1)return;
-        if(!frame)break;
-        if(frame.code) return this.finish(frame.code,frame.reason||'');
-        this.dispatchEvent(new MessageEvent('message',{data:frame.data}));
+        const frames=await this.channel.nextFrames();
+        if(!frames.length)break;
+        for(const frame of frames){
+          if(this.readyState!==1)return;
+          if(frame.code)return this.finish(frame.code,frame.reason||'');
+          this.dispatchEvent(new MessageEvent('message',{data:frame.data}));
+          if(frames.length>1)await new Promise(resolve=>setImmediate(resolve));
+        }
       }
     } catch(error) {
       if(this.readyState<=1)this.dispatchEvent(Object.assign(new Event('error'),{error,message:error.message}));

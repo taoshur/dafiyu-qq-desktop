@@ -6,9 +6,25 @@ function configPage(snapshot) {
   const yes = (value) => (value ? '是' : '否');
   const theme = state.settings?.theme || 'dark';
   return `
+    ${state.settings?.existingProfile ? `<section class="card panel" style="margin-bottom:14px;overflow-wrap:anywhere">
+      <h3>沿用已有安装</h3>
+      <p>QQ Bridge ${esc(state.settings.existingProfile.bridgeVersion || '版本待核对')} · ${state.settings.existingProfile.componentReady?'已找到桥接与 SnowLuma':'请核对组件路径'}</p>
+      <p>${state.settings.existingProfile.custom?'自定义记忆库':'默认记忆库'} · ${state.settings.existingProfile.found?'文件已找到':'未找到文件'}<br><code>${esc(state.settings.existingProfile.originalMemory)}</code></p>
+      <p class="service-detail">已沿用项目配置和记忆库路径。可在记忆页核对记录数，组件可以分别放在不同磁盘。</p>
+    </section>` : ''}
     <div class="notice">这里可以修改桌面自身的称呼和路径；不会显示令牌/凭据，也不会直接改写 qq-bridge 的项目 config.json。</div>
+    ${state.settings?.repoRoot ? `<section class="card panel" style="margin-top:14px;overflow-wrap:anywhere">
+      <h3>数据与设置迁移</h3>
+      <p class="service-detail">已接入的项目会沿用原配置和记忆库。首次启动时会自动迁移可确认的 1.x 项目，无需重复复制。</p>
+      <p>当前项目　<code>${esc(state.settings.repoRoot)}</code></p>
+      ${state.settings.migrationOrigin ? `<p>迁移前的项目　<code>${esc(state.settings.migrationOrigin)}</code></p>
+        <p class="service-detail">切回时保留当前副本。两个项目各自保存后续聊天与修改，不自动合并。</p>
+        <button type="button" class="btn" id="cfg-profile-return">切回原项目</button>`:
+       `<p class="service-detail">先保存设置并停止桥接与旧版自动拉起任务。复制配置、角色、会话、记忆库和项目数据，校验通过后使用随包桥接。原目录保留。外部素材、SnowLuma 和 DSH 继续使用已有路径。自定义代码保留在原目录。</p>
+        <button type="button" class="btn" id="cfg-profile-copy">复制并迁移到新项目</button>`}
+    </section>`:''}
     <section class="card panel appearance-card" style="margin-top:14px">
-      <div class="section-title"><h3>外观</h3><span>界面主题 · 立即预览，保存后生效</span></div>
+      <div class="section-title"><h3>外观、资源与本地工具</h3><span>界面主题 · 立即预览，保存后生效</span></div>
       <div class="theme-options">
         <button class="theme-option ${theme === 'dark' ? 'is-active' : ''}" data-theme-choice="dark" type="button">
           <span class="theme-preview theme-preview-dark"><i></i><i></i><i></i></span>
@@ -23,10 +39,17 @@ function configPage(snapshot) {
           <b>跟随系统</b><small>随 Windows 主题切换</small>
         </button>
       </div>
+      <label for="cfg-resource-mode">资源模式</label>
+      <select id="cfg-resource-mode" class="input">
+        ${[['eco','节能 · 性能页每 10 秒刷新'],['balanced','均衡 · 性能页每 5 秒刷新'],['performance','高性能 · 性能页每 3 秒刷新']].map(([id,label])=>`<option value="${id}" ${(state.settings?.resourceMode || 'balanced')===id?'selected':''}>${label}</option>`).join('')}
+      </select>
+      <p class="service-detail">调整后台采样频率、服务状态刷新和辅助进程空闲释放时间，保持 QQ 快速回复优先级。高性能模式关闭主窗口后最多保留 30 秒，托盘可立即释放。</p>
+      <label><input type="checkbox" id="cfg-owner-tools" ${state.settings?.residentTools ? 'checked':''} /> 主人私聊可直接调用本地绘画和翻唱</label>
+      <p class="service-detail">下次启动桥接后生效。仅限主人私聊的「/画图 描述」和「/点歌 完整曲名」，需已配置本地工具。点歌只查共享曲库，其他请求沿用原有工具权限。</p>
       <input type="hidden" id="cfg-theme" value="${esc(theme)}" />
       <div class="backup-toolbar" style="margin-bottom:0">
-        <button class="btn primary" id="cfg-save-theme" type="button">保存外观</button>
-        <span class="backup-hint">仅修改管理器自身主题，不影响 SnowLuma / qqbridge。</span>
+        <button class="btn primary" id="cfg-save-theme" type="button">保存设置</button>
+        <span class="backup-hint">仅修改管理器自身设置。</span>
       </div>
     </section>
     <section class="card panel chat-settings-card" style="margin-top:14px">

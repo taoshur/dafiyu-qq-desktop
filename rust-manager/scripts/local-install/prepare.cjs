@@ -45,9 +45,15 @@ function backend(compat) {
   fs.writeFileSync(file('ipc/contracts.js'),withoutUpdates(read(file('ipc/contracts.js'))));
   fs.copyFileSync(path.join(__dirname,'migration.js'),file('migration.js'));
   fs.copyFileSync(path.join(__dirname,'tasks.js'),file('domain/tasks/service.js'));
-  // These files only exist in the generated compatibility layer.
-  for (const name of ['updates.js','component-update.js','ipc/handlers/component.js','ipc/handlers/updates.js','undo.cjs']) {
-    if (fs.existsSync(file(name))) fs.unlinkSync(file(name));
-  }
 }
-module.exports = { renderer, backend, withoutUpdates };
+
+// Filter retired and replaced files at the source instead of staging them first.
+const excluded = new Set([
+  'index.js', 'embed.js', 'manager-guard.js', 'security.js', 'undo.cjs',
+  'updates.js', 'component-update.js', 'ipc/handlers/component.js', 'ipc/handlers/updates.js',
+  'migration.js', 'domain/tasks/service.js'
+]);
+function includeMain(relative) {
+  return !excluded.has(relative.split(path.sep).join('/'));
+}
+module.exports = { renderer, backend, withoutUpdates, includeMain };

@@ -25,7 +25,12 @@ pub fn listeners() -> Result<Listeners> {
         ensure!(rc == 0, "端口表读取失败 {rc}");
         ensure!(buffer[0] as usize <= (buffer.len() - 1) / 6, "端口表异常");
         let mut out = HashMap::new();
-        for row in buffer[1..].as_chunks::<6>().0.iter().take(buffer[0] as usize) {
+        for row in buffer[1..]
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .take(buffer[0] as usize)
+        {
             let port = u16::from_be(row[2] as u16);
             if row[1] == 0x0100007f || row[1] == 0 && !out.contains_key(&port) {
                 out.insert(port, row[5]);
@@ -106,6 +111,52 @@ pub fn processes(ids: &[u32], include_node: bool) -> Result<Procs> {
     let data:Vec<Proc>=wmi.raw_query(format!("SELECT Name, ProcessId, ParentProcessId, ExecutablePath, CommandLine, CreationDate FROM Win32_Process WHERE {}",filters.join(" OR ")))?;
     Ok(data.into_iter().map(|p| (p.process_id, p)).collect())
 }
+// Internal compatibility IPC only. Return the full descendant set, including
+// unknown children so the stop controller can refuse an unverified tree.
+pub fn service_tree(home: &Path) -> Result<Vec<Value>> {
+    let owned = records(home);
+    let mut ids = std::collections::HashSet::new();
+    for key in ["snowluma", "bridge"] {
+        for record in [&owned[key], &owned[key]["child"]] {
+            if let Some(pid) = record["pid"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+            {
+                ids.insert(pid);
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let wmi = wmi::WMIConnection::new()?;
+    let all:Vec<Proc>=wmi.raw_query("SELECT Name, ProcessId, ParentProcessId, ExecutablePath, CommandLine, CreationDate FROM Win32_Process")?;
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for proc in &all {
+        children
+            .entry(proc.parent_process_id)
+            .or_default()
+            .push(proc.process_id);
+    }
+    let mut queue: Vec<_> = ids.iter().copied().collect();
+    while let Some(pid) = queue.pop() {
+        for &child in children.get(&pid).into_iter().flatten() {
+            if ids.insert(child) {
+                queue.push(child);
+            }
+        }
+    }
+    Ok(all
+        .iter()
+        .filter(|p| ids.contains(&p.process_id))
+        .map(|p| {
+            json!({"pid":p.process_id,"parentPid":p.parent_process_id,"name":p.name,
+            "exe":p.path(),"cmdline":p.cmd(),"startMs":p.start()})
+        })
+        .collect())
+}
+
 pub fn legacy() -> bool {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
@@ -171,7 +222,7 @@ fn local(timeout: u64) -> ureq::Agent {
         .build()
         .into()
 }
-fn status(repo: &Path, port: u16) -> Option<Value> {
+pub(super) fn status(repo: &Path, port: u16) -> Option<Value> {
     let mut res = local(1200)
         .get(format!("http://127.0.0.1:{port}/api/status"))
         .header("x-console-token", token(repo)?)
@@ -186,9 +237,30 @@ fn status(repo: &Path, port: u16) -> Option<Value> {
         .limit(2097152)
         .read_json()
         .ok()?;
-    (v["dshReady"].is_boolean() && v["mode"].is_string()).then_some(v)
+    valid_bridge_status(&v).then_some(v)
 }
-fn qq(state: &Value, online: bool) -> Value {
+
+fn valid_bridge_status(v: &Value) -> bool {
+    // DSH can be asleep until the first adapter request.
+    v["dshReady"].is_boolean()
+        && ((v["replyEnabled"].is_boolean() && v["socialV2Paused"].is_boolean())
+            || (v.get("replyEnabled").is_none() && v["mode"].is_string()))
+}
+
+#[test]
+fn bridge_status_recognizes_unified_engine_before_adapter_start() {
+    let mut status = json!({"dshReady":false,"replyEnabled":true,"socialV2Paused":false});
+    assert!(valid_bridge_status(&status));
+    status["dshReady"] = json!(true);
+    status["replyEnabled"] = json!(false);
+    assert!(valid_bridge_status(&status));
+    status["socialV2Paused"] = json!("false");
+    assert!(!valid_bridge_status(&status));
+    assert!(!valid_bridge_status(&json!({"dshReady":true})));
+    assert!(!valid_bridge_status(&json!({"replyEnabled":true,"socialV2Paused":false})));
+    assert!(valid_bridge_status(&json!({"dshReady":true,"mode":"legacy"})));
+}
+pub(super) fn qq(state: &Value, online: bool) -> Value {
     let q = &state["snowluma"];
     let (state, label) = if !online {
         ("offline", "桥接未就绪")
@@ -206,7 +278,9 @@ fn qq(state: &Value, online: bool) -> Value {
     json!({"state":state,"label":label})
 }
 pub fn ports(repo: &Path) -> [u16; 5] {
-    let c = config::summary(repo);
+    configured_ports(&config::summary(repo))
+}
+fn configured_ports(c: &Value) -> [u16; 5] {
     let p = &c["ports"];
     let val = |k: &str, d: u16| p[k].as_u64().map(|n| n as u16).unwrap_or(d);
     [
@@ -276,7 +350,7 @@ fn environment(s: &Value, cfg: &Value, repo: &Path, sl: &Path) -> Value {
         .into(),
         true,
     );
-    let missing: Vec<_> = ["@snowluma/sdk", "@snowluma/mcp", "js-yaml"]
+    let missing: Vec<_> = ["@snowluma/sdk", "js-yaml"]
         .into_iter()
         .filter(|k| !repo.join("node_modules").join(k).is_dir())
         .collect();
@@ -308,13 +382,33 @@ fn environment(s: &Value, cfg: &Value, repo: &Path, sl: &Path) -> Value {
     );
     json!(list)
 }
+#[test]
+fn offline_bridge_has_its_required_dependencies() {
+    let Some(build) = std::env::var_os("DF_TEST_BUILD") else { return };
+    let root = Path::new(&build).join("resources");
+    let repo = root.join("qq-bridge");
+    let checks = environment(&json!({}), &json!({}), &repo, &root.join("SnowLuma"));
+    let deps = checks.as_array().unwrap().iter().find(|c| c["id"] == "deps").unwrap();
+    assert_eq!(deps["state"], "ok", "{}", deps["detail"]);
+}
+
+// Both service and performance pages must verify the same installed
+// process before sending a console token. The root has passed Proc::matches.
+pub(super) fn native_console(listener: Option<&Proc>, root: Option<&Proc>, res: &Path) -> bool {
+    root.is_some_and(|p| {
+        p.path()
+            .eq_ignore_ascii_case(&res.join("dafiyu-chat.exe").to_string_lossy())
+            && p.sig("dafiyu-chat.exe")
+            && listener.is_some_and(|q| q.process_id == p.process_id)
+    })
+}
 pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
     let start = Instant::now();
     let repo = Path::new(txt(&s["repoRoot"]));
     let sl = Path::new(txt(&s["snowlumaRoot"]));
     let exe = txt(&s["dshExe"]);
     let cfg = config::summary(repo);
-    let ports = ports(repo);
+    let ports = configured_ports(&cfg);
     let [http, ws, web, console, relay] = ports;
     let map = listeners()?;
     let rec = records(&ctx.home);
@@ -347,8 +441,9 @@ pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
     let invalid = [http, ws, web]
         .iter()
         .any(|&port| map.contains_key(&port) && !owner(port).is_some_and(snow_ok));
-    let bridge =
-        owner(console).filter(|p| p.sig("bridge.js") && p.name.eq_ignore_ascii_case("node.exe"));
+    let native = native_console(owner(console), root("bridge"), &resources());
+    let bridge = owner(console)
+        .filter(|p| native || (p.sig("bridge.js") && p.name.eq_ignore_ascii_case("node.exe")));
     let locked = lock
         .and_then(|pid| procs.get(&pid))
         .filter(|p| p.sig("bridge.js"));
@@ -361,9 +456,18 @@ pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
         (status, handle.join().unwrap_or_default())
     });
     let verified = !state.is_null();
+    let resident = native
+        && state["fullEngine"]["engine"] == "rust-resident"
+        && state["fullEngine"]["contract"] == 1;
+    let native = native && !resident;
     let relay_ok = bridge.zip(owner(relay)).is_some_and(|(b, r)| {
-        (r.sig("dsh-port-proxy.mjs") && r.parent_process_id > 0 && r.parent_process_id == b.parent_process_id)
-            || (r.sig("start-bridge.mjs") && b.parent_process_id == r.process_id && r.process_id > 0)
+        (resident && b.process_id == r.process_id)
+            || (r.sig("dsh-port-proxy.mjs")
+                && r.parent_process_id > 0
+                && r.parent_process_id == b.parent_process_id)
+            || (r.sig("start-bridge.mjs")
+                && b.parent_process_id == r.process_id
+                && r.process_id > 0)
     });
     let dsh_proc = dsh
         .and_then(|(_, pid)| procs.get(&pid))
@@ -385,7 +489,17 @@ pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
         } else {
             offline
         };
-    let bridge_state = if verified && relay_ok {
+    let full = state["fullEngine"]["engine"] == "rust-full" && state["fullEngine"]["contract"] == 1;
+    let bridge_state = if native && verified {
+        (
+            "running",
+            if state["features"]["tools"] == true {
+                "旧版文字服务运行中，主人私聊工具已开启"
+            } else {
+                "旧版文字服务运行中，按需工具关闭"
+            },
+        )
+    } else if verified && relay_ok {
         ("running", "控制台和 DSH 中继已就绪")
     } else if verified {
         ("degraded", "控制台已验证，中继待确认")
@@ -429,12 +543,48 @@ pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
         (
             "bridge",
             "qq-bridge",
-            if state["nativeCore"]=="2.1.0" {"Rust 桥接 2.1"} else {"消息桥接"},
+            "消息桥接",
             3,
             bridge.or(locked),
             bridge_state,
-            vec![("控制台", console), ("DSH 中继", relay)],
-            "由 supervisor 管理桥接与中继",
+            if native {
+                vec![("控制台", console)]
+            } else {
+                vec![("控制台", console), ("DSH 中继", relay)]
+            },
+            if native {
+                "轻量模式不运行 DSH 中继，按需工具在配置页开启"
+            } else if resident {
+                if state["adapterInitFailures"].as_u64().unwrap_or(0) > 0 {
+                    "兼容组件重试中，Rust 仍保持连接"
+                } else if state["nativeBusy"] == true
+                    && state["fastStats"]["active"].as_u64().unwrap_or(0) > 0
+                {
+                    "Rust 正在处理消息"
+                } else if state["nativeDispatch"] == true && state["adapterRunning"] == false {
+                    "Rust 直接处理文字，兼容进程已释放"
+                } else if state["adapterReady"] == true && state["adapterBusy"] == false {
+                    "Rust 保持连接，兼容进程已就绪"
+                } else if state["adapterRunning"] == true && state["adapterReady"] == false {
+                    "Rust 保持连接，正在准备兼容进程"
+                } else if state["adapterRunning"] == true {
+                    "Rust 保持连接，兼容任务运行中"
+                } else {
+                    "Rust 保持连接，兼容任务待命"
+                }
+            } else if full {
+                "Rust 消息调度与中继，Node 运行原工具和控制台"
+            } else {
+                if root("bridge").is_some_and(|p| {
+                    p.path().eq_ignore_ascii_case(
+                        &resources().join("dafiyu-host.exe").to_string_lossy(),
+                    )
+                }) {
+                    "Rust 托管桥接与中继，保留完整工具"
+                } else {
+                    "由原启动脚本管理桥接与中继"
+                }
+            },
         ),
     ] {
         let owned = root(id).is_some_and(|r| {
@@ -455,10 +605,18 @@ pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
         services.push(json!({"id":id,"name":name,"role":role,"pid":pid,"ports":numbers,"endpoints":eps,"state":state_pair.0,"detail":state_pair.1,"owned":owned,"instanceDetected":pid.is_some(),"consoleVerified":id=="bridge"&&verified}));
     }
     let qq = qq(&state, map.contains_key(&console));
-    let singing = singing::status(repo, &qq, state["dshReady"] == true);
+    let singing = if native {
+        if state["features"]["tools"] == true && state["features"]["cover"] == true {
+            json!({"state":"waiting","label":"主人私聊按需翻唱，调用时检查本地环境"})
+        } else {
+            json!({"state":"disabled","label":"旧版文字服务未启用翻唱"})
+        }
+    } else {
+        singing::status(repo, &qq, state["dshReady"] == true)
+    };
     Ok(
         json!({"at":now(),"elapsedMs":start.elapsed().as_millis(),"mockMode":false,"services":services,"plan":plan,"qq":qq,"singing":singing,
         "ports":{"snowlumaHttp":http,"snowlumaWs":ws,"console":console,"dshRelay":relay},"dsh":{"process":dsh_proc.map(|p|json!({"pid":p.process_id,"name":p.name})),"port":dsh.map(|d|d.0),"ownerPid":dsh.map(|d|d.1)},
-        "config":cfg,"env":environment(s,&cfg,repo,sl),"paths":{"repoRoot":repo,"snowlumaRoot":sl,"dshExe":exe}}),
+        "residentEngine":if resident {json!({"nativeCore":state["nativeCore"],"uptimeSec":state["uptimeSec"],"queuedWork":state["queuedWork"],"savedTimers":state["savedTimers"],"adapterSec":state["adapterSec"],"adapterTrigger":state["adapterTrigger"],"lastNativeReply":state["lastNativeReply"],"nativePrepareP95":state["nativePrepareP95"],"feedSaveFailures":state["feedSaveFailures"],"growthChecks":state["growthChecks"],"growthChanges":state["growthChanges"],"extracting":state["extracting"],"nativeReceived":state["nativeReceived"],"gatewayDuplicates":state["gatewayDuplicates"],"adapterRunning":state["adapterRunning"],"nativeDispatch":state["nativeDispatch"],"nativeSent":state["nativeSent"],"nativeExtracted":state["nativeExtracted"],"nativeBusy":state["nativeBusy"],"adapterReady":state["adapterReady"],"adapterBusy":state["adapterBusy"],"chatPolicy":state["chatPolicy"],"adapterStarts":state["adapterStarts"],"feedPolls":state["feedPolls"],"feedFailures":state["feedFailures"],"extractAttempts":state["extractAttempts"],"nativeTools":state["nativeTools"],"nativeStickers":state["nativeStickers"],"adapterInitFailures":state["adapterInitFailures"],"adapterStartupMs":state["adapterStartupMs"],"online":state["snowluma"]["accountOnline"]})}else{Value::Null},"textEngine":if native {json!({"features":state["features"],"pendingMemory":state["pendingMemory"],"extracting":state["extracting"],"online":state["snowluma"]["accountOnline"]})}else{Value::Null},"config":cfg,"env":environment(s,&cfg,repo,sl),"paths":{"repoRoot":repo,"snowlumaRoot":sl,"dshExe":exe}}),
     )
 }

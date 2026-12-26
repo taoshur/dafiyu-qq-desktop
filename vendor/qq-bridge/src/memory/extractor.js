@@ -116,9 +116,24 @@ export function msgKeyOf(msg) {
 }
 
 /** 消息入库：只写 messages + 游标，不碰任何 reserved2 状态 */
-export function ingestMessage(db, msg) {
-  ensureExtractSchema(db);
+export function ingestMessage(db, msg, writer = null) {
   const key = msgKeyOf(msg);
+  // The hook initializes its schema once. Respect callers' existing transactions.
+  if (writer && !db.isTransaction && (msg.seq == null || Number.isSafeInteger(msg.seq))) {
+    try {
+      const inserted = writer.ingest({
+        conv: String(msg.convKey), key, seq: msg.seq ?? null,
+        qq: msg.senderQq != null ? String(msg.senderQq) : null,
+        name: msg.senderName || null, text: clip(msg.text, 2000), media: clip(msg.mediaNote, 200),
+        sent: Math.trunc(Number(msg.sentAt) || Date.now()), self: !!msg.isSelf, owner: !!msg.isOwner, at: Date.now()
+      });
+      return { inserted, msgKey: key };
+    } catch (error) {
+      // Only retry a transient lock after the native transaction has rolled back.
+      if (!/database is (?:locked|busy)/i.test(String(error?.message))) throw error;
+    }
+  }
+  ensureExtractSchema(db);
   const info = db.prepare(`INSERT OR IGNORE INTO messages
     (conv_key, msg_key, seq, sender_qq, sender_name, text, media_note, sent_at, is_self, is_owner, extracted)
     VALUES(?,?,?,?,?,?,?,?,?,?,0)`)

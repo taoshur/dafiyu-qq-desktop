@@ -40,6 +40,7 @@ fn unknown_and_internal_channels_are_not_public() {
     let t = Fixture::new();
     assert_eq!(include_str!("../channels.tmp").lines().count(), 101);
     for key in [
+        "@idle",
         "@migration-record",
         "@recover",
         "@stopOwned",
@@ -59,7 +60,10 @@ fn unknown_and_internal_channels_are_not_public() {
 fn migration_only_allows_install_and_reuse() {
     let t = Fixture::new();
     for action in ["upgrade", "upgrade-now", "rollback", ""] {
-        let error = t.ctx.run("migration:apply", json!({"action": action})).unwrap_err();
+        let error = t
+            .ctx
+            .run("migration:apply", json!({"action": action}))
+            .unwrap_err();
         assert!(error.to_string().contains("原样接入"));
     }
 }
@@ -116,6 +120,23 @@ fn log_redaction_and_limits() {
         .call("logs:tail", json!({"source":"bridge","lines":2}))
         .to_string()
         .contains("private-test"));
+}
+#[test]
+fn log_follow_checks_file_and_line_count() {
+    let t = Fixture::new();
+    let log = t.dir.join("test-bridge/state/bridge.log");
+    fs::write(&log, "one\ntwo\n").unwrap();
+    let tail = |lines, previous| {
+        t.call(
+            "logs:tail",
+            json!({"source":"bridge","lines":lines,"previous":previous}),
+        )
+    };
+    let first = tail(2, Value::Null);
+    assert_eq!(tail(2, first.clone())["unchanged"], true);
+    assert_eq!(tail(1, first.clone())["lines"], json!(["two"]));
+    fs::write(&log, "one\ntwo\nthree\n").unwrap();
+    assert_eq!(tail(2, first)["lines"], json!(["two", "three"]));
 }
 #[test]
 fn config_does_not_reveal_or_erase_key() {
@@ -239,4 +260,13 @@ fn allowed_ui_origins() {
     assert!(desktop::local(
         &tauri::Url::parse("http://tauri.localhost/index.html").unwrap()
     ));
+}
+
+#[test]
+fn performance_privacy_retention_and_readonly_diagnostics() {
+    let t = Fixture::new();
+    performance::validate_fixture(&t.ctx).unwrap();
+    let changed = t.call("settings:save", json!({"bridgeRecovery":true}));
+    assert_eq!(t.ctx.settings()["bridgeRecovery"], true, "{changed}");
+    assert_ne!(t.ctx.settings()["autoRecovery"], true);
 }

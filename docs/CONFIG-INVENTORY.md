@@ -175,7 +175,10 @@ rust-manager/installer.nsi -> dist/Dafiyu-Rust-Setup.exe
 | `controlEnabled` | boolean | 否 | 真实启停开关，默认关闭。启停操作前核对目标服务。 |
 | `managerAutostart` | boolean | 否 | 管理器是否登录自启 |
 | `botAutostart` | boolean | 否 | 管理器启动时是否拉起 SnowLuma/qqbridge |
-| `autoRecovery` | boolean | 否 | 异常自动恢复开关 |
+| `autoRecovery` | boolean | 否 | SnowLuma 异常自动恢复开关 |
+| `residentTools` | boolean | 否 | 主人私聊的本地命令权限，默认关闭。迁移副本保留此设置，手动改绑其他项目时重置。仍需检查用户身份、工具配置与调用频率 |
+| `resourceMode` | string | 否 | 2.6.0 本地版新增，`eco` 节能、`balanced` 均衡（默认）、`performance` 高性能。调整管理器采样、刷新和辅助进程空闲回收。3.0.0 高性能模式下普通主窗口关闭可保留 30 秒 |
+| `bridgeRecovery` | boolean | 否 | 2.3.0 本地版新增，默认关闭。需开启真实控制且原 watchdog 已禁用或不存在，仅恢复确认过归属的托管桥接 |
 
 ### 修改注意
 
@@ -199,7 +202,8 @@ rust-manager/installer.nsi -> dist/Dafiyu-Rust-Setup.exe
   "controlEnabled": false,
   "managerAutostart": false,
   "botAutostart": false,
-  "autoRecovery": false
+  "autoRecovery": false,
+  "bridgeRecovery": false
 }
 ```
 
@@ -929,3 +933,32 @@ Agent 不应该：
 删除角色
 自动改白名单
 ```
+
+### 3.0.0 快速回复
+
+可在桥接配置的 `socialV2.fastPath.stream` 中用布尔值指定流式接收。省略时，默认 DeepSeek 地址使用流式接收，自定义服务保留普通 JSON。兼容服务不支持流式用量回报时可设为 `false`。不需要更换 API 密钥、模型或原有角色。
+
+### 4.0.0 独立文字引擎
+
+- `snowluma.wsAccessToken` 可选，仅供本机独立文字引擎连接本机 WS。若不提供则沿用 `snowluma.accessToken`。两者均为敏感设置，不应提交。
+- `state/text-engine.sqlite` 保存以账号、会话、消息键区分的文字记录和待入库消息。已处理的旧记录按 30 天期限分批清理，待写入内容保留。该文件与 `state/memory-pending.sqlite`、WAL、日志及备份均为私人数据。
+- 4.0 完整桥接写入失败时使用 `state/memory-pending.sqlite`。按目标库绝对路径隔离，最多保留一万条，每 15 秒重试最多 32 条。队列磁盘本身不可写时无法保障补录。
+- 1.x 用户参阅[接入与回退指南](UPGRADE-4.0.md)。
+
+### 4.5.0 驻留桥接
+
+沿用 socialV2.growth 的 dbPath、minEvidence、minDistinctDays、minSpanDays、maxAutoDelta、autoApplyExpression 和 enabled。首次接入旧版成长表时由兼容组件完成必要初始化。管理器保持 residentTools 原值，无新增权限。
+
+state/feed-progress-账号-主人.json 仅保存进度和标识，不保存评论正文、媒体链接和访问令牌。保留最近 300 个动态标识、32 个评论区，每区最多 300 个评论标识。清除后下次成功读取会重建基线，期间内容不补发。state/resident-timers.json 增加按登录账号区分的 reply 定时项。旧版自发消息和有限睡眠时间项保持原格式。
+
+### 4.4.0 统一消息桥接
+
+沿用既有 socialV2.memory、qzone.watch、sticker、autoSticker、imageGen、singing 和 voice 配置。无需新增引擎开关。旧表中可缺少 trace_id，写入前在同一事务内检查可用字段。旧版提取失败记录由用户按批次重试。
+
+管理器不再使用 nativeText、nativeFull、nativeResident、textWake、textMedia、textTools、textExtraction 选择运行方式。旧字段可以留在原始文件或备份中。设置接口和导出配置不包含这些字段，迁移、回退与启动不依赖其取值。保留原始记忆路径 socialV2.memory.dbPath，未指定时使用项目内 state/memory.db。
+
+### 4.1.0 独立引擎与备份（历史记录）
+
+桌面设置 textWake、textMedia、textTools 为布尔开关，默认关闭，只有 nativeText 开启时生效。更换 repoRoot 会将上述开关、nativeText 和 textExtraction 重置为关闭。分别控制额外群唤醒、媒体文字说明与主人私聊本地工具。启用群唤醒前核对原会话 triggers 和白名单。媒体内容只有类型和随消息附带的文字说明。独立引擎允许通过 socialV2.fastPath.textHistoryTurns 调整历史对话轮数，默认 10，范围 0 至 30。
+
+桌面备份对已有 state/text-engine.sqlite 和 state/memory-pending.sqlite 创建一致性快照。导出的 ZIP 仍含私人聊天内容。不得将快照、账号设置、模型或桥接工作目录加入发行包。

@@ -78,3 +78,31 @@ test('production review requires unlock and is transactional, audited, undoable'
   db.close();
   assert.equal(listAudit({ settings: f.settings, paths: f.paths, candidateId: f.id }).rows.length, 2);
 });
+
+test('fact subject repair requires evidence from the same batch and stays pending', async t => {
+ const f=fixture();t.after(()=>fs.rmSync(f.root,{recursive:true,force:true}));
+ const db=openMemoryDb(f.dbPath);
+ db.exec("UPDATE memory_candidates SET subject_qq=NULL"); db.close();
+ const {token}=unlockProductionReview({confirmText:'我确认修改生产记忆'});
+ const repair=qq=>reviewProductionCandidate({settings:f.settings,paths:f.paths,id:f.id,action:'edit',token,requestId:'repair-'+qq,edit:{subject_qq:qq}});
+ await assert.rejects(()=>repair('x'),/格式/);
+ await assert.rejects(()=>repair('998877'),/发言/);
+ assert.equal((await repair('123456')).status,'pending');
+ const check=openMemoryDb(f.dbPath);
+ assert.equal(check.prepare('SELECT subject_qq FROM memory_candidates').get().subject_qq,'123456');check.close();
+ assert.equal(listAudit({settings:f.settings,paths:f.paths,candidateId:f.id}).rows[0].action,'edit');
+});
+
+test('automatic review leaves ambiguous and cross-conversation identities pending',async t=>{
+ const {reviewPendingAutoSafe}=await import('../vendor/qq-bridge/src/memory/worker.js');
+ const f=fixture();const db=openMemoryDb(f.dbPath);
+ t.after(()=>{db.close();fs.rmSync(f.root,{recursive:true,force:true})});
+ db.exec("UPDATE memory_candidates SET subject_qq=NULL, quality='valid', confidence=0.99; INSERT INTO aliases(qq,name,conv_key) VALUES ('654321','爸爸','group:2');");
+ const logs=[];
+ const run=()=>reviewPendingAutoSafe({db,config:{autoReview:{enabled:true,minConfidence:0.1}},log:m=>logs.push(m)});
+ assert.equal(run(),0);
+ db.exec("INSERT INTO aliases(qq,name,conv_key) VALUES ('654321','爸爸','group:1'),('123456','爸爸','group:1');");
+ assert.equal(run(),0);
+ assert.deepEqual(logs,[]);
+ assert.equal(db.prepare('SELECT status FROM memory_candidates').get().status,'pending');
+});

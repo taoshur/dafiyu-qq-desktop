@@ -20,11 +20,17 @@ const [root, action] = process.argv.slice(1);
 const args = fs.readFileSync(0, 'utf8');
 const { config, limits, songs } = JSON.parse(args);
 try {
-  const { makeDafiyuCover } = await import(pathToFileURL(path.join(root, 'src/dafiyu-cover.js')));
+  const { makeDafiyuCover, singingAudioLimits } = await import(pathToFileURL(path.join(root, 'src/dafiyu-cover.js')));
+  // Cache lookup and rendering must agree with QQ's song duration policy.
+  const seconds = Number(config.maxSeconds);
+  const duration = typeof singingAudioLimits === 'function'
+    ? singingAudioLimits(config, limits).maxSeconds
+    : Number.isFinite(seconds) && seconds > 0 ? seconds : Math.max(600, Number(limits.maxSeconds) || 0);
+  const coverLimits = { ...limits, maxSeconds: duration };
   const results = {};
   for (const song of songs) {
     try {
-      const cover = await makeDafiyuCover(root, song.file, config, limits, {
+      const cover = await makeDafiyuCover(root, song.file, config, coverLimits, {
         title: song.title, privateSource: song.library === 'private', cacheOnly: action !== 'generate'
       });
       results[song.id] = cover ? { name: cover.name, cached: cover.cached } : null;

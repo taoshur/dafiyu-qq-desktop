@@ -145,3 +145,24 @@ test('抖音页面显示登录过期与采集错误，保留手动重试入口',
   state.douyin.status.account.state = 'unverified';
   assert.match(vm.runInContext('douyinPage()', context), /登录待确认[\s\S]*现在跑一轮/);
 });
+
+test('未登录不调度 @，登录后恢复，明确过期或退出时暂停', async t => {
+  let state = 'valid', probes = 0;
+  const runtime = createRuntime(t, async () => {
+    probes++;
+    return { ok: state === 'valid', data: { ok: state === 'valid', state } };
+  });
+  runtime.saveConfig({ enabled: true, writes: { commentMention: { enabled: true } } });
+  assert.equal((await runtime.status()).mentionRunning, false);
+  assert.equal(probes, 0);
+  runtime.setCookie('sessionid=fixture');
+  assert.equal((await runtime.status()).mentionRunning, true);
+  state = 'expired';
+  assert.equal((await runtime.status({ checkSession: true })).mentionRunning, false);
+  state = 'valid';
+  runtime.setCookie('sessionid_ss=new');
+  assert.equal((await runtime.status()).mentionRunning, true);
+  runtime.clearCookie();
+  assert.equal((await runtime.status()).mentionRunning, false);
+  assert.equal(probes, 3);
+});

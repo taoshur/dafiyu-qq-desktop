@@ -79,6 +79,8 @@ function createDouyinRuntime({
   let socialTimer = null;
   let socialBusy = false;
   let mentionTimer = null;
+  let mentionInitial = null;
+  let disposed = false;
   let mentionBusy = false;
   const mentionDraftRetryAt = new Map();
   let dmState = readJson(dmStateFile, {});
@@ -125,11 +127,16 @@ function createDouyinRuntime({
     if (!safeStorage || !safeStorage.isEncryptionAvailable()) throw new Error('当前系统无法加密保存 Cookie');
     fs.mkdirSync(homeDir, { recursive: true });
     fs.writeFileSync(cookieEncFile, safeStorage.encryptString(value));
-    if (session?.cookie !== value) session = null;
+    if (session?.cookie !== value) {
+      stopMentionLoop();
+      session = null;
+    }
+    ensureMentionLoop();
     return { ok: true };
   }
 
   function clearCookie() {
+    stopMentionLoop();
     session = null;
     try { fs.rmSync(cookieEncFile, { force: true }); } catch { /* ignore */ }
     try { fs.rmSync(cookieFile, { force: true }); } catch { /* ignore */ }
@@ -303,6 +310,13 @@ function createDouyinRuntime({
       if (!config.enabled || !config.writes.commentMention?.enabled) return { replied: 0 };
       // 扫码刚导出的 cookie 先入加密库，再临时落盘给 Python 通知脚本；不登出、不清登录态。
       importCookieFile();
+      const auth = await account();
+      if (auth.state === 'missing' || auth.state === 'expired') {
+        stopMentionLoop();
+        return { replied: 0, reason: 'session-' + auth.state };
+      }
+      if (!mentionTimer || auth.state !== 'valid') return { replied: 0, reason: 'session-unverified' };
+      const generation = mentionTimer;
       if (config.writes.maxMentionRepliesPerDay <= 0) return { replied: 0, reason: 'limit' };
       const root = currentRoot || findDouyinRoot({ resourcesPath: process.resourcesPath, appDir: path.join(__dirname, '..', '..', '..') });
       if (!root) return { replied: 0, reason: 'scripts-missing' };
@@ -315,8 +329,13 @@ function createDouyinRuntime({
       const day = mentionDayKey(now);
       if (!mentionState.startedAt) mentionState.startedAt = now;
       if (mentionState.day !== day) { mentionState.day = day; mentionState.count = 0; }
+      if (generation !== mentionTimer) return { replied: 0, reason: 'cancelled' };
       const ownerUid = String(config.writes.commentMention?.uid || config.owner?.uid || '');
       const hadCookie = materializeCookie();
+      if (!hadCookie) {
+        stopMentionLoop();
+        return { replied: 0, reason: 'session-missing' };
+      }
       let notices;
       try {
         notices = await createDouyinNoticeReader({ root, homeDir, pythonPath, log }).read();
@@ -338,7 +357,7 @@ function createDouyinRuntime({
       if (!items.length) return { replied: 0 };
       let replied = 0;
       for (const item of items) {
-        if (mentionState.count >= config.writes.maxMentionRepliesPerDay) break;
+        if (generation !== mentionTimer || mentionState.count >= config.writes.maxMentionRepliesPerDay) break;
         const text = String(item.content || '').trim();
         const target = mentionReplyTarget(item);
         if (!text || !target) continue;
@@ -355,6 +374,7 @@ function createDouyinRuntime({
           continue;
         }
         try {
+          if (generation !== mentionTimer) break;
           const result = await sendMentionReply({
             target, text: reply, state: mentionState,
             persist: () => writeJson(mentionStateFile, mentionState),
@@ -384,21 +404,26 @@ function createDouyinRuntime({
   }
 
   function ensureMentionLoop() {
-    if (mentionTimer) return;
+    if (disposed || mentionTimer || session?.result?.state === 'expired') return;
+    if (!/(^|;)\s*(?:sessionid|sessionid_ss)=[^;\s]+/.test(decryptCookie())) return;
     const config = loadConfig();
     if (!config.enabled || !config.writes.commentMention?.enabled) return;
     const pollMs = Math.max(30, Number(config.writes.mentionPollSeconds) || 60) * 1000;
     mentionTimer = setInterval(() => {
       mentionTick().catch((error) => log('douyin', `mention loop failed: ${error?.message || error}`));
     }, pollMs);
-    setTimeout(() => {
+    mentionInitial = setTimeout(() => {
+      mentionInitial = null;
       mentionTick().catch((error) => log('douyin', `mention initial check failed: ${error?.message || error}`));
-    }, 3000).unref?.();
+    }, 3000);
+    mentionInitial.unref?.();
     if (mentionTimer.unref) mentionTimer.unref();
     log('douyin', `comment mention loop started poll=${pollMs}ms`);
   }
 
   function stopMentionLoop() {
+    if (mentionInitial) clearTimeout(mentionInitial);
+    mentionInitial = null;
     if (mentionTimer) clearInterval(mentionTimer);
     mentionTimer = null;
   }
@@ -431,6 +456,8 @@ function createDouyinRuntime({
       }
       if (session !== attempt) return account();
       attempt.result = { state, loggedIn: state === 'valid', checkedAt: Date.now() };
+      if (state === 'expired') stopMentionLoop();
+      if (state === 'valid') ensureMentionLoop();
       return attempt.result;
     })().finally(() => { attempt.pending = null; });
     return attempt.pending;
@@ -743,6 +770,7 @@ function createDouyinRuntime({
   }
 
   function stop() {
+    disposed = true;
     stopSocialLoop();
     stopMentionLoop();
     service?.stop();
@@ -750,7 +778,7 @@ function createDouyinRuntime({
   }
 
   ensureSocialLoop();
-  return { status, runOnce, saveConfig, loadConfig, setCookie, clearCookie, loginStart, loginCheck, loginClose, contacts, dmContacts, activityPage, comment, dm, stop, homeDir };
+  return { status, hasWork: () => Boolean(socialTimer || mentionTimer || socialBusy || mentionBusy || manualRun || materializedCookieUsers || service?.status()?.running), runOnce, saveConfig, loadConfig, setCookie, clearCookie, loginStart, loginCheck, loginClose, contacts, dmContacts, activityPage, comment, dm, stop, homeDir };
 }
 
 module.exports = { createDouyinRuntime };

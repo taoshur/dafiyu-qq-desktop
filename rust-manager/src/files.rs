@@ -74,6 +74,17 @@ pub fn logs(repo: &Path, sl: &Path, ch: &str, p: &Value) -> Result<Value> {
         if ch == "logs:tail" {
             let n = p["lines"].as_u64().unwrap_or_default() as usize;
             ensure!((1..=500).contains(&n), "行数必须是 1–500");
+            let previous = &p["previous"];
+            if previous["file"] == entry["file"]
+                && previous["size"] == entry["size"]
+                && previous["exists"] == entry["exists"]
+                && previous["mtimeMs"] == entry["mtimeMs"]
+                && previous["limit"] == n
+                && entry["mtimeMs"] != 0
+            {
+                return Ok(json!({"unchanged":true}));
+            }
+            entry["limit"] = json!(n);
             let (s, cut) = if f.is_file() {
                 tail(&f, 262144)?
             } else {
@@ -93,6 +104,8 @@ pub fn logs(repo: &Path, sl: &Path, ch: &str, p: &Value) -> Result<Value> {
     ensure!(ch == "logs:list", "未知日志来源");
     Ok(Value::Array(items))
 }
+#[path = "export.rs"]
+mod export;
 fn hash(file: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
     std::io::copy(&mut File::open(file)?, &mut hasher)?;
@@ -270,6 +283,14 @@ fn create(repo: &Path) -> Result<Value> {
         for (src, name) in [
             (db::location(repo), "memory.db"),
             (repo.join("state/diary.db"), "diary.db"),
+            (
+                repo.join("state/text-engine.sqlite"),
+                "state/text-engine.sqlite",
+            ),
+            (
+                repo.join("state/memory-pending.sqlite"),
+                "state/memory-pending.sqlite",
+            ),
         ] {
             if !src.is_file() {
                 continue;
@@ -280,6 +301,7 @@ fn create(repo: &Path) -> Result<Value> {
             )?;
             db.busy_timeout(Duration::from_secs(8))?;
             let out = tmp.join(name);
+            fs::create_dir_all(out.parent().context("备份路径无效")?)?;
             db.execute("VACUUM INTO ?1", [out.to_string_lossy().as_ref()])?;
             let counts = integrity(&out)?;
             if name == "memory.db" {
@@ -322,7 +344,16 @@ pub fn backups(ctx: &Context, repo: &Path, ch: &str, p: &Value) -> Result<Value>
     if ch == "backups:create" {
         return create(repo);
     }
-    let dir = PathBuf::from(txt(&p["dir"])).canonicalize()?;
+    let dir = if ch == "backups:export-latest" {
+        let rows = list(repo);
+        let row = rows
+            .as_array()
+            .and_then(|a| a.iter().find(|v| v["desktop"] == true))
+            .context("没有可导出的桌面备份，请先备份")?;
+        PathBuf::from(txt(&row["dir"])).canonicalize()?
+    } else {
+        PathBuf::from(txt(&p["dir"])).canonicalize()?
+    };
     ensure!(
         roots(repo).iter().any(|r| r
             .canonicalize()
@@ -332,6 +363,10 @@ pub fn backups(ctx: &Context, repo: &Path, ch: &str, p: &Value) -> Result<Value>
     let check = verify(&dir).unwrap_or_else(|e| json!({"ok":false,"errors":[e.to_string()]}));
     if ch == "backups:verify" {
         return Ok(check);
+    }
+    if matches!(ch, "backups:export" | "backups:export-latest") {
+        ensure!(check["ok"] == true, "备份清单校验失败，无法导出");
+        return export::save(&dir, &check["manifest"]);
     }
     ensure!(check["ok"] == true, "备份校验失败，拒绝恢复演练");
     let src = child(&dir, "memory.db")?;

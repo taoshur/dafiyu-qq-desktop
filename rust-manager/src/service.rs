@@ -212,7 +212,7 @@ fn intent(ctx: &Context) -> Value {
         json!({})
     }
 }
-fn busy(repo: &Path) -> &'static str {
+pub(super) fn busy(repo: &Path) -> &'static str {
     let mut min = u64::MAX;
     for name in [
         "bridge.log",
@@ -253,7 +253,14 @@ fn recovery(ctx: &Context, s: &Value, limit: usize) -> Result<Value> {
     let mut states = vec![];
     let mut owners = vec![];
     for (id, owner) in [
-        ("bridge", "watchdog"),
+        (
+            "bridge",
+            if s["bridgeRecovery"] == true && watchdog_available() {
+                "manager"
+            } else {
+                "watchdog"
+            },
+        ),
         ("snowluma", "manager"),
         ("dsh", "none"),
     ] {
@@ -327,6 +334,16 @@ fn control(ctx: &Context, s: &Value, ch: &str, p: Value) -> Result<Value> {
                 json!({"ok":false,"identity":false,"external":true,"reason":"未找到身份一致的托管进程，拒绝停止"}),
             );
         }
+        if id == "bridge" && (p["force"] != true || record["signature"] == "dafiyu-chat.exe") {
+            if let Some(result) = stop::bridge(ctx, repo, &ports, record, p["confirmBusy"] == true)?
+            {
+                return Ok(result);
+            }
+            ensure!(
+                record["signature"] != "dafiyu-chat.exe",
+                "Rust 引擎退出通道未确认，已保留进程"
+            );
+        }
     } else {
         if procs.get(&pid).is_some_and(|proc| proc.matches(record)) {
             return Ok(json!({"ok":false,"already":true,"reason":"服务已经启动"}));
@@ -343,7 +360,19 @@ fn control(ctx: &Context, s: &Value, ch: &str, p: Value) -> Result<Value> {
                             )
                     })
             }
-            "bridge" => ports[3..].iter().any(|port| map.contains_key(port)),
+            "bridge" => {
+                ports[3..].iter().any(|port| map.contains_key(port))
+                    || procs.values().any(|p| {
+                        p.sig("start-bridge.mjs")
+                            && p.cmd().replace('/', "\\").to_lowercase().contains(
+                                &repo
+                                    .join("scripts/start-bridge.mjs")
+                                    .to_string_lossy()
+                                    .replace('/', "\\")
+                                    .to_lowercase(),
+                            )
+                    })
+            }
             _ => procs
                 .values()
                 .any(|p| p.path().eq_ignore_ascii_case(txt(&s["dshExe"]))),
@@ -358,46 +387,382 @@ fn control(ctx: &Context, s: &Value, ch: &str, p: Value) -> Result<Value> {
                 json!({"ok":false,"dependency":"snowluma","reason":"请先等待 OneBot HTTP 和 WebSocket 就绪"}),
             );
         }
-        if id == "snowluma" {
-            return start_snow(ctx, s, &p, &ports);
+        if matches!(id, "snowluma" | "bridge") {
+            if id == "bridge" {
+                upgrade::guard(repo)?;
+            }
+            return start_managed(ctx, s, &p, &ports, id);
         }
     }
     // Retain the controller's full process-tree recheck, busy confirmation and watchdog handshake.
     ctx.worker.call(ch, p)
 }
-fn start_snow(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5]) -> Result<Value> {
-    let dir = Path::new(txt(&s["snowlumaRoot"]));
-    let exe = dir.join("node.exe");
-    ensure!(
-        dir.is_absolute() && dir.join("index.mjs").is_file() && exe.is_file(),
-        "请先安装 SnowLuma"
-    );
-    let mut cmd = Command::new(&exe);
-    cmd.current_dir(dir)
-        .arg("index.mjs")
-        .creation_flags(0x08000200)
+pub(super) fn managed_listener(proc: &health::Proc, record: &Value, child_sig: &str) -> bool {
+    proc.matches(record)
+        || (record["pid"] == proc.parent_process_id
+            && proc.parent_process_id != 0
+            && proc.start() >= record["startMs"].as_i64().unwrap_or(i64::MAX)
+            && proc.start() > 0
+            && !proc.path().is_empty()
+            && (proc.path().eq_ignore_ascii_case(txt(&record["exe"]))
+                || (child_sig == "bridge.js"
+                    && record["signature"] == "start-bridge.mjs"
+                    && ["dafiyu-host.exe", "dafiyu-chat.exe"].iter().any(|exe| {
+                        txt(&record["exe"])
+                            .eq_ignore_ascii_case(&resources().join(exe).to_string_lossy())
+                    })
+                    && proc.path().eq_ignore_ascii_case(
+                        &resources()
+                            .join("SnowLuma")
+                            .join("node.exe")
+                            .to_string_lossy(),
+                    )))
+            && proc.sig(child_sig))
+}
+
+pub(super) fn recover_pause(ctx: &Context, repo: &Path, port: u16) -> Result<Value> {
+    let marker = ctx.home.join("state/watchdog-sentinel.json");
+    let pause = repo.join("state/watchdog.disabled");
+    let data = config::load(&marker);
+    let kept = |reason: &str| Ok(json!({"ok":false,"kept":true,"reason":reason}));
+    if data["createdByDesktop"] != true || Path::new(txt(&data["sentinelPath"])) != pause {
+        return kept("缺少此安装目录的桌面暂停记录，保留现状");
+    }
+    let rec = &health::records(&ctx.home)["bridge"];
+    let Some(pid) = rec["pid"].as_u64().and_then(|n| u32::try_from(n).ok()) else {
+        return kept("未找到托管桥接记录");
+    };
+    let Some(&owner) = health::listeners()?.get(&port) else {
+        return kept("桥接尚未运行，保留暂停状态");
+    };
+    let procs = health::processes(&[pid, owner], false)?;
+    if !procs.get(&pid).is_some_and(|p| p.matches(rec))
+        || !procs
+            .get(&owner)
+            .is_some_and(|p| managed_listener(p, rec, "bridge.js"))
+    {
+        return kept("无法确认当前桥接身份，保留暂停状态");
+    }
+    let meta = fs::symlink_metadata(&pause)?;
+    if !meta.is_file()
+        || meta.len() != 0
+        || meta.modified()? > fs::symlink_metadata(&marker)?.modified()?
+        || config::load(&marker) != data
+        || health::listeners()?.get(&port) != Some(&owner)
+    {
+        return kept("暂停文件或桥接状态已改变，保留现状");
+    }
+    fs::remove_file(pause)?;
+    fs::remove_file(marker)?;
+    Ok(json!({"ok":true,"removed":true,"reason":"桥接已在运行，已恢复 watchdog"}))
+}
+// Old and locally edited launchers continue to run their own startup logic.
+fn packaged_bridge(repo: &Path, res: &Path) -> bool {
+    use sha2::{Digest, Sha256};
+    if !res.join("dafiyu-host.exe").is_file() || !res.join("SnowLuma/node.exe").is_file() {
+        return false;
+    }
+    let pair = |rel: &str| -> Option<(Vec<u8>, Vec<u8>)> {
+        let local = repo.join(rel);
+        let stock = res.join("qq-bridge").join(rel);
+        for path in [&local, &stock] {
+            let meta = path.symlink_metadata().ok()?;
+            if !meta.is_file() || meta.len() == 0 || meta.len() > 32 * 1024 * 1024 {
+                return None;
+            }
+        }
+        Some((fs::read(local).ok()?, fs::read(stock).ok()?))
+    };
+    if !pair("scripts/start-bridge.mjs").is_some_and(|(a, b)| a == b) {
+        return false;
+    }
+    let Some((loader, stock_loader)) = pair("src/native.js") else {
+        return false;
+    };
+    if !crate::bridge_abi::compatible("src/native.js", &loader, &stock_loader) {
+        return false;
+    }
+    let Some((addon, stock_addon)) = pair("src/dafiyu-core.node") else {
+        return false;
+    };
+    if loader == stock_loader {
+        return addon == stock_addon;
+    }
+    if String::from_utf8_lossy(&loader).contains("core.coreVersion() !== '4.2.0'") {
+        return format!("{:x}", Sha256::digest(&addon))
+            == "e14aa3bb3a98a1a431f2207f951d249011a4ebf5b876ac60e9ff67070f5e626a";
+    }
+    // Known 4.1.0 release and automatic migration builds. The original
+    // bridge still loads its own matching addon. Never mix these pairs.
+    matches!(
+        format!("{:x}", Sha256::digest(&addon)).as_str(),
+        "2bff97e7ce2f783617eb64f9441f89a4007faf2f0fea4f35f7e1f581194a210a"
+            | "00da311e94a235a8acd4b593ded6c2a4bf68263ebaaf886e1bd395c2ddc7b92f"
+    )
+}
+#[test]
+fn hosted_41_bridge_keeps_its_own_loader() {
+    let Some(base) = env::var_os("DF_TEST_BUILD") else {
+        return;
+    };
+    let Some(old) = env::var_os("DF_OLD_BUILD") else {
+        return;
+    };
+    let res = PathBuf::from(base).join("resources");
+    let old = PathBuf::from(old).join("resources/qq-bridge");
+    assert!(packaged_bridge(&old, &res));
+    assert!(packaged_bridge(&res.join("qq-bridge"), &res));
+}
+// Only select a transport before launch. Never retry a failed or live process
+// with another launcher: it may already have a lock, a session or pending sends.
+fn unified_compatible(repo: &Path, res: &Path) -> Result<bool> {
+    if !repo.is_absolute() || !repo.join("src/bridge.js").is_file() {
+        return Ok(false);
+    }
+    for rel in ["scripts/start-bridge.mjs", "src/native.js"] {
+        let local = repo.join(rel);
+        if !local
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() < 1024 * 1024)
+            || !crate::bridge_abi::compatible(
+                rel,
+                &fs::read(local)?,
+                &fs::read(res.join("qq-bridge").join(rel))?,
+            )
+        {
+            return Ok(false);
+        }
+    }
+    let cfg = config::read(repo.join("config.json"))?;
+    let ws = cfg["snowluma"]["wsUrl"]
+        .as_str()
+        .unwrap_or("ws://127.0.0.1:3001");
+    if !tauri::Url::parse(ws).is_ok_and(|u| {
+        u.scheme() == "ws"
+            && matches!(u.host_str(), Some("127.0.0.1" | "localhost"))
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+    }) {
+        return Ok(false);
+    }
+    for rel in [
+        "dafiyu-chat.exe",
+        "SnowLuma/node.exe",
+        "resident.mjs",
+        "full-engine.mjs",
+        "qq-bridge/src/dafiyu-core.node",
+        "qq-bridge/src/space-tools.js",
+    ] {
+        ensure!(
+            res.join(rel).is_file(),
+            "缺少消息桥接组件 {rel}，请修复管理器安装"
+        );
+    }
+    // This read-only probe assembles the local modules without running bridge.js.
+    // Only a contract mismatch can select the compatibility launcher.
+    let mut probe = Command::new(res.join("SnowLuma/node.exe"));
+    probe
+        .current_dir(repo)
+        .arg(res.join("full-engine.mjs"))
+        .arg("--check-contract")
+        .env_remove("NODE_OPTIONS")
+        .env_remove("NODE_PATH")
+        .env_remove("DAFIYU_TASK_ID")
+        .env_remove("DAFIYU_BRIDGE_STOP_KEY")
+        .env("DAFIYU_NATIVE", "1")
+        .env("DAFIYU_CHECK_RESIDENT", "1")
+        .creation_flags(0x08000000)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    let mut child = probe.spawn()?;
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(exit) = child.try_wait()? {
+            if exit.code() == Some(78) {
+                return Ok(false);
+            }
+            ensure!(exit.success(), "桥接组件检查失败，请检查安装文件");
+            return Ok(true);
+        }
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("桥接组件检查超时，暂未启动")
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+// Legacy metadata is checked only at startup, never for message dispatch.
+// A previously restricted project must not silently start replying to its entire allow list.
+fn verify_bridge_scope(repo: &Path, resident: bool) -> Result<()> {
+    let marker = repo.join("state/mode.json");
+    if marker.try_exists()? {
+        let saved = config::read(&marker).ok();
+        ensure!(saved.as_ref().is_some_and(|v| matches!(txt(&v["mode"]), "reserved2" | "simulation")),
+            "无法确认旧项目的回复权限，已暂停启动。请核对主人、白名单和好友自动授权，确认后将 state/mode.json 移出项目留存。");
+    }
+    if !resident {
+        let entry = repo.join("src/bridge.js");
+        if entry.try_exists()? {
+            let code = fs::read_to_string(entry)?;
+            ensure!(
+                !code.contains("/api/mode") && !code.contains("let currentMode ="),
+                "当前项目仍包含旧消息路由，无法安全启动。请检查 Rust 托管服务或迁移到随包桥接。"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ambiguous_legacy_access_cannot_expand() {
+    let dir = std::env::temp_dir().join(format!(
+        "df-access-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(dir.join("state")).unwrap();
+    let file = dir.join("state/mode.json");
+    assert!(verify_bridge_scope(&dir, true).is_ok());
+    for raw in [r#"{"mode":"old"}"#, "{}", "invalid"] {
+        fs::write(&file, raw).unwrap();
+        assert!(verify_bridge_scope(&dir, true).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), raw);
+    }
+    fs::write(&file, r#"{"mode":"reserved2"}"#).unwrap();
+    assert!(verify_bridge_scope(&dir, true).is_ok());
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::write(dir.join("src/bridge.js"), "legacy /api/mode").unwrap();
+    assert!(verify_bridge_scope(&dir, false).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn start_managed(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5], id: &str) -> Result<Value> {
+    let snow = id == "snowluma";
+    ensure!(snow || id == "bridge", "未知服务");
+    let repo = Path::new(txt(&s["repoRoot"]));
+    let resident =
+        !snow && unified_compatible(repo, &resources())? && (ctx.test || watchdog_available());
+    if !snow {
+        verify_bridge_scope(repo, resident)?;
+    }
+    let hosted = !snow && !resident && packaged_bridge(repo, &resources());
+    let (dir, exe, script, signature, port, seconds) = if snow {
+        let dir = Path::new(txt(&s["snowlumaRoot"]));
+        (
+            dir,
+            dir.join("node.exe"),
+            "index.mjs",
+            "index.mjs",
+            ports[2],
+            60,
+        )
+    } else if resident {
+        (
+            Path::new(txt(&s["repoRoot"])),
+            resources().join("dafiyu-chat.exe"),
+            "config.json",
+            "dafiyu-chat.exe",
+            ports[3],
+            10,
+        )
+    } else {
+        (
+            Path::new(txt(&s["repoRoot"])),
+            if hosted {
+                resources().join("dafiyu-host.exe")
+            } else {
+                resources().join("SnowLuma").join("node.exe")
+            },
+            "scripts/start-bridge.mjs",
+            "start-bridge.mjs",
+            ports[3],
+            25,
+        )
+    };
+    ensure!(
+        dir.is_absolute() && dir.join(script).is_file() && exe.is_file(),
+        "缺少服务启动文件"
+    );
+    let mut cmd = Command::new(&exe);
+    cmd.current_dir(dir)
+        .arg(dir.join(script))
+        .creation_flags(0x08000200)
+        .env_remove("NODE_OPTIONS")
+        .env_remove("NODE_PATH")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.env("DAFIYU_RESIDENT", if resident { "1" } else { "0" });
+    if resident {
+        cmd.env("DAFIYU_CHAT_POLICY", txt(&s["resourceMode"]))
+            .env("DAFIYU_DIRECT", "1")
+            .env(
+                "DAFIYU_OWNER_TOOLS",
+                if s["residentTools"] == true { "1" } else { "0" },
+            );
+    }
+    if resident && ctx.test {
+        for name in [
+            "USERPROFILE",
+            "HOME",
+            "TEMP",
+            "TMP",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "DSH_HOME",
+        ] {
+            cmd.env(name, dir);
+        }
+        cmd.env_remove("DSH_PROXY_PORT")
+            .env_remove("DSH_PROXY_TARGET");
+    }
+    if !snow {
+        let mut paths = vec![if hosted {
+            resources().join("SnowLuma")
+        } else {
+            exe.parent().unwrap().to_owned()
+        }];
+        paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+        cmd.env("PATH", env::join_paths(paths)?)
+            .env("DAFIYU_DSH_EXE", txt(&s["dshExe"]));
+    }
     if let Some(password) = p["env"].get("SNOWLUMA_WEBUI_BOOTSTRAP_PASSWORD") {
         ensure!(
-            (8..=128).contains(&txt(password).encode_utf16().count()),
-            "初始密码需要 8–128 位"
+            snow && (8..=128).contains(&txt(password).encode_utf16().count()),
+            "仅 SnowLuma 允许设置 8–128 位初始密码"
         );
         cmd.env("SNOWLUMA_WEBUI_BOOTSTRAP_PASSWORD", txt(password));
     }
+    // Per-launch capability for the local stop pipe. Kept out of process arguments,
+    // user settings and renderer-visible service records.
+    let stop_key = if snow {
+        None
+    } else {
+        let key = format!("{:?}", windows::core::GUID::new()?).replace('-', "");
+        cmd.env("DAFIYU_BRIDGE_STOP_KEY", &key);
+        Some(key)
+    };
     let mut child = cmd.spawn()?;
     let pid = child.id();
     let saved = (|| -> Result<Value> {
         let procs = health::processes(&[pid], false)?;
-        let proc = procs.get(&pid).context("SnowLuma 已提前退出")?;
+        let proc = procs.get(&pid).context("服务已提前退出")?;
         ensure!(
             proc.start() > 0
-                && proc.sig("index.mjs")
-                && proc.path().eq_ignore_ascii_case(&exe.to_string_lossy()),
-            "无法核对 SnowLuma 身份"
+                && proc.sig(signature)
+                && proc
+                    .path()
+                    .eq_ignore_ascii_case(&exe.to_string_lossy().replace('/', "\\")),
+            "无法核对服务身份 {signature}"
         );
-        let record = json!({"id":"snowluma","pid":pid,"parentPid":proc.parent_process_id,"exe":proc.path(),"startMs":proc.start(),"cmdline":proc.cmd(),"signature":"index.mjs","startedAt":chrono::Utc::now().to_rfc3339()});
+        let record = json!({"id":id,"pid":pid,"parentPid":proc.parent_process_id,"exe":proc.path(),"startMs":proc.start(),"cmdline":proc.cmd(),"signature":signature,"resident":resident,"startedAt":chrono::Utc::now().to_rfc3339()});
         let f = ctx.home.join("state/services.json");
         let mut state = if f.exists() {
             config::read(&f)?
@@ -408,13 +773,19 @@ fn start_snow(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5]) -> Result<V
             state["services"].is_null() || state["services"].is_object(),
             "服务记录损坏"
         );
-        state["services"]["snowluma"] = record.clone();
+        if let Some(key) = &stop_key {
+            config::save(
+                &ctx.home.join("state/bridge-stop.json"),
+                &json!({"pid":pid,"startMs":proc.start(),"key":key}),
+            )?;
+        }
+        state["services"][id] = record.clone();
         config::save(&f, &state)?;
         let file = ctx.home.join("state/control-intent.json");
         if file.exists() {
             let mut data = config::read(&file)?;
             if let Some(items) = data["services"].as_object_mut() {
-                items.remove("snowluma");
+                items.remove(id);
                 config::save(&file, &data)?;
             }
         }
@@ -425,26 +796,53 @@ fn start_snow(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5]) -> Result<V
         let _ = child.wait();
     }
     let record = saved?;
-    for _ in 0..240 {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < deadline && !ctx.exit.load(Ordering::Relaxed) {
         if child.try_wait()?.is_some() {
-            return Ok(json!({"ok":false,"reason":"SnowLuma 启动后提前退出，请查看日志"}));
-        }
-        let map = health::listeners()?;
-        if map.get(&ports[2]) == Some(&pid) {
-            let ready = ports[..2].iter().all(|port| map.get(port) == Some(&pid));
             return Ok(
-                json!({"ok":true,"record":record,"starting":!ready,"reason":"WebUI 已就绪，请在 5099 登录 QQ"}),
+                json!({"ok":false,"reason":if resident {"消息桥接启动失败，请核对项目配置、网关和端口，详情见项目 state/text-engine.log"} else {"服务启动后提前退出，请查看日志"}}),
             );
         }
-        std::thread::sleep(Duration::from_millis(250));
+        let map = health::listeners()?;
+        if let Some(&owner) = map.get(&port) {
+            let ids: Vec<_> = ports.iter().filter_map(|p| map.get(p).copied()).collect();
+            let procs = health::processes(&ids, false)?;
+            let matches = |id: &u32| {
+                procs.get(id).is_some_and(|p| {
+                    managed_listener(p, &record, if snow { "index.mjs" } else { "bridge.js" })
+                })
+            };
+            if matches(&owner) && child.try_wait()?.is_none() {
+                if resident
+                    && !health::status(dir, port).is_some_and(|v| {
+                        v["fullEngine"]["engine"] == "rust-resident"
+                            && v["nativeDispatch"] == true
+                            && v["fullEngine"]["contract"] == 1
+                    })
+                {
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+                let ready = !snow
+                    || (map.get(&ports[0]) == map.get(&ports[1])
+                        && map.get(&ports[0]).is_some_and(matches));
+                if !snow && !resident && dir.join("state/watchdog.disabled").exists() {
+                    let _ = recover_pause(ctx, &dir, port);
+                }
+                return Ok(json!({"ok":true,"record":record,"starting":!ready,
+                    "reason":if ready {"服务端口已就绪"} else {"WebUI 已就绪，请在 5099 登录 QQ"}}));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
     Ok(
-        json!({"ok":false,"record":record,"reason":"60 秒内 WebUI 未就绪，进程仍受托管，可检查日志或手动停止"}),
+        json!({"ok":false,"record":record,"reason":format!("端口 {port} 尚未就绪，进程仍受托管，可检查日志或手动停止")}),
     )
 }
 pub fn route(ctx: &Context, s: &Value, ch: &str, p: Value) -> Result<Value> {
     let repo = Path::new(txt(&s["repoRoot"]));
     match ch {
+        "control:recover-sentinel" => recover_pause(ctx, repo, health::ports(repo)[3]),
         "control:state" => {
             let path = repo.join("state/watchdog.disabled");
             let mut records = health::records(&ctx.home);
@@ -466,7 +864,7 @@ pub fn route(ctx: &Context, s: &Value, ch: &str, p: Value) -> Result<Value> {
         "startup:status" => Ok(startup()),
         "control:preflight" => preflight(ctx, s, repo),
         "startup:info" => Ok(
-            json!({"canRegister":!ctx.safe&&!ctx.test,"settings":{"managerAutostart":s["managerAutostart"],"botAutostart":s["botAutostart"],"autoRecovery":s["autoRecovery"]},"boundary":{"managerRunning":true,"managerAutostart":s["managerAutostart"],"botAutostart":s["botAutostart"],"autoRecovery":s["autoRecovery"],"afterManagerExit":{"servicesKeepRunning":true,"autoRecoveryContinues":false,"bridgeFallback":"原 qq-bridge-watchdog","snowluma":"无自动恢复","dsh":"无自动恢复"}},"intents":intent(ctx),"autostart":auto(ctx,"autostart:status",&p)?,"recovery":recovery(ctx,s,8)?}),
+            json!({"canRegister":!ctx.safe&&!ctx.test,"settings":{"bridgeRecovery":s["bridgeRecovery"],"managerAutostart":s["managerAutostart"],"botAutostart":s["botAutostart"],"autoRecovery":s["autoRecovery"]},"boundary":{"managerRunning":true,"managerAutostart":s["managerAutostart"],"botAutostart":s["botAutostart"],"autoRecovery":s["autoRecovery"],"afterManagerExit":{"servicesKeepRunning":true,"autoRecoveryContinues":false,"bridgeFallback":"原 qq-bridge-watchdog","snowluma":"无自动恢复","dsh":"无自动恢复"}},"intents":intent(ctx),"autostart":auto(ctx,"autostart:status",&p)?,"recovery":recovery(ctx,s,8)?}),
         ),
         "recovery:status" => recovery(ctx, s, 20),
         "control:start" | "control:stop" | "services:action" => control(ctx, s, ch, p),
@@ -506,18 +904,41 @@ fn startup_bot(ctx: &Context) -> Result<()> {
     }
     Ok(())
 }
+fn log_background(home: &Path, msg: &str) -> Result<()> {
+    use std::io::Write;
+    let dir = home.join("logs");
+    fs::create_dir_all(&dir)?;
+    let f = dir.join("rust-background.log");
+    let body: String = msg.chars().take(4096).collect();
+    let line = format!("{} {}\n", now(), body.replace(['\r', '\n'], " "));
+    if f.metadata()
+        .is_ok_and(|m| m.len() + line.len() as u64 > 1024 * 1024)
+    {
+        fs::rename(&f, dir.join("rust-background.previous.log"))?;
+    }
+    fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(f)?
+        .write_all(line.as_bytes())?;
+    Ok(())
+}
 pub fn schedule(ctx: Arc<Context>) {
     std::thread::spawn(move || {
         let log = |e: anyhow::Error| {
-            let _ = fs::write(
-                ctx.home.join("logs/rust-background.log"),
-                files::redact(&e.to_string()),
-            );
+            let _ = log_background(&ctx.home, &files::redact(&e.to_string()));
         };
         if !ctx.writable() {
             return;
         }
-        if config::load(ctx.home.join("state/douyin/config.json"))["enabled"] == true {
+        let dy = ctx.home.join("state/douyin");
+        let cfg = config::load(dy.join("config.json"));
+        let writes = &cfg["writes"];
+        if cfg["enabled"] == true
+            && ((writes["dm"] == true && writes["autoDm"] == true)
+                || (writes["commentMention"]["enabled"] == true
+                    && dy.join("cookie-rust.dpapi").is_file()))
+        {
             if let Err(e) = ctx.worker.call("@startup", Value::Null) {
                 log(e);
             }
@@ -525,6 +946,7 @@ pub fn schedule(ctx: Arc<Context>) {
         if let Err(e) = startup_bot(&ctx) {
             log(e);
         }
+        let mut guard = BridgeGuard::default();
         loop {
             std::thread::sleep(Duration::from_secs(30));
             if ctx.exit.load(Ordering::Relaxed) {
@@ -535,6 +957,11 @@ pub fn schedule(ctx: Arc<Context>) {
                 continue;
             }
             let s = ctx.settings();
+            ctx.worker
+                .reap(Duration::from_secs(config::resources(&s).worker_s));
+            if let Err(e) = guard.tick(&ctx, &s) {
+                log(e);
+            }
             if s["autoRecovery"] != true
                 || s["controlEnabled"] != true
                 || intent(&ctx)["snowluma"]["intent"] == "stopped-by-user"
@@ -674,6 +1101,115 @@ fn preflight(ctx: &Context, s: &Value, repo: &Path) -> Result<Value> {
         json!({"ok":checks.iter().all(|c|c["state"]!="bad"),"checks":checks,"enabled":s["controlEnabled"],"at":now()}),
     )
 }
+// Run both the real dispatcher and compatibility worker, with no live
+// config, model credentials, gateway or DSH installation.
+fn fixture_unified(ctx: &Context) -> Result<u128> {
+    ensure!(ctx.test && flag("--self-test"), "只能使用隔离环境");
+    let repo = ctx.home.join("消息桥接 测试");
+    fs::create_dir(&repo)?;
+    let source = resources().join("qq-bridge");
+    fn copy_safe(from: &Path, to: &Path) -> Result<()> {
+        let meta = from.symlink_metadata()?;
+        if meta.is_dir() {
+            fs::create_dir(to)?;
+            for item in fs::read_dir(from)? {
+                let item = item?;
+                copy_safe(&item.path(), &to.join(item.file_name()))?;
+            }
+        } else {
+            ensure!(meta.is_file(), "不支持测试文件链接");
+            fs::copy(from, to)?;
+        }
+        Ok(())
+    }
+    for item in [
+        "src",
+        "scripts",
+        "node_modules",
+        "roles",
+        "public",
+        "package.json",
+    ] {
+        copy_safe(&source.join(item), &repo.join(item))?;
+    }
+    let listener = || std::net::TcpListener::bind(("127.0.0.1", 0));
+    let endpoint = listener()?;
+    let relay = listener()?;
+    let console = listener()?;
+    let url = format!("127.0.0.1:{}", endpoint.local_addr()?.port());
+    let ports = [
+        0,
+        0,
+        0,
+        console.local_addr()?.port(),
+        relay.local_addr()?.port(),
+    ];
+    config::save(
+        &repo.join("config.json"),
+        &json!({
+            "dsh":{"baseUrl":format!("http://127.0.0.1:{}",ports[4]),"authToken":"fixture-only"},
+            "snowluma":{"wsUrl":format!("ws://{url}"),"httpUrl":format!("http://{url}"),"homeDir":repo,"followDiscoveredEndpoint":false,"accessToken":"fixture"},
+            "consolePort":ports[3],"consoleToken":"fixture-only-full-engine",
+            "socialV2":{"memory":{"enabled":false},"growth":{"enabled":false},"sticker":{"enabled":false}},
+            "allowAllWhenEmpty":false
+        }),
+    )?;
+    let mut settings = ctx.settings();
+    settings["repoRoot"] = json!(repo);
+    settings["dshExe"] = json!(ctx.home.join("fixture-dsh-none.exe"));
+    // Old config imports and callers must not change launch selection.
+    settings["nativeFull"] = json!(true);
+    settings["nativeText"] = json!(true);
+    settings["nativeResident"] = json!(false);
+    let path = repo.join("config.json");
+    let config_before = fs::read(&path)?;
+    let mut remote = config::read(&path)?;
+    remote["snowluma"]["wsUrl"] = json!("ws://192.0.2.1:3001");
+    config::save(&path, &remote)?;
+    ensure!(
+        !unified_compatible(&repo, &resources())?,
+        "远程地址不应使用本机网关"
+    );
+    fs::write(&path, &config_before)?;
+    let code = repo.join("src/bridge.js");
+    let original = fs::read(&code)?;
+    fs::write(&code, "// custom bridge")?;
+    ensure!(
+        !unified_compatible(&repo, &resources())?,
+        "定制代码必须保留"
+    );
+    fs::write(&code, original)?;
+    drop((relay, console));
+    let res = start_managed(ctx, &settings, &json!({}), &ports, "bridge")?;
+    ensure!(res["ok"] == true, "驻留引擎启动失败 {res}");
+    let snap = health::snapshot(ctx, &settings);
+    let begin = Instant::now();
+    let first = stop::bridge(ctx, &repo, &ports, &res["record"], false)?;
+    let quit = if first
+        .as_ref()
+        .is_some_and(|value| value["needsConfirm"] == true)
+    {
+        stop::bridge(ctx, &repo, &ports, &res["record"], true)?
+    } else {
+        first
+    };
+    ensure!(
+        quit.is_some_and(|v| v["ok"] == true) && !health::listeners()?.contains_key(&ports[4]),
+        "驻留引擎退出失败"
+    );
+    let snap = snap?;
+    let row = &snap["services"][2];
+    ensure!(
+        row["role"] == "消息桥接"
+            && snap["residentEngine"]["nativeDispatch"] == true
+            && fs::read(&path)? == config_before
+            && row["owned"] == true
+            && row["consoleVerified"] == true
+            && snap["residentEngine"]["adapterRunning"].is_boolean(),
+        "驻留归属或状态异常 {row}"
+    );
+    Ok(begin.elapsed().as_millis())
+}
 pub fn fixture_service(ctx: &Context) -> Result<Value> {
     ensure!(ctx.test && flag("--self-test"), "只能使用隔离环境");
     let dir = ctx.home.join("test-snow");
@@ -684,10 +1220,13 @@ pub fn fixture_service(ctx: &Context) -> Result<Value> {
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
         .local_addr()?
         .port();
-    fs::copy(resources().join("SnowLuma/node.exe"), dir.join("node.exe"))?;
+    fs::copy(
+        resources().join("SnowLuma").join("node.exe"),
+        dir.join("node.exe"),
+    )?;
     fs::write(dir.join("index.mjs"),format!("import net from 'node:net';net.createServer(s=>s.end()).listen({port},'127.0.0.1');setTimeout(()=>process.exit(0),40000);"))?;
     let ports = [port, port, port, 0, 0];
-    let state = start_snow(ctx, &ctx.settings(), &json!({}), &ports)?;
+    let state = start_managed(ctx, &ctx.settings(), &json!({}), &ports, "snowluma")?;
     ensure!(state["ok"] == true, "启动隔离服务失败 {state}");
     let rec = &state["record"];
     let pid = rec["pid"].as_u64().context("无 PID")? as u32;
@@ -715,6 +1254,430 @@ pub fn fixture_service(ctx: &Context) -> Result<Value> {
         intent(ctx)["snowluma"]["intent"] == "stopped-by-user",
         "停止意图未持久化"
     );
+    // Exercise the same supervisor/child topology as a real bridge, on an
+    // ephemeral loopback port, without importing a live configuration.
+    let repo = ctx.home.join("test-bridge");
+    ensure!(
+        Path::new(txt(&ctx.settings()["repoRoot"])) == repo,
+        "测试桥接目录不匹配"
+    );
+    let console = std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port();
+    fs::create_dir_all(repo.join("scripts"))?;
+    fs::create_dir_all(repo.join("src"))?;
+    fs::write(
+        repo.join("scripts/start-bridge.mjs"),
+        r#"import {spawn} from 'node:child_process';
+        const p=spawn(process.execPath,['src/bridge.js'],{stdio:'ignore',windowsHide:true});
+        p.on('exit',()=>process.exit());setTimeout(()=>process.exit(),35000);"#,
+    )?;
+    fs::write(repo.join("src/bridge.js"),format!("require('node:net').createServer(s=>s.end()).listen({console},'127.0.0.1');setTimeout(()=>process.exit(),30000);"))?;
+    let state = start_managed(
+        ctx,
+        &ctx.settings(),
+        &json!({}),
+        &[0, 0, 0, console, 0],
+        "bridge",
+    )?;
+    ensure!(
+        state["ok"] == true
+            && health::listeners()?
+                .get(&console)
+                .is_some_and(|pid| state["record"]["pid"] != *pid),
+        "桥接子进程识别失败 {state}"
+    );
+    let pause = repo.join("state/watchdog.disabled");
+    fs::create_dir_all(repo.join("state"))?;
+    fs::write(&pause, "")?;
+    let marker = ctx.home.join("state/watchdog-sentinel.json");
+    config::save(
+        &marker,
+        &json!({"createdByDesktop":true,"sentinelPath":repo.join("other")}),
+    )?;
+    ensure!(
+        recover_pause(ctx, &repo, console)?["kept"] == true && pause.exists(),
+        "跨目录误释放"
+    );
+    config::save(
+        &marker,
+        &json!({"createdByDesktop":true,"sentinelPath":pause}),
+    )?;
+    ensure!(
+        recover_pause(ctx, &repo, console)?["removed"] == true && !pause.exists(),
+        "恢复暂停失败"
+    );
+    let begin = Instant::now();
+    let stopped = ctx.worker.call("@stopOwned", Value::Null)?;
+    ensure!(
+        stopped[0]["ok"] == true && !health::listeners()?.contains_key(&console),
+        "停止隔离桥接失败 {stopped}"
+    );
+    let legacy_ms = begin.elapsed().as_millis();
+    let test_entry = resources().join("qq-bridge/src/dafiyu-core.node");
+    fs::write(
+        repo.join("src/bridge.js"),
+        format!(
+            r#"
+      const addon=require({});
+      (async()=>{{
+       const stop=addon.waitBridgeStop(process.env.DAFIYU_BRIDGE_STOP_KEY);
+       const server=require('node:net').createServer(s=>s.end()).listen({},'127.0.0.1');
+       setTimeout(()=>process.exit(2),25000);
+       await stop;
+       require('node:fs').writeFileSync('saved.ok','saved');
+       process.exit(23);
+      }})();
+    "#,
+            serde_json::to_string(&test_entry)?,
+            console
+        ),
+    )?;
+    let ports = [0, 0, 0, console, 0];
+    let managed = start_managed(ctx, &ctx.settings(), &json!({}), &ports, "bridge")?;
+    ensure!(managed["ok"] == true, "协作停止测试启动失败");
+    let mut wrong = managed["record"].clone();
+    wrong["startMs"] = json!(0);
+    ensure!(
+        stop::bridge(ctx, &repo, &ports, &wrong, true)?.is_none(),
+        "旧启动时间被错误接受"
+    );
+    fs::write(repo.join("state/qq-activity.log"), "fixture")?;
+    ensure!(
+        stop::bridge(ctx, &repo, &ports, &managed["record"], false)?.is_none(),
+        "忙碌检查未生效"
+    );
+    let begin = Instant::now();
+    let native =
+        stop::bridge(ctx, &repo, &ports, &managed["record"], true)?.context("未启用原生退出")?;
+    ensure!(
+        native["ok"] == true
+            && repo.join("saved.ok").is_file()
+            && intent(ctx)["bridge"]["intent"] == "stopped-by-user"
+            && !health::listeners()?.contains_key(&console),
+        "原生退出未完成 {native}"
+    );
+    let native_ms = begin.elapsed().as_millis();
+    ensure!(!packaged_bridge(&repo, &resources()), "旧版误用新监督程序");
+    for file in [
+        "scripts/start-bridge.mjs",
+        "src/native.js",
+        "src/dafiyu-core.node",
+    ] {
+        fs::copy(resources().join("qq-bridge").join(file), repo.join(file))?;
+    }
+    let original_config = fs::read(repo.join("config.json"))?;
+    let relay = std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port();
+    config::save(
+        &repo.join("config.json"),
+        &json!({"dsh":{"baseUrl":format!("http://127.0.0.1:{relay}")}}),
+    )?;
+    let hosted = start_managed(ctx, &ctx.settings(), &json!({}), &ports, "bridge")?;
+    ensure!(
+        hosted["ok"] == true && txt(&hosted["record"]["exe"]).ends_with("dafiyu-host.exe"),
+        "新监督程序未启动 {hosted}"
+    );
+    let begin = Instant::now();
+    let result = stop::bridge(ctx, &repo, &ports, &hosted["record"], true)?;
+    let host_ms = begin.elapsed().as_millis();
+    ensure!(
+        result.is_some_and(|v| v["ok"] == true) && !health::listeners()?.contains_key(&relay),
+        "新监督程序退出失败"
+    );
+    fs::write(repo.join("scripts/start-bridge.mjs"), "// locally edited")?;
+    ensure!(
+        !packaged_bridge(&repo, &resources()),
+        "未保留自定义启动脚本"
+    );
+    fs::write(repo.join("config.json"), original_config)?;
+
+    ensure!(
+        !unified_compatible(&repo, &resources())?,
+        "定制启动器未保留"
+    );
     config::update(&ctx.home, &json!({"controlEnabled":false}))?;
-    Ok(json!({"spawn":true,"identity":true,"busyGuard":true,"stop":true,"stopIntent":true}))
+    Ok(
+        json!({"spawn":true,"identity":true,"busyGuard":true,"stop":true,"stopIntent":true,
+        "unifiedQuitMs":fixture_unified(ctx)?,"unifiedOwned":true,"hostQuitMs":host_ms,"hostOwned":true,"bridgeChild":true,"bridgeQuitMs":legacy_ms,"nativeQuitMs":native_ms}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn managed_ports_require_same_exe_parent_start_and_signature() {
+        let mut p = health::Proc {
+            process_id: 101,
+            parent_process_id: 99,
+            executable_path: Some(r"C:\runtime\node.exe".into()),
+            command_line: Some("node.exe index.mjs".into()),
+            creation_date: Some("20261224010101.000000+000".into()),
+            ..Default::default()
+        };
+        let mut root = json!({"pid":99,"exe":p.path(),"startMs":p.start()-50});
+        assert!(managed_listener(&p, &root, "index.mjs"));
+        assert!(!managed_listener(&p, &root, "bridge.js"));
+        root["startMs"] = json!(p.start() + 5);
+        assert!(!managed_listener(&p, &root, "index.mjs"));
+        root["startMs"] = json!(p.start() - 50);
+        p.parent_process_id = 102;
+        assert!(!managed_listener(&p, &root, "index.mjs"));
+        p.parent_process_id = 99;
+        p.executable_path = Some(r"D:\elsewhere\node.exe".into());
+        assert!(!managed_listener(&p, &root, "index.mjs"));
+    }
+}
+
+pub(super) fn watchdog_available() -> bool {
+    task("qq-bridge-watchdog")
+        .is_ok_and(|t| t["exists"] == false || (t["enabled"] == false && t["state"] == "Disabled"))
+}
+#[derive(Default)]
+struct BridgeGuard {
+    armed: Value,
+    misses: u8,
+    stable: u8,
+}
+fn reserve_attempt(b: &mut Value, at: u64) -> bool {
+    let mut times: Vec<u64> = b["times"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .filter(|t| at.saturating_sub(*t) < 3600000)
+        .collect();
+    let failures = b["failures"].as_u64().unwrap_or_default();
+    if times.len() >= 3 || failures >= 5 {
+        return false;
+    }
+    times.push(at);
+    *b = json!({"times":times,"failures":failures+1});
+    true
+}
+impl BridgeGuard {
+    fn observe(&mut self, rec: &Value, alive: Option<bool>) -> bool {
+        match alive {
+            Some(true) => {
+                self.stable = if self.armed == *rec {
+                    self.stable.saturating_add(1)
+                } else {
+                    1
+                };
+                self.armed = rec.clone();
+                self.misses = 0;
+                false
+            }
+            Some(false) => {
+                *self = Self::default();
+                false
+            }
+            None if self.armed == *rec && !rec.is_null() => {
+                self.stable = 0;
+                self.misses = self.misses.saturating_add(1);
+                self.misses >= 2
+            }
+            _ => {
+                *self = Self::default();
+                false
+            }
+        }
+    }
+    fn tick(&mut self, ctx: &Context, s: &Value) -> Result<()> {
+        let state = ctx.home.join("state");
+        let intent_file = state.join("control-intent.json");
+        let stopped = || -> Result<bool> {
+            Ok(intent_file.try_exists()?
+                && config::read(&intent_file)?["services"]["bridge"]["intent"] == "stopped-by-user")
+        };
+        if s["bridgeRecovery"] != true
+            || s["controlEnabled"] != true
+            || ctx.test
+            || ctx.safe
+            || stopped()?
+        {
+            *self = Self::default();
+            return Ok(());
+        }
+        let repo = Path::new(txt(&s["repoRoot"]));
+        let rec = health::records(&ctx.home)["bridge"].clone();
+        let native = rec["signature"] == "dafiyu-chat.exe";
+        // Never turn a crashed standalone text process into a full-access bot.
+        // Only recover a resident bridge or an established original launcher.
+        if native != (rec["resident"] == true)
+            || (!native
+                && (rec["signature"] != "start-bridge.mjs"
+                    || txt(&rec["exe"]).eq_ignore_ascii_case(
+                        &resources().join("dafiyu-chat.exe").to_string_lossy(),
+                    )))
+        {
+            return Ok(());
+        }
+        let script = repo
+            .join(if native {
+                "config.json"
+            } else {
+                "scripts/start-bridge.mjs"
+            })
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_lowercase();
+        if !repo.is_absolute()
+            || !txt(&rec["cmdline"])
+                .replace('/', "\\")
+                .to_lowercase()
+                .contains(&script)
+        {
+            *self = Self::default();
+            return Ok(());
+        }
+        let pid = rec["pid"].as_u64().context("无托管进程")? as u32;
+        let ps = health::processes(&[pid], false)?;
+        let ready = self.observe(
+            &rec,
+            ps.get(&pid).map(|p| {
+                p.matches(&rec)
+                    && p.sig(if native {
+                        "dafiyu-chat.exe"
+                    } else {
+                        "start-bridge.mjs"
+                    })
+            }),
+        );
+        let file = state.join("bridge-recovery.json");
+        if self.stable == 4 && file.try_exists()? {
+            let mut b = config::read(&file)?;
+            if b["failures"] != 0 && health::listeners()?.contains_key(&health::ports(repo)[3]) {
+                b["failures"] = json!(0);
+                config::save(&file, &b)?;
+            }
+        }
+        if !ready {
+            return Ok(());
+        }
+        let Ok(_guard) = ctx.writes.try_lock() else {
+            return Ok(());
+        };
+        if !ctx.writable()
+            || ctx.exit.load(Ordering::Relaxed)
+            || ctx.settings() != *s
+            || stopped()?
+            || health::records(&ctx.home)["bridge"] != rec
+            || !watchdog_available()
+        {
+            return Ok(());
+        }
+        let sentinel = repo.join("state/watchdog.disabled");
+        if sentinel.try_exists()? {
+            let marker = config::load(state.join("watchdog-sentinel.json"));
+            if marker["createdByDesktop"] != true
+                || Path::new(txt(&marker["sentinelPath"])) != sentinel
+            {
+                return Ok(());
+            }
+        }
+        let lease = state.join("recovery-lease.json");
+        if lease.try_exists()? {
+            let l = config::read(lease)?;
+            if now().saturating_sub(l["heartbeatAt"].as_u64().unwrap_or(u64::MAX))
+                <= l["ttlMs"].as_u64().unwrap_or(30000)
+            {
+                return Ok(());
+            }
+        }
+        let map = health::listeners()?;
+        let ports = health::ports(repo);
+        if ports[3..].iter().any(|p| map.contains_key(p)) {
+            return Ok(());
+        }
+        let mut ids = vec![pid];
+        let lock = repo.join("state/bridge.lock");
+        if lock.try_exists()? {
+            ids.push(fs::read_to_string(lock)?.trim().parse::<u32>()?);
+        }
+        let snow = Path::new(txt(&s["snowlumaRoot"])).join("node.exe");
+        let procs = health::processes(&ids, true)?;
+        if ids.iter().any(|i| procs.contains_key(i))
+            || procs
+                .values()
+                .any(|p| p.sig("bridge.js") || p.sig("start-bridge.mjs"))
+            || !ports[..2].iter().all(|port| {
+                map.get(port).and_then(|id| procs.get(id)).is_some_and(|p| {
+                    p.sig("index.mjs") && p.path().eq_ignore_ascii_case(&snow.to_string_lossy())
+                })
+            })
+        {
+            return Ok(());
+        }
+        for f in [
+            "bridge.log",
+            "qq-activity.log",
+            "tool-calls.jsonl",
+            "memory.db-wal",
+        ] {
+            let path = repo.join("state").join(f);
+            if path.try_exists()?
+                && now().saturating_sub(files::meta(&path)["mtimeMs"].as_u64().unwrap_or(u64::MAX))
+                    < 30000
+            {
+                return Ok(());
+            }
+        }
+        let mut b = if file.try_exists()? {
+            config::read(&file)?
+        } else {
+            json!({})
+        };
+        let at = now();
+        if !reserve_attempt(&mut b, at) {
+            return Ok(());
+        }
+        config::save(&file, &b)?;
+        let result = control(ctx, s, "control:start", json!({"id":"bridge"}));
+        let ok = result
+            .as_ref()
+            .is_ok_and(|r| r["ok"] == true && r["starting"] != true);
+        if let Ok(r) = &result {
+            if r["record"].is_object() {
+                self.armed = r["record"].clone();
+            }
+        }
+        self.misses = 0;
+        use std::io::Write;
+        let row = json!({"at":at,"service":"bridge","result":if ok{"recovered"}else{"failed"},"durationMs":now().saturating_sub(at),"failures":if ok{json!(0)}else{b["failures"].clone()},"reason":if ok{"托管桥接退出，已重新就绪"}else{"暂未确认就绪，请检查运行日志"}});
+        writeln!(
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(state.join("recovery-history.jsonl"))?,
+            "{row}"
+        )?;
+        Ok(())
+    }
+}
+#[test]
+fn guarded_restart_policy() {
+    let mut g = BridgeGuard::default();
+    let a = json!({"pid":7,"startMs":100});
+    let b = json!({"pid":7,"startMs":200});
+    assert!(!g.observe(&a, None));
+    assert!(!g.observe(&a, None));
+    assert!(!g.observe(&a, Some(true)));
+    assert!(!g.observe(&a, None));
+    assert!(g.observe(&a, None));
+    assert!(!g.observe(&b, None));
+    g.observe(&a, Some(true));
+    g.observe(&a, Some(false));
+    assert!(!g.observe(&a, None));
+    assert!(!g.observe(&a, None));
+    let mut v = json!({});
+    for t in 0..3 {
+        assert!(reserve_attempt(&mut v, t))
+    }
+    assert!(!reserve_attempt(&mut v, 3));
+    assert!(reserve_attempt(&mut v, 3600000));
+    assert!(reserve_attempt(&mut v, 3600001));
+    assert!(!reserve_attempt(&mut v, 7200000));
 }

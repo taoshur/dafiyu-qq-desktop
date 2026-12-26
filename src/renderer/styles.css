@@ -440,7 +440,7 @@ button { font-family: inherit; color: inherit; }
   word-break: break-all;
   color: #b9d3d6;
 }
-.log-line { display: block; }
+.log-line { display: block; content-visibility: auto; contain-intrinsic-block-size: auto 1.75em; }
 .log-line .ln { color: #4c6a72; user-select: none; margin-right: 10px; }
 .log-line.err { color: var(--red); }
 .log-line.warn { color: var(--amber); }
@@ -1338,3 +1338,23 @@ html[data-theme="light"] .diary-date:hover { background: rgba(20, 100, 105, .05)
 .migration .wizard-foot .btn.primary { background: #83e5d2; color: #092027; }
 .migration .wizard-foot .btn.ghost { background: transparent; }
 .migration .wizard-foot .btn:hover { border-color: #83e5d2; filter: brightness(1.1); }
+
+.perf-stack,.perf-grid,.perf-pair {display:grid;gap:14px;min-width:0;font-variant-numeric:tabular-nums}
+.perf-grid {grid-template-columns:repeat(auto-fit,minmax(145px,1fr))}
+.perf-pair {grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr))}
+.perf-axis {display:flex;justify-content:space-between;align-items:center}
+.perf-axis,.perf-grid span,.perf-grid small,.perf-stack th {font-size:12px;color:var(--text-dim)}
+.perf-axis b {color:var(--text)}
+.perf-grid strong {display:block;font-size:clamp(19px,2vw,26px);margin:8px 0;color:var(--teal)}
+.perf-stack table {width:100%;border-collapse:collapse;font-size:13px}
+.perf-stack th,.perf-stack td {padding:8px 4px;text-align:right;border-bottom:1px solid var(--line)}
+.perf-stack :is(th,td):first-child {text-align:left}
+.perf-stack .service-detail {margin:12px 0}
+.perf-stack svg {display:block;width:100%;height:88px}
+
+.bridge-diagnostics {padding:16px 20px}
+.bridge-readings {display:grid;grid-template-columns:repeat(auto-fit,minmax(134px,1fr));gap:14px}
+.bridge-readings div {display:grid;align-content:start;gap:5px;min-width:0}
+.bridge-readings span,.bridge-readings small {font-size:12px;line-height:1.5;opacity:.8}
+.bridge-readings strong {font-size:18px;font-variant-numeric:tabular-nums;line-height:1.3}
+.bridge-diagnostics p {margin:10px 0 0;font-size:13px}

@@ -36,7 +36,7 @@ test('entrypoint imports resolve, no bridge or MCP startup',async()=>{
  }
 });
 test('ACL and bounded conversation deduplication',()=>{
- assert.equal(core.coreVersion(),'2.1.0');
+ assert.equal(core.coreVersion(),'4.6.0');
  assert.equal(core.allowed('1',['1'],['1'],true),false);
  assert.equal(core.allowed('1',[],[],false),false);
  const d=new core.Dedup();
@@ -130,8 +130,9 @@ test('media scheduler handles literals, timeouts, overflow and queue recovery',a
 test('manager release rules, streamed checksum, Douyin ranking and local judge',async t=>{
  const file=path.join(temporary(t),'blob');fs.writeFileSync(file,'test');
  assert.equal(await core.hashFile(file),createHash('sha256').update('test').digest('hex').toUpperCase());
- const up=after('updates');assert.ok(up.isTrustedDigest('sha256:'+'a'.repeat(64)));
- assert.ok(!up.isAllowedDownloadHost('https://github.com.fake.test/'));
+ // The final distribution strips the legacy updater after the staging checks.
+ assert.ok(core.trustedDigest('sha256:'+'a'.repeat(64)));
+ assert.ok(!core.allowedDownload('https://github.com.fake.test/'));
  const old=before('douyin/filters'),nu=after('douyin/filters');
  for(let i=0;i<100;i++){
  const item=old.normalizeFinding({id:i,title:'测试猫咪'.repeat(i%7),duration:i,stats:{like:i*3,collect:i%5,share:i%8,comment:i%12}});
@@ -218,4 +219,319 @@ test('Rust supervisor relay verifies DSH identity and preserves original Host an
  await once(socket,'open');socket.send('mock-stream');
  assert.equal((await once(socket,'message'))[0].data,'mock-stream');socket.close();
  await assert.rejects(core.startRelay(port,port,''),/port/);
+});
+
+test('fast routing, UTF-16 limits and bounded timings', () => {
+  for (const msg of ['语音回复','[图片]','唱首歌','画一下','去玩游戏','/help','B站','模拟器','生成一幅图','']) {
+    assert.equal(core.fastEligible(msg, 160), false, msg);
+  }
+  assert.equal(core.fastEligible('你好🍎', 3), false);
+  assert.equal(core.fastEligible('你好🍎', 4), true);
+  const m = new core.FastMetrics();
+  assert.deepEqual(m.snapshot(), {samples:0});
+  for (let i=1; i<=300; i++) m.record(i,1,2,3,4);
+  const result=m.snapshot();
+  assert.equal(result.samples,256);
+  assert.deepEqual(result.beforeQueue,{p50Ms:172,p95Ms:288,meanMs:172});
+  assert.equal(result.send.p95Ms,4);
+});
+
+test('read-only MCP dispatch, notifications, local probe and errors', async t => {
+  const server=http.createServer((req,res)=>{
+    assert.equal(req.url,'/get_login_info');
+    res.end(JSON.stringify({status:'ok',retcode:0,data:{nickname:'fixture',user_id:123}}));
+  });
+  server.listen(0,'127.0.0.1'); await once(server,'listening');
+  t.after(()=>server.close());
+  const config={httpUrl:'http://127.0.0.1:'+server.address().port};
+  const rpc=(method,params={})=>core.hostRpc({jsonrpc:'2.0',method,params,id:'fixture'},config);
+  assert.equal((await rpc('initialize',{protocolVersion:'2025-03-26'})).result.protocolVersion,'2025-03-26');
+  assert.equal((await rpc('tools/list')).result.tools.length,1);
+  assert.equal((await rpc('tools/call',{name:'start'})).error.code,-32602);
+  assert.equal((await rpc('tools/call',{name:'snowluma_status',arguments:{path:'x'}})).error.code,-32602);
+  assert.equal(await core.hostRpc({jsonrpc:'2.0',method:'notifications/initialized'},{}),null);
+  const probe=async()=>JSON.parse((await rpc('tools/call',{name:'snowluma_status'})).result.content[0].text);
+  assert.equal((await probe()).nickname,'fixture');
+  config.httpUrl='http://example.invalid';
+  assert.equal((await probe()).reachable,false);
+});
+
+test('fast lane preserves FIFO through errors and allows parallel conversations',async()=>{
+  const text=fs.readFileSync(path.join(project,'src/bridge.js'),'utf8');
+  const block=text.slice(text.indexOf('  const fastCore ='),text.indexOf('  async function runFastReply('));
+  const events=[], releases=[],pending=new Set();
+  const run=async key=>{
+    events.push(key);
+    if (key==='private:2') return true;
+    await new Promise(done=>releases.push(done));
+    if(events.length===2) throw new Error('fixture');
+    return true;
+  };
+  const [route,inflight]=new Function('core','cfg','pendingPrivateReplies','runFastReply',
+    block+'\nreturn [tryFastReply,fastInflight]')(core,{socialV2:{fastPath:{apiKey:'fixture'}}},pending,run);
+  const send=key=>route('private:'+key,{},{},'你好',{},performance.now());
+  const first=send(1),second=send(1),third=send(1);
+  assert.equal(await send(2),true);
+  assert.deepEqual(events,['private:1','private:2']);
+  releases.shift()();
+  await assert.rejects(first,/fixture/);
+  assert.equal(events.length,3);
+  releases.shift()(); await second;
+  assert.equal(events.length,4);
+  releases.shift()(); await third;
+  assert.equal(pending.size+inflight.size,0);
+});
+
+test('priority queue reserves bounded concurrency and guarantees ordinary progress',()=>{
+ const q=new core.ReplyQueue();
+ for(let i=0;i<6;i++)assert.equal(q.enter(i,false),true);
+ for(let i=6;i<=10;i++)assert.equal(q.enter(i,i>6),false);
+ assert.deepEqual(Array.from({length:5},()=>q.leave()),[7,8,9,6,10]);
+ for(let i=0;i<6;i++)assert.equal(q.leave(),null);
+ assert.equal(q.enter(11,true),true);
+});
+test('native message and cursor writes are atomic and conversation scoped',async t=>{
+ const db=data.openMemoryDb(path.join(temporary(t),'memory.db'));
+ const mod=await load('memory/extractor');
+ mod.ensureExtractSchema(db);
+ const writer=new core.MessageWriter(db.location());
+ try{
+ const e={convKey:'group:1',senderQq:'123456',text:'hello',sentAt:100,seq:4,msgKey:'e'};
+ assert.equal(mod.ingestMessage(db,e,writer).inserted,true);
+ assert.equal(mod.ingestMessage(db,e,writer).inserted,false);
+ assert.equal(mod.ingestMessage(db,{...e,convKey:'group:2'},writer).inserted,true);
+ db.exec("CREATE TRIGGER fail BEFORE UPDATE ON extract_cursors BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+ assert.throws(()=>mod.ingestMessage(db,{...e,seq:7,msgKey:'b',text:'next'},writer),/fixture/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM messages').get().n,2);
+ assert.equal(db.prepare('SELECT max(last_seq) AS n FROM extract_cursors').get().n,4);
+ }finally{writer.close();db.close()}
+});
+
+test('saturated fast lane prioritizes owner, reports counters and clears reservations',{timeout:3000},async()=>{
+ const source=fs.readFileSync(path.join(project,'src/bridge.js'),'utf8');
+ const code=source.slice(source.indexOf('  const fastCore ='),source.indexOf('  async function runFastReply('));
+ const pending=new Set(),order=[];let open;
+ const gate=new Promise(r=>open=r);
+ const run=async(key,st,inbound)=>{
+   order.push(key);if(order.length<=6)await gate;inbound.answeredBy='fast';return true;
+ };
+ const [route,stats,waiters]=new Function('core','cfg','pendingPrivateReplies','runFastReply',
+    code+'\nreturn [tryFastReply,fastStats,fastWaiters]')(core,{ownerQQ:8,socialV2:{fastPath:{apiKey:'fixture'}}},pending,run);
+ const tasks=Array.from({length:8},(_,idx)=>route('private:'+(idx+1),{},{},'你好',{user_id:idx+1},performance.now()));
+ assert.equal(stats.active,6);assert.equal(stats.queued,2);
+ assert.equal(await route('group:9',{},{},'帮我画图',{user_id:8},performance.now()),false);
+ open();await Promise.all(tasks);
+ assert.deepEqual(order.slice(6),['private:8','private:7']);
+ assert.deepEqual(stats,{routed:9,attempted:8,sent:8,failed:0,active:0,queued:0});
+ assert.equal(pending.size+waiters.size,0);
+});
+
+test('relay follows a configured loopback port and preserves explicit overrides',()=>{
+  assert.equal(core.localRelayPort('http://127.0.0.1:23080',''),23080);
+  assert.equal(core.localRelayPort('http://127.0.0.1:23080','31081'),31081);
+  for(const host of ['https://example.org:12001','http://127.0.0.1:81','bad',''])
+    assert.equal(core.localRelayPort(host,''),3080);
+  for(const port of ['-1','0','70000','not-a-port'])assert.throws(()=>core.localRelayPort('',port));
+});
+test('stop IPC rejects non-instance keys and missing servers',async()=>{
+  await assert.rejects(core.waitBridgeStop('untrusted'),/launch key/);
+  assert.equal(await core.requestBridgeStop(0,'a'.repeat(32)),false);
+  assert.equal(await core.requestBridgeStop(process.pid,'a'.repeat(32)),false);
+});
+
+test('reply formatting, history isolation and non-overlapping timing totals',()=>{
+ assert.deepEqual(core.messageSegments('x[Cq:bad]','-81','123456'),[
+   {type:'reply',data:{id:'-81'}},{type:'at',data:{qq:'123456'}},{type:'text',data:{text:'x[CQ：bad]'}}]);
+ assert.throws(()=>core.messageSegments('x','0',''));
+ assert.throws(()=>core.messageSegments('x','','all'));
+ const h=[{seq:1,text:'one'},{seq:2,isSelf:true,plain:'ok'},{seq:3,text:'future'}];
+ assert.equal(core.fastHistory(h,true,2,2),'群友：one\n我：ok');
+ assert.equal(core.fastHistory(h,false,2,1),'群友：future');
+ const f=new core.FastMetrics();f.record(1,2,3,4,50,15,32);
+ assert.equal(f.snapshot().total.meanMs,60);assert.equal(f.snapshot().gateway.meanMs,32);
+});
+test('transactional auto-review applies only local evidence, rejects ambiguity and rolls back token failures',async t=>{
+ const db=data.openMemoryDb(path.join(temporary(t),'memory.db'));
+ try{
+ const mod=await load('memory/extractor');mod.ensureExtractSchema(db);
+ const worker=await load('memory/worker');
+ const review=(maxPerDay=0)=>worker.reviewPendingAutoSafe({db,config:{autoReview:{enabled:true,maxPerDay}}});
+ db.exec("INSERT INTO messages(conv_key,sender_qq,msg_key,sent_at,batch_key,text) VALUES('group:1','123456','a',100,'b','hello')");
+ const add=(kind,subject,attr,value,summary,conv='group:1',type='multi')=>db.prepare(
+   "INSERT INTO memory_candidates(kind,subject_qq,subject_name,attr,value,summary,kind_of_fact,scope,visibility,quality,confidence,conv_key,batch_key,status,source_type,created_at) VALUES(?,?,'Alice',?,?,?,?,?,'group','valid',0.95,?,'b','pending','auto',?)"
+ ).run(kind,subject,attr,value,summary,type,conv,conv,Date.now());
+ add('fact','123456','兴趣','画画',null,'group:1','single');
+ add('fact','123456','兴趣','唱歌',null,'group:1','single');
+ add('fact',null,'名字','Alice',null);
+ add('fact','123456','隐私','禁止',null,'group:2');
+ add('event',null,null,null,'一起画画');
+ db.exec("INSERT INTO aliases(name,conv_key,qq) VALUES('Alice','group:1','123456'),('Alice','group:1','234567')");
+ assert.equal(review(1),1);assert.equal(review(1),0);
+ assert.equal(review(),1);
+ assert.equal(db.prepare('SELECT happened_at FROM events').get().happened_at,100);
+ assert.equal(db.prepare("SELECT count(*) n FROM memory_candidates WHERE status='pending'").get().n,3);
+ add('event',null,null,null,'一起画画');
+ assert.equal(review(),1);assert.equal(db.prepare('SELECT count(*) n FROM events').get().n,1);
+ add('fact','123456','科目','语文',null);
+ db.exec("CREATE TRIGGER abort_token BEFORE INSERT ON memory_tokens BEGIN SELECT RAISE(ABORT,'intentional'); END;");
+ assert.equal(review(),0);assert.equal(db.prepare('SELECT count(*) n FROM facts').get().n,1);
+ db.exec('DROP TRIGGER abort_token');assert.equal(review(),1);assert.equal(review(),0);
+ }finally{db.close()}
+});
+test('native tool allowlist rejects unknown tools and ignores notifications',()=>{
+ const host=new core.ToolRouter('fixture','1',[{name:'only',inputSchema:{type:'object'}}]);
+ const route=(method,params={})=>host.route(JSON.stringify({jsonrpc:'2.0',id:4,method,params}));
+ assert.equal(route('tools/call',{name:'bad'}).reply.error.code,-32602);
+ assert.equal(route('tools/call',{name:'only',arguments:[]}).reply.error.code,-32602);
+ assert.equal(route('tools/call',{name:'only'}).invoke,'only');
+ assert.equal(host.route('bad').reply.error.code,-32700);
+ assert.equal(host.route('{"jsonrpc":"2.0","method":"notifications/initialized"}'),null);
+});
+test('packaged MCP tool inventories and required fields match SDK without calling real tools',{timeout:30000},async t=>{
+ const {spawnSync}=await import('node:child_process');
+ const dir=temporary(t);
+ const input=[{id:1,method:'initialize',params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'fixture',version:'1'}}},{method:'notifications/initialized'},{id:2,method:'tools/list'}].map(x=>JSON.stringify({jsonrpc:'2.0',...x})).join('\n')+'\n';
+ for(const file of ['mcp-web-search-safe','mcp-snowluma-safe','mcp-android']){
+   const inventory=legacy=>{
+    const result=spawnSync(process.execPath,[path.join(project,'src',file+'.js')],{input,encoding:'utf8',timeout:5000,cwd:dir,windowsHide:true,
+      env:{SystemRoot:process.env.SystemRoot,TEMP:dir,TMP:dir,APPDATA:dir,USERPROFILE:dir,LOCALAPPDATA:dir,QQ_BRIDGE_STATE_DIR:dir,DAFIYU_MCP_SDK:legacy?'1':'0'}});
+    assert.equal(result.status,0,file+': '+result.stderr.slice(-600));
+    const response=result.stdout.trim().split('\n').map(JSON.parse).find(x=>x.id===2);
+    assert.ok(response?.result?.tools?.length,file+' tools missing');
+    return response.result.tools.map(x=>[x.name,Object.keys(x.inputSchema.properties??{}).sort(),[...(x.inputSchema.required??[])].sort()]);
+   };
+   assert.deepEqual(inventory(false),inventory(true),file);
+ }
+});
+
+test('native process wait respects timeouts, rejects invalid PIDs and never kills',async()=>{
+  assert.equal(await core.waitForExit([0],5),false);
+  const at=performance.now();
+  assert.equal(await core.waitForExit([process.pid],40),true);
+  assert.ok(performance.now()-at>=25);
+});
+
+test('13 digit JS wall clock and long sequence survive N-API, never enter the breaker',async t=>{
+ const file=path.join(temporary(t),'clock.db');
+ const db=data.openMemoryDb(file);
+ const mod=await load('memory/extractor');mod.ensureExtractSchema(db);
+ const writer=new core.MessageWriter(file);
+ try{
+  for(let i=0;i<12;i++){
+   const sentAt=Date.now()+i, seq=1798176994791+i;
+   const m={convKey:'private:45678',messageId:seq,seq,sentAt,text:'fixture',senderQq:'45678'};
+   assert.equal(mod.ingestMessage(db,m,writer).inserted,true);
+   assert.equal(mod.ingestMessage(db,m,writer).inserted,false);
+   const row=db.prepare('SELECT sent_at,seq FROM messages WHERE msg_key=?').get('mid:'+seq);
+   assert.equal(row.sent_at,sentAt);assert.equal(row.seq,seq);
+   assert.ok(db.prepare('SELECT updated_at FROM extract_cursors').get().updated_at>1700000000000);
+  }
+  for(const sent of [null,1.5,9007199254740992])assert.throws(()=>writer.ingest({conv:'group:1',key:'bad',sent}));
+  assert.equal(db.prepare('SELECT count(*) n FROM messages').get().n,12);
+ }finally{writer.close();db.close()}
+});
+test('native completion: split UTF8 SSE, usage, JSON, truncation, redirect, timeout and abort',async t=>{
+ let hits=0;
+ const {base}=await mock(t,(req,res)=>{
+  hits++;
+  if(req.url.startsWith('/timeout'))return;
+  if(req.url.startsWith('/redirect')){res.writeHead(302,{location:'/other'});return res.end()}
+  if(req.url.startsWith('/json')){res.writeHead(200,{'content-type':'application/json'});return res.end('{"choices":[{"message":{"content":"ok"}}]}')}
+  res.writeHead(200,{'content-type':'text/event-stream; charset=utf-8'});
+  const body=Buffer.from(': trace\r\n\r\ndata: {"choices":[{"delta":{"content":"你好"}}]}\r\n\r\ndata: {"choices":[],"usage":{"total_tokens":12}}\n\n');
+  const at=body.indexOf('好')+1;
+  res.write(body.subarray(0,at));setTimeout(()=>{res.write(body.subarray(at));res.end(req.url.startsWith('/bad')?'':'data: [DONE]\n\n')},15);
+ });
+ const call=(suffix,req=new core.Completion(),timeout=1000)=>req.request(base+suffix,'test','{}',timeout);
+ const out=await call('/sse');assert.equal(out.data.choices[0].message.content,'你好');assert.equal(out.data.usage.total_tokens,12);assert.ok(out.firstMs<=out.completeMs);
+ assert.equal((await call('/json')).data.choices[0].message.content,'ok');
+ await assert.rejects(call('/bad'),/incomplete/);
+ const before=hits;await assert.rejects(call('/redirect'));assert.equal(hits,before+1);
+ await assert.rejects(call('/timeout',undefined,35),/timeout/);
+ const job=new core.Completion(),pending=call('/timeout',job);job.abort();await assert.rejects(pending,/cancelled/);
+ const timing=new core.FastMetrics();timing.record(1,2,3,50,10,2,8,15,46);timing.record(1,2,3,50,10);
+ assert.equal(timing.snapshot().firstToken.meanMs,15);assert.equal(timing.snapshot().total.meanMs,66)
+});
+test('native chat preserves the prompt, returns only ledger metadata and honors cancellation',async t=>{
+ const input={model:'fixture',stream:false,role:'角色',card:'设定',owner:false,memory:'摘要',history:'甲：上一句',text:'你好',sender:'乙'};
+ const expected=JSON.parse(new core.FullEngine().completionBody(input));
+ const {base}=await mock(t,async(req,res)=>{
+   let data='';for await(const chunk of req)data+=chunk;
+   assert.deepEqual(JSON.parse(data),expected);
+   res.writeHead(200,{'content-type':'application/json'});
+   res.end(JSON.stringify(req.url.startsWith('/empty')?{}:{
+     model:'fixture',usage:{total_tokens:23},created:12345,detail:'ignore',
+     choices:[{message:{content:'\ufeff “「 收到啦 」” '}}]
+   }));
+ });
+ const job=new core.Completion();
+ const result=await job.chat(base,'test',input,2500);
+ assert.equal(result.reply,'收到啦');
+ assert.deepEqual(result.data,{model:'fixture',usage:{total_tokens:23},created:12345});
+ assert.equal((await job.chat(base+'/empty','test',input,2500)).reply,'');
+ job.abort();
+ await assert.rejects(job.chat(base,'test',input,2500),/cancelled/);
+});
+test('coalesced session saves preserve other chats, reset and cold reload',t=>{
+ const file=path.join(temporary(t),'social-v2.json'),store=new core.SessionStore(file);
+ assert.equal(store.save(false,false,[['group:2','{}']]),false);
+ store.save(false,true,[['private:1','{"name":"原样"}'],['group:2','{}']]);
+ for(let n=0;n<250;n++)assert.ok(store.save(false,false,[['group:2',JSON.stringify({n})]]));
+ store.flush();assert.deepEqual(JSON.parse(fs.readFileSync(file)),{paused:false,conversations:{'private:1':{name:'原样'},'group:2':{n:249}}});
+ store.trim();assert.equal(store.save(true,false,[['group:2','{}']]),false);
+ store.save(true,true,[]);store.flush();assert.deepEqual(JSON.parse(fs.readFileSync(file)),{paused:true,conversations:{}});
+ const fail=new core.SessionStore(path.join(file,'absent'));fail.save(false,true,[]);assert.throws(()=>fail.flush());
+});
+test('extraction window preserves JS ordering and attempts roll back with failed updates',async t=>{
+ const file=path.join(temporary(t),'memory.db'),db=data.openMemoryDb(file);
+ try{
+  const mod=await load('memory/extractor');mod.ensureExtractSchema(db);
+  for(let i=1;i<7;i++)mod.ingestMessage(db,{convKey:'group:'+(i%2),messageId:i,sentAt:Date.now(),seq:i,text:'fixture',senderQq:'45678'});
+  db.exec('UPDATE messages SET extracted=1 WHERE id<=2');
+  const old=mod.selectBatch(db,{batchSize:4,contextSize:1}),win=await core.extractWindow(file,4,1);
+  assert.deepEqual(win.rows.map(r=>r.id),old.ids);assert.deepEqual(win.contextRows.map(r=>r.id),[1]);
+  const fail=()=>core.extractionFailure(file,old.batchKey,old.convKey,old.ids,'synthetic',2,Date.now());
+  await assert.rejects(core.extractionFailure(file,old.batchKey,old.convKey,[3,4],'synthetic',2,Date.now()));
+  assert.equal(await fail(),1);
+  db.exec("CREATE TRIGGER abort_dead BEFORE UPDATE ON messages BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+  await assert.rejects(fail());assert.equal(db.prepare('SELECT COUNT(*) n FROM extract_dead_letters').get().n,0);
+  db.exec('DROP TRIGGER abort_dead');assert.equal(await fail(),2);
+  await assert.rejects(fail());
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM messages WHERE extracted=2').get().n,2);
+ }finally{db.close()}
+});
+
+test('durable memory outbox retries only its intended database and never duplicates',async()=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'df-outbox-'));
+  const dst=path.join(dir,'history.db'),spool=path.join(dir,'pending.sqlite');
+  const m={conv:'private:42',key:'mid:233',qq:'42',text:'hello',sent:1798176899204,owner:true};
+  const db=new DatabaseSync(dst);
+  try{
+    db.exec('CREATE TABLE messages(conv_key,msg_key,seq,sender_qq,sender_name,text,media_note,sent_at,is_self,is_owner,extracted,UNIQUE(conv_key,msg_key));CREATE TABLE extract_cursors(conv_key PRIMARY KEY,last_msg_key,last_seq,updated_at);BEGIN IMMEDIATE;');
+    assert.equal(core.retainMessage(spool,dst,m),true);
+    assert.equal(core.retainMessage(spool,dst,m),false);
+    assert.throws(()=>core.retainMessage(spool,dst,{...m,sent:0.5}));
+    await assert.rejects(core.drainMessages(spool,dst));
+    db.exec('ROLLBACK');
+    assert.equal((await core.drainMessages(spool,path.join(dir,'other.db'))).restored,0);
+    assert.deepEqual(await core.drainMessages(spool,dst),{pending:0,restored:1});
+    core.retainMessage(spool,dst,m);
+    assert.deepEqual(await core.drainMessages(spool,dst),{pending:0,restored:0});
+    assert.equal(db.prepare('SELECT count(*) n FROM messages WHERE sent_at=?').get(m.sent).n,1);
+  }finally{db.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('image metadata uses encoded dimensions without decoding the payload',()=>{
+ const png=Buffer.from('89504e470d0a1a0a0000000d494844520000032000000258','hex');
+ const gif=Buffer.from('47494638396120035802','hex');
+ const jpg=Buffer.from('ffd8ffe000040000ffc00008080258032001','hex');
+ const webp=Buffer.from('524946461600000057454250565038580a000000000000001f0300570200','hex');
+ for (const buf of [png,gif,jpg,webp]){
+   assert.deepEqual(core.imageDimensions(buf),{width:800,height:600});
+   for(let n=0;n<buf.length;n++)assert.equal(core.imageDimensions(buf.subarray(0,n)),null);
+ }
+ const oversized=Buffer.from(png);oversized.writeUInt32BE(1000000,16);
+ assert.ok(core.imageDimensions(oversized).width*600>64000000);
+ assert.equal(core.imageDimensions(Buffer.from('not an image')),null);
 });

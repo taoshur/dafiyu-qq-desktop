@@ -72,10 +72,14 @@ test('slow overview request cannot overwrite a newer service result',async()=>{
   c.state.page='overview';
   let finish;
   c.api.snapshot=()=>new Promise(resolve=>{finish=resolve;});
+  let reads=0;
+  c.api.memoryStatus=async(mode,quick)=>{reads++;assert.equal(mode,'prod');assert.equal(quick,true);return {counts:{messages:5}}};
   const initial=c.refresh(false);
+  assert.equal(reads,1);
   c.state.page='services'; c.syncServiceWatch(); await c.fire(0);
   finish(c.snapshot(999)); await initial;
   assert.equal(c.state.snap.at,1);
+  assert.equal(c.state.memoryOverview,undefined);
 });
 test('probe errors recover, slow task queries cannot block UI, failed commands recheck',async()=>{
   const c=setup();
@@ -88,4 +92,113 @@ test('probe errors recover, slow task queries cannot block UI, failed commands r
   assert.equal(c.state.serviceAction,null);
   await c.fire(0);
   assert.equal(c.state.snap.at,5);
+});
+
+test('listener watch enabled only on a visible services page',async()=>{
+  const c=setup(), toggles=[];
+  c.api.watchServices=async value=>toggles.push(value);
+  c.syncServiceWatch();
+  c.document.hidden=true; c.syncServiceWatch();
+  c.document.hidden=false; c.syncServiceWatch();
+  c.state.page='overview'; c.syncServiceWatch();
+  assert.deepEqual(toggles,[true,false,true,false]);
+});
+test('unchanged logs skip rendering and stale responses are ignored',async()=>{
+  let resolve;
+  const state={page:'logs',logs:{source:'bridge',lines:2,follow:true}};
+  const c={state,renders:0,renderLogBody(){c.renders++},api:{logsTail:async()=>({source:'bridge',lines:['ok'],limit:2})}};
+  vm.runInNewContext(slice('let logRequest =','async function refreshDiary'),c);
+  await c.loadLogs();
+  c.api.logsTail=async({previous})=>({unchanged:previous.limit===2});
+  await c.loadLogs(true,true);
+  assert.equal(c.renders,1);
+  c.api.logsTail=()=>new Promise(done=>{resolve=done});
+  const old=c.loadLogs();
+  state.logs.source='activity';
+  resolve({source:'bridge',lines:['stale']}); await old;
+  assert.equal(c.renders,1);
+  assert.equal(state.logs.data.lines[0],'ok');
+});
+
+test('performance refresh shares a request, breaks gaps and stops after navigation',async()=>{
+ const live={innerHTML:''};let finish;let requests=0;
+ const c={state:{page:'performance'},document:{hidden:false,addEventListener(){},getElementById(){return live}},
+   setTimeout(){c.timer=true;return 1;},clearTimeout(){c.timer=false;},esc:String,
+   api:{performanceReport(){requests++;return new Promise(r=>{finish=r})}}};
+ vm.runInNewContext(fs.readFileSync(__dirname+'/../ui/pages/performance.js','utf8'),c);
+ const req=c.refreshPerformance(),also=c.refreshPerformance();await tick();
+ assert.equal(requests,1);
+ const current={at:300000,qq:{label:'在线'},mb:54.2,cpu:0.2,timings:{total:{meanMs:460,p95Ms:820}},stats:{routed:4,sent:3},groups:{bridge:{count:2,mb:45,cpu:0.12}}};
+ finish({current,history:[[60000,24,0.1],[120000,53,1],[300000,54,0.3]],memory:{ok:true,missing:2,duplicates:3,conflicts:1}});
+ await Promise.all([req,also]);assert.equal(c.timer,true);
+ for(const x of ['进程树私有内存合计','占用最多 · QQ Bridge 45 MiB','75.0%','460 ms','缺少主体 QQ 2 条','820'])assert.ok(live.innerHTML.includes(x));
+ assert.doesNotMatch(live.innerHTML,/undefined|NaN/);
+ assert.match(live.innerHTML,/M[\d.,]+h0\.5\s*L[\d.,]+\s*M/);
+ const old=live.innerHTML;const late=c.refreshPerformance();await tick();c.state.page='logs';finish({isolated:true});await late;
+ assert.equal(live.innerHTML,old);assert.equal(c.timer,false);
+});
+
+test('overview overlaps independent reads and commits only one fast render',async()=>{
+  const c=setup();
+  c.state.page='overview';
+  let finish;
+  c.api.snapshot=()=>new Promise(resolve=>{finish=resolve});
+  c.isFormInteractionActive=()=>false;
+  c.api.memoryStatus=async()=>({ok:true});
+  let control=0;
+  c.api.controlState=async()=>{control++;return {ok:true}};
+  const pending=c.refresh(false);
+  assert.equal(control,1);assert.equal(c.slowChecks,1);
+  finish(c.snapshot(7));await pending;
+  assert.equal(c.renders,1);assert.equal(c.state.control.ok,true);
+  assert.equal(c.timers.size,0);
+});
+
+function deferredEmbed() {
+  const calls = [];
+  let finish;
+  const c = {
+    state:{page:'embed',embed:{service:'snowluma'}},
+    render(){},async placeEmbed(){},
+    api:{
+      embedShow(service){
+        calls.push(service);
+        if(service==='snowluma') return new Promise(resolve => { finish = resolve; });
+        return Promise.resolve({ok:true,running:true,service});
+      },
+      async embedHide(){ calls.push('hide'); }
+    }
+  };
+  vm.runInNewContext(slice('let embedRevision','async function copyDeepSeekPrompt()'),c);
+  return {c,calls,resolve:value=>finish(value)};
+}
+
+test('switching consoles waits for hide and ignores a stale error, then reloads', async()=>{
+  const {c,calls,resolve}=deferredEmbed();
+  const first=c.syncEmbed();
+  await tick();
+  c.state.embed.service='bridge';
+  c.hideEmbed();
+  const second=c.syncEmbed();
+  resolve({ok:false,reason:'stale'});
+  await Promise.all([first,second]);
+  assert.deepEqual(calls,['snowluma','hide','bridge']);
+  assert.equal(c.state.embed.error,null);
+  assert.equal(c.state.embed.result.service,'bridge');
+  assert.equal(c.state.embed.busy,false);
+  await c.syncEmbed();
+  assert.deepEqual(calls,['snowluma','hide','bridge','bridge']);
+});
+
+test('leaving service web page during load closes the pending child',async()=>{
+  const {c,calls,resolve}=deferredEmbed();
+  const first=c.syncEmbed();
+  await tick();
+  c.state.page='services';
+  const hidden=c.hideEmbed();
+  resolve({ok:true,running:true,service:'snowluma'});
+  await Promise.all([first,hidden]);
+  assert.deepEqual(calls,['snowluma','hide']);
+  assert.equal(c.state.embed.result,null);
+  assert.equal(c.state.embed.busy,false);
 });

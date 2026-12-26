@@ -22,10 +22,12 @@ for(const dir of [resources,ui]){
 fs.mkdirSync(compat,{recursive:true});
 fs.copyFileSync(source('build/icon.ico'),path.join(root,'icon.ico'));
 fs.cpSync(source('src/renderer'),ui,{recursive:true});
-fs.cpSync(source('src/main'),path.join(compat,'src/main'),{recursive:true,filter:f=>!['index.js','embed.js','manager-guard.js','security.js'].some(n=>f===source('src/main/'+n))});
-fs.cpSync(path.join(root,'compat'),compat,{recursive:true});
 const release=require('./stage.cjs');
 const localInstall=require('./local-install/prepare.cjs');
+const main=source('src/main');
+const copyMain=f=>localInstall.includeMain(path.relative(main,f));
+fs.cpSync(main,path.join(compat,'src/main'),{recursive:true,filter:copyMain});
+fs.cpSync(path.join(root,'compat'),compat,{recursive:true});
 const preload=localInstall.withoutUpdates(release.stage({compat,ui,edit}));
 const version=JSON.parse(read(path.join(root,'tauri.conf.json'))).version;
 fs.writeFileSync(path.join(compat,'package.json'),JSON.stringify({version,type:'commonjs'}));
@@ -37,14 +39,17 @@ edit(moduleFile('ipc'),[
   ['exePath: process.execPath','exePath: managerExe'],['managerExe: process.execPath','managerExe'],
   ['controller.reconcile().catch','if (!externalScheduler) controller.reconcile().catch'],
   ['const recoveryTimer = setInterval','const recoveryTimer = !externalScheduler && setInterval'],
-  ['stopOwnedServices: () =>','recover: () => recoveryEngine.runOnce(), dispose: () => { clearInterval(recoveryTimer); douyinRuntime.stop(); }, stopOwnedServices: () =>']
+  ['stopOwnedServices: () =>','canRelease: () => !douyinRuntime.hasWork() && !require("./install-task").ACTIVITY.has(installManager.status()?.status), recover: () => recoveryEngine.runOnce(), dispose: () => { clearInterval(recoveryTimer); douyinRuntime.stop(); }, stopOwnedServices: () =>']
 ]);
 for(const name of ['backups','clipboard','settings','system','data','memory']){
   edit(moduleFile('ipc/handlers/'+name),[["require('electron')","require('../../../../platform.cjs')"]]);
 }
 edit(moduleFile('douyin/runtime'),[["'cookie.bin'","'cookie-rust.dpapi'"],['  ensureSocialLoop();\n  return { status','  ensureSocialLoop();\n  ensureMentionLoop();\n  return { status']]);
 edit(moduleFile('ipc/handlers/douyin'),[['async (payload = {}) => runtime.activityPage','async (_event,payload = {}) => runtime.activityPage']]);
-edit(moduleFile('control'),[['const candidates = [\n      path.join(process.env.ProgramFiles','const candidates = [\n      process.execPath,\n      path.join(process.env.ProgramFiles']]);
+edit(moduleFile('control'),[
+  ["const snapshot = quitSnapshot || listProcessDetails;", "const snapshot = quitSnapshot || (id === 'dsh' ? listProcessDetails : () => require('../../platform.cjs').serviceTree().catch(() => listProcessDetails()));"],
+  ["pending = listProcessDetails().finally", "pending = require('../../platform.cjs').serviceTree().catch(() => listProcessDetails()).finally"],
+  ['const candidates = [\n      path.join(process.env.ProgramFiles','const candidates = [\n      process.execPath,\n      path.join(process.env.ProgramFiles']]);
 const {catalogFor}=require(moduleFile('install-catalog'));
 fs.writeFileSync(path.join(root,'catalog.tmp'),JSON.stringify(Object.fromEntries(['bridge','snowluma','dsh'].map(id=>[id,catalogFor(id)]))));
 const channels=[...preload.matchAll(/ipcRenderer\.invoke\('([^']+)'/g)].map(m=>m[1]);
@@ -53,7 +58,7 @@ if(channels.some(ch=>!contracts.isKnownChannel(ch))||new Set(channels).size!==ch
 fs.writeFileSync(path.join(root,'channels.tmp'),channels.join('\n'));
 let api=preload.split('const { contextBridge')[1].split("contextBridge.exposeInMainWorld('dafiyu', ")[1].trim().slice(0,-2);
 api=api.replace("memoryStatus: (mode) => ipcRenderer.invoke('memory:status', { mode })","memoryStatus: (mode,quick=false) => ipcRenderer.invoke('memory:status', { mode,quick })");
-api=api.replace("snapshot: () => ipcRenderer.invoke('health:snapshot'),", "snapshot: () => ipcRenderer.invoke('health:snapshot'),\n  serviceSnapshot: () => ipcRenderer.invoke('health:snapshot',{fresh:true}),");
+api=api.replace("snapshot: () => ipcRenderer.invoke('health:snapshot'),", "snapshot: () => ipcRenderer.invoke('health:snapshot'),\n  serviceSnapshot: () => ipcRenderer.invoke('health:snapshot',{fresh:true}),\n  performanceReport: () => ipcRenderer.invoke('health:performance'),\n  watchServices: enabled => ipcRenderer.invoke('health:watch', enabled),");
 if(!api.includes("serviceSnapshot:"))throw Error("Missing service health adapter");
 fs.writeFileSync(path.join(ui,'rust.js'),`(()=>{
 const ipcRenderer={on(){}, removeListener(){},async invoke(channel,payload=null){
@@ -66,6 +71,7 @@ edit(path.join(ui,'index.html'),[["connect-src 'none'","connect-src 'self' ipc: 
 edit(path.join(ui,'app.js'),[
   ["api.memoryStatus('prod')","api.memoryStatus('prod',true)"],
   ["state.page = page;","state.page = page;\n  if (previous !== page && state.snap && !['overview','services','env','about','singing','embed'].includes(page)) render();"],
+  ["try { state.info = startupInfo || await api.info(); } catch { state.info = {}; }\n  try { state.settings = await api.settingsGet(); } catch { state.settings = null; }","[state.info,state.settings]=await Promise.all([startupInfo||api.info().catch(()=>({})),api.settingsGet().catch(()=>null)]);"],
   ["  await refresh(false);\n  try { await refreshBili({ silent: true }); } catch { /* bili activity is optional */ }","  await refresh(false);\n  if(!state.info?.safeMode) refreshBili({silent:true}).catch(()=>{});"],
   ["  applyTheme();\n  render();\n  await refresh(false);","  applyTheme();\n  if(state.info?.safeMode){ const note=document.createElement('div');note.className='rs-safe';note.textContent=state.info.reason;document.querySelector('.sidebar').append(note); }\n  render();\n  await refresh(false);"],
   ["    void view.offsetWidth;","    // Avoid forcing layout while the navigation handler is active."],
@@ -112,3 +118,29 @@ require('../core/prepare.cjs');
 require('./wizard.cjs')({ui,edit,read});
 localInstall.renderer(ui);
 localInstall.backend(compat);
+
+// Defer secondary, independent page scripts. Dynamic paths only come from this fixed list.
+const deferred=['logs','config','about','diary','backups','environment','embed','performance','startup','env','bilibili','douyin'];
+for(const page of deferred) edit(path.join(ui,'index.html'),[[`  <script src="pages/${page}.js"></script>`,'']]);
+edit(path.join(ui,'app.js'),[['async function openPage(page) {',`
+const lazyPages=new Set(${JSON.stringify(deferred)});
+const loadingPages=new Map();
+let navigationId=0;
+async function openPage(page) {
+  const id=++navigationId;
+  if(lazyPages.has(page)){
+    if(!loadingPages.has(page))loadingPages.set(page,new Promise((resolve,reject)=>{
+      const script=document.createElement('script');
+      script.src='pages/'+page+'.js';
+      script.onload=()=>{lazyPages.delete(page);resolve()};
+      script.onerror=()=>{script.remove();reject(new Error('页面加载失败'))};
+      document.head.appendChild(script);
+    }));
+    try{await loadingPages.get(page)}catch{loadingPages.delete(page);toast('页面加载失败，请重试');return}
+    if(navigationId!==id)return;
+  }`]]);
+
+// Prepare the ordered startup script after all desktop adaptations.
+edit(path.join(ui,"index.html"),[['<script src="','<script defer src="']]);
+
+require('./startup-assets.cjs')(ui);

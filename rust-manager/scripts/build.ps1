@@ -19,6 +19,8 @@ if (!$SkipCompile) {
   cargo build --locked --release -j 8
   Assert-BuildExit
 }
+Copy-Item -LiteralPath core/target/release/dafiyu-host.exe -Destination stage/resources/dafiyu-host.exe -Force
+Copy-Item -LiteralPath core/target/release/dafiyu-chat.exe -Destination stage/resources/dafiyu-chat.exe -Force
 Copy-Item -LiteralPath target/release/dafiyu-rs.exe -Destination stage/dafiyu-rs.exe -Force
 $nsis=Get-Command makensis.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
 if (!$nsis) {

@@ -4,16 +4,99 @@ import os from 'node:os';
 import http from 'node:http';
 import path from 'node:path';
 import {once} from 'node:events';
-import {spawn,execFileSync} from 'node:child_process';
+import {spawn,execFile,execFileSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {WebSocketServer} from 'ws';
 import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {randomUUID} from 'node:crypto';
+const require=createRequire(import.meta.url);
 const resources=path.join(process.env.DF_TEST_BUILD||fileURLToPath(new URL('../../stage',import.meta.url)),'resources');
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'df-rs-loop-'));
 const servers=[];
+const matrix=process.env.DF_MATRIX==='1';
+const resident=process.env.DF_RESIDENT==='1';
+const full=resident||process.env.DF_FULL==='1';
+const chatTest=process.env.DF_TEST_FAST==='1';
+const policy=process.env.DF_TEST_POLICY||'eco';
+const baseline=process.env.DF_BASELINE41==='1';
+const previous=process.env.DF_BASELINE42==='1';
+const direct=resident&&process.env.DF_DIRECT==='1';
+const warm=!direct&&resident&&!baseline&&['balanced','performance'].includes(policy)&&chatTest;
+const outbox=[],rpc=[],requests=[],receipts=[];
+function record(message){receipts.push(performance.now());outbox.push(message)}
+let modelCalls=0,extracts=0;
+const latency=direct&&!matrix&&process.env.DF_LATENCY==='1';
+const soakSeconds=Number(process.env.DF_SOAK_SECONDS||0);
+if(soakSeconds)assert.ok(direct&&chatTest&&!matrix&&!latency&&soakSeconds>0&&soakSeconds<=72*3600);
+let soakCount=0;
+const watch=direct&&!matrix&&process.env.DF_FEEDS==='1';
+let polls=0,commentPages=0;
+const stickers=direct&&!matrix&&process.env.DF_STICKERS==='1';
+const stickerOut=[];
+const edge=direct&&!matrix&&process.env.DF_EDGE==="1";
+const notes=direct&&!matrix&&process.env.DF_NOTES==='1';
+const timed=resident&&!matrix&&process.env.DF_TIMED==='1';
 async function endpoint(){
- const server=http.createServer((req,res)=>{res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({status:'ok',retcode:0,data:{online:true,good:true}}))});
+ const server=http.createServer(async(req,res)=>{
+ if(chatTest && req.url.startsWith('/?token='))res.setHeader('set-cookie','test=fixture; Path=/');
+ if(chatTest && req.url.startsWith('/api/') && req.method==='POST'){
+   let body='';req.setEncoding('utf8');
+   for await(const part of req)body+=part;
+   const {rpcId}=JSON.parse(body);
+   if(matrix||edge) rpc.push(JSON.parse(body));
+   res.writeHead(200,{'content-type':'application/json'});
+   res.end(JSON.stringify({type:'server-response',rpcId,result:{ok:true,value:{namespaces:[],presets:matrix||edge?[{id:'qq-chat-v2'}]:[],workspace:{workspaceId:'fixture-workspace'},sessionId:'fixture-session'}}}));
+   return;
+ }
+ if(watch&&req.url==='/get_qzone_feeds'){
+   assert.equal(req.headers.authorization,'Bearer test');
+   polls++;
+   const feeds=[{key:'baseline',uin:66666,html:'text'},{key:'advertisement-1',uin:88888}];
+   res.writeHead(200,{'content-type':'application/json'});
+   res.end(JSON.stringify({status:'ok',retcode:0,data:{feeds}}));return;
+ }
+ if(watch&&req.url==='/get_qzone_msg_detail'){
+   commentPages++;
+   res.writeHead(200,{'content-type':'application/json'});
+   res.end(JSON.stringify({status:'ok',retcode:0,data:{comments:[{comment_id:1,uin:88888,content:'历史评论'}]}}));return;
+ }
+ if(req.url==='/chat/completions'){
+   let payload='';for await(const chunk of req)payload+=chunk;
+   if(notes&&JSON.parse(payload).temperature===.3){
+     const body=JSON.parse(payload);
+     const content=body.response_format?JSON.stringify({topic:'测试话题',users:[{name:'私聊',traits:['友善','友善']},{name:'我',traits:['错误归属']}]}):'本地摘要测试';
+     res.writeHead(200,{'content-type':'application/json'});
+     res.end(JSON.stringify({choices:[{message:{content}}]}));return;
+   }
+   if(timed&&JSON.parse(payload).stream===false){
+     extracts++;
+     res.writeHead(200,{'content-type':'application/json'});
+     const fact={subject_qq:'66666',subject_name:'Fixture User',attr:'水果偏好',value:'喜欢黄桃',self_stated:true,confidence:.96};
+     const result=direct?{facts:[fact,fact,{...fact,subject_qq:'77777',subject_name:'Unverified',value:'喜欢香蕉'}],events:[{summary:'一起讨论了夏天的水果',confidence:.6}]}:{facts:[],events:[]};
+     res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(result)}}]}));
+     return;
+   }
+   assert.equal(JSON.parse(payload).stream,true);
+   if(matrix||direct)requests.push(JSON.parse(payload));
+   modelCalls++;
+   if(edge&&modelCalls===4)await delay(400);
+   if(edge&&modelCalls===6){res.writeHead(503);res.end('offline');return}
+   if(matrix && modelCalls===4) await delay(300);
+   if(matrix && modelCalls===5){ res.writeHead(503);res.end('fixture unavailable');return; }
+   res.writeHead(200,{'content-type':'text/event-stream'});
+   for(const content of ['收到第',modelCalls+'条'])res.write('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n');
+   res.end('data: [DONE]\n\n');
+   return;
+ }
+ if(req.url==='/send_private_msg'||req.url==='/send_group_msg'){
+   let body='';req.setEncoding('utf8');
+   for await(const part of req)body+=part;
+   record(JSON.parse(body));
+   await delay(35);
+ }
+ res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({status:'ok',retcode:0,data:{online:true,good:true}}))});
  server.listen(0,'127.0.0.1');await once(server,'listening');servers.push(server);
  const w=new WebSocketServer({server});servers.push(w);
  return {server,w,url:'http://127.0.0.1:'+server.address().port};
@@ -24,23 +107,103 @@ try{
  gateway.w.on('connection',s=>{
  s.on('message',raw=>{
  const q=JSON.parse(raw);if(q.action==='get_login_info')hits++;
+ if(stickers&&q.action==='fetch_custom_face_detail'){
+   return s.send(JSON.stringify({echo:q.echo,retcode:0,status:'ok',data:[{emoji_id:'face1',url:'https://invalid.invalid/img.png',desc:'fixture'}]}));
+ }
+ if(q.action==='send_custom_face'){
+   stickerOut.push(q.params);
+   return s.send(JSON.stringify({echo:q.echo,retcode:0,status:'ok',data:{message_id:5100}}));
+ }
+ if((matrix||direct)&&['send_group_msg','send_private_msg','send_msg'].includes(q.action)){
+   record(q.params);
+   if(direct)return setTimeout(()=>s.send(JSON.stringify({echo:q.echo,retcode:0,status:'ok',data:{message_id:outbox.length}})),35);
+ }
  s.send(JSON.stringify({echo:q.echo,retcode:0,status:'ok',data:{user_id:55555,nickname:'Fixture'}}));
  });
  s.send(JSON.stringify({post_type:'meta_event',meta_event_type:'heartbeat',status:{online:true,good:true}}));
  });
  const samples=[];
- for(const native of [false,true,true,false]){
- const cwd=path.join(root,String(samples.length));fs.mkdirSync(cwd);
+ for(const native of (chatTest?[true]:[false,true,true,false])){
+ const cwd=path.join(root,'隔离 4.6 '+String(samples.length));fs.mkdirSync(cwd);
  const source=path.join(resources,'qq-bridge');
- for(const f of ['scripts','src','package.json','roles','public','node_modules'])fs.cpSync(path.join(source,f),path.join(cwd,f),{recursive:true});
+ for(const f of ['scripts','src','package.json','roles','public','node_modules']){
+   // Older projects have no space-tools.js. Resolve it from the paired bundle only.
+   fs.cpSync(path.join(source,f),path.join(cwd,f),{recursive:true,
+     filter:file=>!(full && process.env.DF_PREVIOUS_FIXTURE && file===path.join(source,'src/space-tools.js'))});
+ }
+ if(full && process.env.DF_PREVIOUS_FIXTURE) {
+   // Only copy released code into the synthetic fixture, never config or state.
+   for(const name of ['src/bridge.js','src/native.js','public/console.html']){
+     fs.copyFileSync(path.join(process.env.DF_PREVIOUS_FIXTURE,'resources/qq-bridge',name),path.join(cwd,name));
+   }
+   assert.ok(!fs.existsSync(path.join(cwd,'src/space-tools.js')));
+   const priorHtml=fs.readFileSync(path.join(cwd,'public/console.html'),'utf8');
+   assert.ok(priorHtml.includes('modeRow') || (priorHtml.includes('metricReply') && !priorHtml.includes('refreshVisiblePage')));
+ }
+ if(full&&process.env.DF_LEGACY_LOADER==='1'){
+   // Older 1.x/4.1 projects can bind package metadata with an ESM import.
+   // Exercise the real worker snapshot as the static contract alone misses this.
+   const bridge=path.join(cwd,'src/bridge.js');
+   const original=fs.readFileSync(bridge,'utf8');
+   const legacy=original.replace("const BRIDGE_PACKAGE = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));",
+     "import bundledPackage from '../package.json' with {type:'json'};").replaceAll('BRIDGE_PACKAGE.','bundledPackage.');
+   assert.ok(legacy.includes('import bundledPackage')&&legacy.includes('bridgeVersion: bundledPackage.version'));
+   fs.writeFileSync(bridge,legacy);
+   const loader=path.join(cwd,'src/native.js');
+   fs.writeFileSync(loader,fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.6.0'","core.coreVersion() !== '4.1.0'"));
+ }
+ if(matrix){
+   if(!process.env.DF_PREVIOUS_FIXTURE)fs.appendFileSync(path.join(cwd,'src/bridge.js'),'\n// compatible local customization\n');
+   if(full)fs.writeFileSync(path.join(cwd,'src/dafiyu-core.node'),'old module must not be loaded');
+ }
  const tmp=http.createServer();tmp.listen(0,'127.0.0.1');await once(tmp,'listening');
  const consolePort=tmp.address().port;await new Promise(resolve=>tmp.close(resolve));
  const spare=http.createServer();spare.listen(0,'127.0.0.1');await once(spare,'listening');const relay=spare.address().port;await new Promise(resolve=>spare.close(resolve));
  const config={dsh:{baseUrl:'http://127.0.0.1:'+relay,authToken:'dummy'},snowluma:{wsUrl:gateway.url.replace('http','ws'),httpUrl:gateway.url,accessToken:'test',homeDir:cwd,followDiscoveredEndpoint:false},consolePort,consoleToken:'test-console-fixture-only',socialV2:{sticker:{enabled:false},memory:{enabled:false},growth:{enabled:false}},allowAllWhenEmpty:false};
+ if(chatTest){
+   fs.mkdirSync(path.join(cwd,'state'),{recursive:true});
+   config.ownerQQ=66666;
+   config.socialV2.memory={enabled:true,ingest:true,extract:false};
+   config.allow={private:[66666],groups:matrix||edge?[77777]:[]};
+   config.socialV2.autoSticker={enabled:false};
+   config.socialV2.imageGen={enabled:false};
+   config.socialV2.singing={enabled:false};
+   config.socialV2.fastPath={enabled:true,baseUrl:gateway.url,apiKey:'fixture-test-only',model:'loopback',stream:true};
+ }
+ if(stickers){
+   config.socialV2.sticker={enabled:true};
+   config.socialV2.autoSticker={enabled:true,probability:1};
+   fs.writeFileSync(path.join(cwd,'state/stickers.json'),JSON.stringify([{id:'face1',source:'qq',noteScope:'private:66666',localNote:'本地注释',useCount:2}]));
+ }
+ if(latency||soakSeconds){
+    Object.assign(config.socialV2.memory,{retrieval:true});
+    config.socialV2.summary={enabled:false};
+    config.socialV2.memoryDigest={enabled:false};
+ }
+ if(watch){
+   config.socialV2.qzone={watch:{enabled:true,intervalMs:30000,comments:true}};
+   config.socialV2.growth={enabled:true,dbPath:'state/growth-test.db'};
+   const {DatabaseSync}=await import('node:sqlite');
+   const growth=new DatabaseSync(path.join(cwd,'state/growth-test.db'));
+   try{growth.exec(fs.readFileSync(new URL('../src/bin/engine/growth_test.sql',import.meta.url),'utf8'))}finally{growth.close()}
+ }
+ if(resident)config.residentIdleSeconds=matrix?30:3;
+ if(edge){
+   config.socialV2.summary={enabled:false};
+   config.socialV2.memoryDigest={enabled:false};
+   config.socialV2.singing={enabled:true};
+   config.socialV2.voice={maxPerMinute:1};
+   fs.mkdirSync(path.join(cwd,'audio'));
+ }
+ if(notes)Object.assign(config.socialV2,{summary:{enabled:true,everyTurnsPrivate:2},memoryDigest:{enabled:true,everyTurns:2}});
+ if(direct&&timed)Object.assign(config.socialV2.memory,{retrieval:true,autoReview:{enabled:true,minConfidence:.7,maxPerDay:1}});
+ if(timed)Object.assign(config.socialV2.memory,{minBatchSize:2,intervalMs:5000,observeOnly:true});
  fs.writeFileSync(path.join(cwd,'config.json'),JSON.stringify(config));
+ const stopKey=randomUUID().replaceAll('-','');
  const begin=performance.now();const last=hits;
- const child=spawn(path.join(resources,'SnowLuma/node.exe'),['scripts/start-bridge.mjs'],{cwd,stdio:['ignore','pipe','pipe'],windowsHide:true,env:{
- SystemRoot:process.env.SystemRoot,PATH:process.env.SystemRoot+'\\System32',DSH_PROXY_TARGET:String(dsh.server.address().port),DSH_PROXY_PORT:String(relay),TEMP:cwd,TMP:cwd,APPDATA:cwd,LOCALAPPDATA:cwd,USERPROFILE:cwd,HOME:cwd,DSH_HOME:path.join(cwd,'dsh'),DAFIYU_NATIVE:native?'1':'0'
+ const hosted=native && process.env.DF_HOST==='1';
+ const child=spawn(path.join(resources,full?'dafiyu-chat.exe':hosted?'dafiyu-host.exe':'SnowLuma/node.exe'),[path.join(cwd,resident?'config.json':'scripts/start-bridge.mjs')],{cwd,stdio:['ignore','pipe','pipe'],windowsHide:true,env:{
+ DAFIYU_OWNER_TOOLS:edge?'1':'0',DAFIYU_DIRECT:direct?'1':'0',DAFIYU_CHAT_POLICY:policy,DAFIYU_RESIDENT:resident?'1':'0',SystemRoot:process.env.SystemRoot,PATH:process.env.SystemRoot+'\\System32',DSH_PROXY_TARGET:String(dsh.server.address().port),...(native?{DAFIYU_BRIDGE_STOP_KEY:stopKey}:{DSH_PROXY_PORT:String(relay)}),TEMP:cwd,TMP:cwd,APPDATA:cwd,LOCALAPPDATA:cwd,USERPROFILE:cwd,HOME:cwd,DSH_HOME:path.join(cwd,'dsh'),DAFIYU_NATIVE:native?'1':'0'
  }});
  const closed=once(child,'exit');
  let log='';for(const stream of [child.stdout,child.stderr])stream.on('data',b=>log=(log+b.toString()).slice(-1800));
@@ -54,14 +217,484 @@ try{
  }catch{}
  if(status&&hits>last)break;
  }
- assert.ok(status&&hits>last,'bridge readiness: '+log);
- assert.equal(status.nativeCore,native?'2.1.0':null);
+ assert.ok(status&&hits>last,'bridge readiness: '+child.exitCode+' '+log);
+ assert.equal(status.nativeCore,native?(baseline?'4.1.0':previous?'4.2.0':'4.6.0'):null);
+ if(full) assert.equal(status.fullEngine?.engine,resident?'rust-resident':'rust-full');
+ assert.equal(status.fastStats.queued,0);
+ assert.equal(status.fastStats.active,0);
+ assert.equal(status.fastTimings?.samples??0,0);
  const ready=Math.round(performance.now()-begin);
  await delay(700);
  const r=await fetch('http://127.0.0.1:'+relay+'/check',{signal:AbortSignal.timeout(1500)});assert.equal(r.status,200);
- const mem=JSON.parse(execFileSync('python',['-c','import json,psutil,sys,time; p=psutil.Process(int(sys.argv[1])); samples=[]\nfor i in range(6):\n tree=[p]+p.children(recursive=True); samples.append(sum(q.memory_info().private for q in tree)); time.sleep(.15)\nprint(json.dumps([round(sorted(samples)[3]/1048576,2),sum(q.num_threads() for q in tree),len(tree)]))',String(child.pid)],{windowsHide:true,encoding:'utf8'}));
- samples.push({native,readyMs:ready,privateMiB:mem[0],threads:mem[1],processes:mem[2]});
- }finally{if(child.exitCode===null)execFileSync('taskkill.exe',['/pid',String(child.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'});await closed}
+ // Keep the fixture gateway responsive during startup. A synchronous sampler blocks HTTP and WS.
+ const mem=JSON.parse(await new Promise((resolve,reject)=>execFile('python',['-c','import json,psutil,sys,time; p=psutil.Process(int(sys.argv[1])); samples=[]\nfor i in range(6):\n tree=[p]+p.children(recursive=True); samples.append(sum(q.memory_info().private for q in tree)); time.sleep(.15)\nprint(json.dumps([round(sorted(samples)[3]/1048576,2),sum(q.num_threads() for q in tree),len(tree),[q.name() for q in tree]]))',String(child.pid)],{windowsHide:true,encoding:'utf8'},(error,stdout)=>error?reject(error):resolve(stdout))));
+ const sample={native,readyMs:ready,privateMiB:mem[0],threads:mem[1],processes:mem[2],names:mem[3]};
+ if(hosted||resident)assert.equal(mem[3].filter(n=>n==="node.exe").length,resident&&!warm?0:1);
+ if(resident&&!baseline){
+   const snap=await (await fetch('http://127.0.0.1:'+consolePort+'/api/status',{headers:{'x-console-token':config.consoleToken}})).json();
+   assert.equal(snap.chatPolicy,warm||direct?policy:'eco');
+   assert.equal(snap.adapterStarts,warm?1:0);
+   assert.equal(snap.adapterReady,warm,JSON.stringify(snap));
+   sample.policy=snap.chatPolicy;
+   sample.prepared=snap.adapterReady;
+   sample.startupMs=snap.adapterStartupMs;
  }
+ if(chatTest){
+   const [socket]=gateway.w.clients;
+   if(resident){
+     for(const route of ['status','socialV2/activity']){
+       const dest='http://127.0.0.1:'+consolePort+'/api/'+route;
+       const r=await fetch(dest,{headers:{'x-console-token':'wrong'}});
+       assert.equal(r.status,403);assert.ok(!(await r.text()).includes('ownerQQ'));
+     }
+   }
+   if(stickers){
+      for(let i=0;i<50;i++){
+        const check=await (await fetch('http://127.0.0.1:'+consolePort+'/api/status',{headers:{'x-console-token':config.consoleToken}})).json();
+        if(check.stickerSynced===1)break;
+        await delay(100);
+      }
+      assert.ok(JSON.parse(fs.readFileSync(path.join(cwd,'state/stickers.json')))[0].url);
+   }
+   const beforeCold=performance.now();
+   for(const id of [101,102]){
+     const text='测试消息'+id;
+     socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',sub_type:'friend',message_id:id,user_id:66666,raw_message:text,font:0,message:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
+   }
+   for(let i=0;i<60;i++){
+     await delay(100);
+     status=await (await fetch('http://127.0.0.1:'+consolePort+'/api/status',{headers:{'x-console-token':config.consoleToken},signal:AbortSignal.timeout(1000)})).json();
+     if(status.fastStats.sent===2)break;
+   }
+   assert.equal(status.fastStats.sent,2,JSON.stringify(status)+' '+log+(resident&&!direct?fs.readFileSync(path.join(cwd,'state/bridge.log'),'utf8').slice(-580):''));
+   sample.firstReceiptMs=Math.round(receipts[0]-beforeCold);
+   sample.secondReceiptMs=Math.round(receipts[1]-beforeCold);
+   sample.firstPairMs=Math.round(performance.now()-beforeCold);
+   sample.warmPrivateMiB=Number(execFileSync('python',['-c','import psutil,sys;p=psutil.Process(int(sys.argv[1]));print(round(sum(x.memory_info().private for x in [p]+p.children(recursive=True))/1048576,2))',String(child.pid)],{windowsHide:true,encoding:'utf8'}));
+   if(direct){
+     assert.equal(status.adapterStarts,0,'ordinary text launched compatibility worker');
+     assert.equal(status.nativeSent,2);
+     sample.nativeSent=status.nativeSent;
+     const keys=['whitelist','sessions','pending','socialV2/states',...['state','recent','unread','my-recent','active-members'].map(x=>'socialV2/'+x+'?key=private%3A66666')];
+     for(const name of keys){
+       const get=token=>fetch('http://127.0.0.1:'+consolePort+'/api/'+name,{headers:{'x-console-token':token}});
+       assert.equal((await get('wrong')).status,403,name);
+       const good=await get(config.consoleToken);
+       assert.equal(good.status,200,name);
+       const data=await good.json();
+       if(name.startsWith('socialV2/recent'))assert.equal(data.messages.length,4);
+       if(name.startsWith('socialV2/my-recent')){assert.equal(data.messages.length,2);assert.ok(data.messages.every(m=>m.isSelf))}
+       if(name.startsWith('socialV2/active-members')){assert.equal(data.members.length,1);assert.equal(data.members[0].count,2)}
+       if(name==='whitelist')assert.equal(data.ownerQQ,66666);
+     }
+     sample.consoleRoutes=keys.length;
+     if(notes){
+        for(let i=0;i<60;i++){
+          const data=await (await fetch('http://127.0.0.1:'+consolePort+'/api/status',{headers:{'x-console-token':config.consoleToken}})).json();
+          if(data.nativeDigests===1&&data.nativeSummaries===1)break;
+          await delay(50);
+        }
+        const saved=JSON.parse(fs.readFileSync(path.join(cwd,'state/social-v2.json'))).conversations['private:66666'];
+        assert.equal(saved.summary,'本地摘要测试');assert.equal(saved.activeTopics[0].text,'测试话题');
+        assert.deepEqual(saved.memberImpressions['私聊'].traits,['友善']);assert.equal(saved.memberImpressions['我'],undefined);
+        sample.notes=true;
+     }
+   }
+   assert.equal(modelCalls,2);
+   assert.equal(outbox.length,2);
+   assert.deepEqual(outbox.map(m=>String(m.user_id)),['66666','66666']);
+   assert.deepEqual(outbox.map(m=>m.message[0].data.id),['101','102']);
+   assert.deepEqual(outbox.map(m=>m.message[1].data.text),['收到第1条','收到第2条']);
+   if(direct&&!matrix){
+     assert.ok(Number.isFinite(status.nativePrepareP95));
+     assert.ok(status.lastNativeReply.prepare>=status.lastNativeReply.memory);
+     sample.stages=status.lastNativeReply;
+     sample.prepareP95=status.nativePrepareP95;
+   }
+   assert.ok(status.fastTimings.gateway.meanMs>=30);
+   assert.ok(status.fastTimings.firstToken.meanMs>=0);
+   assert.ok(status.fastTimings.modelComplete.meanMs>=status.fastTimings.firstToken.meanMs);
+   assert.ok(!log.includes('missing timestamp'));
+   if(full){
+     assert.equal(status.fullEngine.counters.done,2);
+     assert.equal(status.fullEngine.replyLanes,0);
+     sample.engine=status.fullEngine;
+   }
+   if(resident&&!matrix){
+     const state=async()=> (await fetch('http://127.0.0.1:'+consolePort+'/api/status',{signal:AbortSignal.timeout(5000),headers:{'x-console-token':config.consoleToken}})).json();
+     if(policy==='performance'&&!direct){
+       await delay(3800);
+       const check=await state();
+       assert.ok(check.adapterRunning&&check.adapterReady);
+       assert.equal(check.adapterStarts,1);
+       assert.equal(check.adapterBusy,false);
+     }else{
+       for(let i=0;i<90&&(await state()).adapterRunning;i++)await delay(100);
+       assert.equal((await state()).adapterRunning,false,'not idle');
+       assert.equal(gateway.w.clients.size,1);
+       const pids=execFileSync('python',['-c','import psutil,sys;print([p.name() for p in psutil.Process(int(sys.argv[1])).children(recursive=True)])',String(child.pid)],{windowsHide:true,encoding:'utf8'});
+       assert.ok(!pids.includes('node.exe'));
+       sample.released=true;
+       const savedAgenda=JSON.parse(fs.readFileSync(path.join(cwd,'state/resident-timers.json'),'utf8'));
+       assert.ok(savedAgenda['private:66666']>Date.now(),'missing proactive deadline');
+       const activity=await (await fetch('http://127.0.0.1:'+consolePort+'/api/socialV2/activity',{headers:{'x-console-token':config.consoleToken}})).json();
+       assert.deepEqual(activity,{ok:true,paused:false});
+       assert.equal((await state()).adapterRunning,false);
+       if(stickers){
+          socket.send(JSON.stringify({post_type:'notice',notice_type:'friend_recall',user_id:66666,self_id:55555,message_id:101,time:Math.floor(Date.now()/1000)}));
+          await delay(4600);
+          const st=await state();
+          assert.equal(st.adapterStarts,0);assert.equal(st.nativeStickers,1);
+          assert.deepEqual(stickerOut,[{emoji_id:'face1',user_id:66666}]);
+          const [face]=JSON.parse(fs.readFileSync(path.join(cwd,'state/stickers.json')));
+          assert.equal(face.noteScope,'private:66666');assert.equal(face.useCount,3);assert.equal(face.localNote,'本地注释');
+          sample.stickerAcks=st.nativeStickers;
+       }
+       if(watch){
+          const heartbeat=setInterval(()=>socket.send(JSON.stringify({post_type:'meta_event',meta_event_type:'heartbeat',status:{online:true,good:true}})),6000);
+          try{
+            for(let i=0;i<205&&((await state()).feedPolls||0)<2;i++)await delay(500);
+            const current=await state();
+            assert.equal(current.feedPolls,2,JSON.stringify({polls,commentPages,failures:current.feedFailures}));
+            assert.equal(current.adapterStarts,0);
+            assert.equal(commentPages,1);
+            assert.equal(current.nativeGrowth,true);
+            assert.equal(current.growthChecks,1);
+            assert.equal(current.growthChanges,0);
+            sample.growthChecks=current.growthChecks;
+            assert.equal(outbox.length,2);
+            sample.polls=polls;sample.commentPages=commentPages;sample.idleStarts=current.adapterStarts;
+          }finally{clearInterval(heartbeat)}
+       }
+       if(timed){
+          assert.equal(extracts,0);
+          if(process.env.DF_CONFIG_GAP==='1'){
+             // Cross a scheduler deadline while simulating an incomplete config save.
+             fs.writeFileSync(path.join(cwd,'config.json'),'{');
+             await delay(5250);
+             assert.equal(child.exitCode,null);
+             assert.equal(gateway.w.clients.size,1);
+             sample.survivedConfigGap=true;
+          }
+          config.socialV2.memory.extract=true;
+          fs.writeFileSync(path.join(cwd,'config.json'),JSON.stringify(config));
+          for(let i=0;i<130&&!extracts;i++)await delay(100);
+          assert.equal(extracts,1,'missed extraction after idle release');
+          for(let i=0;i<85&&(await state()).adapterRunning;i++)await delay(100);
+          assert.equal((await state()).adapterRunning,false);
+          if(direct){
+            for(let i=0;i<40&&(await state()).nativeExtracted!==2;i++)await delay(80);
+            const inspect="import sqlite3,json,sys;db=sqlite3.connect(sys.argv[1]);print(json.dumps(db.execute('select status,subject_qq,kind,reason from memory_candidates order by id').fetchall()))";
+            const rows=JSON.parse(execFileSync('python',['-c',inspect,path.join(cwd,'state/memory.db')]));
+            assert.equal(rows.length,3,JSON.stringify(rows));
+            assert.deepEqual(rows.filter(x=>x[0]==='applied').map(x=>x[1]),['66666'],JSON.stringify(rows));
+            assert.equal(rows[1][1],null); sample.candidates=rows;
+          }
+          sample.timedExtracts=extracts;
+          assert.equal(JSON.parse(fs.readFileSync(path.join(cwd,'state/resident-timers.json'),'utf8'))['private:66666'],savedAgenda['private:66666'],'proactive deadline should survive a worker restart');
+       }
+       socket.send(JSON.stringify({self_id:55555,user_id:66666,message_id:102,message_type:'private',post_type:'message',raw_message:'重复投递'}));
+       await delay(200);
+       assert.equal((await state()).adapterRunning,false,'duplicate should not start worker');
+     }
+     const repeatAt=performance.now();
+     const text='唤醒第三条';
+     socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',sub_type:'friend',message_id:103,user_id:66666,raw_message:text,font:0,message:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
+     for(let i=0;i<60&&outbox.length!==3;i++)await delay(100);
+     sample.wakeMs=Math.round(receipts[2]-repeatAt);
+     if(notes){assert.match(JSON.stringify(requests[2]),/本地摘要测试/);assert.match(JSON.stringify(requests[2]),/测试话题/)}
+     if(!baseline)assert.equal((await state()).adapterStarts,direct?0:policy==='performance'?1:timed?3:2);
+     if(direct&&timed){assert.equal((await state()).nativeExtracted,2);assert.match(JSON.stringify(requests[2]),/喜欢黄桃/);assert.doesNotMatch(JSON.stringify(requests[2]),/喜欢香蕉/)}
+     await delay(360);assert.equal(outbox.length,3);assert.equal(modelCalls,3);
+     assert.equal(outbox.at(-1).message[0].data.id,'103');
+     if(direct&&process.env.DF_IDLE==='1'){
+        for(let i=0;i<230&&!(await state()).friendPollAt;i++)await delay(100);
+        const idle=await state();
+        assert.ok(idle.friendPollAt);assert.equal(idle.adapterStarts,0);
+        sample.idlePoll=true;
+     }
+     if(soakSeconds){
+       // Only the same synthetic, localhost-only test account as the short tests.
+       const report=path.resolve(process.env.DF_SOAK_LOG);
+       assert.ok(!fs.existsSync(report));
+       const started=Date.now(),end=started+soakSeconds*1000;
+       const heartbeat=setInterval(()=>{
+         if(socket.readyState===1)socket.send(JSON.stringify({post_type:'meta_event',meta_event_type:'heartbeat',status:{online:true,good:true}}));
+       },6000);
+       let next=started;
+       const emit=row=>fs.appendFileSync(report,JSON.stringify({at:new Date().toISOString(),elapsed:Math.floor((Date.now()-started)/1000),...row})+'\n');
+       try{
+         emit({phase:'started',pid:child.pid,seconds:soakSeconds});
+         while(Date.now()<end&&!fs.existsSync(report+'.stop')){
+           if(Date.now()>=next){
+             const id=104+soakCount,text='本地持续测试'+id;
+             const begin=performance.now();
+             socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',sub_type:'friend',message_id:id,user_id:66666,raw_message:text,message:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
+             for(let n=0;n<100&&outbox.length<4+soakCount;n++)await delay(100);
+             assert.equal(outbox.length,4+soakCount);
+             assert.equal(outbox.at(-1).message[0].data.id,String(id));
+             soakCount++;
+             const receipt=Math.round(performance.now()-begin);
+             const metrics=await state();
+             const privateMiB=Number(execFileSync('python',['-c','import psutil,sys;p=psutil.Process(int(sys.argv[1]));print(round(sum(x.memory_info().private for x in [p]+p.children(recursive=True))/1048576,2))',String(child.pid)],{windowsHide:true,encoding:'utf8'}));
+             emit({phase:'sample',soakCount,receipt,privateMiB,starts:metrics.adapterStarts,prepareP95:metrics.nativePrepareP95});
+             next=Date.now()+(soakSeconds<120?5000:300000);
+           }
+           assert.equal(child.exitCode,null);
+           await delay(Math.max(10,Math.min(5000,next-Date.now(),end-Date.now())));
+         }
+         sample.soakCount=soakCount;
+         sample.interrupted=fs.existsSync(report+'.stop');
+         await delay(500);
+         assert.equal(outbox.length,3+soakCount);
+       }catch(e){emit({phase:'failed'});throw e}
+       finally{clearInterval(heartbeat)}
+     }
+     if(latency){
+       for(let i=4;i<=50;i++){
+          const text='本地计时消息'+i;
+          socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',sub_type:'friend',message_id:100+i,user_id:66666,raw_message:text,message:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
+          for(let n=0;n<150&&outbox.length<i;n++)await delay(10);
+          assert.equal(outbox.length,i);
+          assert.equal(outbox.at(-1).message[0].data.id,String(100+i));
+       }
+       await delay(250);
+       const current=await state();
+       assert.equal(current.fastTimings.samples,50);
+       assert.equal(current.adapterStarts,0);
+       assert.equal(modelCalls,50);
+       sample.latency=current.fastTimings;
+       sample.prepare50=current.nativePrepareP95;
+       sample.last50=current.lastNativeReply;
+     }
+     if(edge){
+       const send=(id,text,group=0)=>socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:group?'group':'private',sub_type:group?'normal':'friend',group_id:group||undefined,message_id:id,user_id:66666,raw_message:text,sender:{user_id:66666,nickname:'Fixture User'},message:[{type:'text',data:{text}}]}));
+       const wait=async(fn,n=80)=>{
+         for(let i=0;i<n;i++){if(await fn())return;await delay(75)}
+         throw Error('edge failed '+JSON.stringify({modelCalls,out:outbox.slice(-1),workers:(await state()).adapterStarts,log}))
+       };
+       send(104,'取消本条');
+       await wait(()=>modelCalls===4);
+       socket.send(JSON.stringify({post_type:'notice',notice_type:'friend_recall',user_id:66666,self_id:55555,message_id:104,time:Math.floor(Date.now()/1000)}));
+       await delay(530);
+       assert.equal(outbox.length,3);
+       assert.ok(!fs.readFileSync(path.join(cwd,'state/social-v2.json'),'utf8').includes('取消本条'));
+       socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'group',sub_type:'normal',group_id:77777,message_id:105,user_id:66666,sender:{user_id:66666,nickname:'Fixture User'},message:[{type:'at',data:{qq:'55555'}},{type:'text',data:{text:'群内普通快通道'}}]}));
+       await wait(()=>outbox.length===4);
+       assert.equal(String(outbox.at(-1).group_id),'77777');
+       await delay(120);
+       send(106,'/点歌 测试曲目');
+       await wait(()=>outbox.length===5);
+       assert.match(outbox.at(-1).message[0].data.text,/唯一的完整曲名/);
+       send(107,'/点歌 测试曲目');
+       await wait(()=>outbox.length===6);
+       assert.match(outbox.at(-1).message[0].data.text,/上限/);
+       await wait(async()=> (await state()).nativeTools===2);
+       assert.equal(modelCalls,5);assert.equal((await state()).adapterStarts,0);
+       // Synthetic filenames only. Existing quota is exhausted. Resolving the
+       // selection may not bypass it, start a renderer, or contact the model.
+       for(const name of ['甲 - 示例.wav','乙 - 示例.wav'])fs.writeFileSync(path.join(cwd,'audio',name),'fixture');
+       send(115,'我想听你唱《示例》');
+       await wait(()=>outbox.length===7);
+       assert.match(outbox.at(-1).message[0].data.text,/选第一个/);
+       await wait(async()=> (await state()).nativeTools===3);
+       send(116,'就选第二个吧');
+       await wait(()=>outbox.length===8);
+       assert.match(outbox.at(-1).message[0].data.text,/上限/);
+       await wait(async()=> (await state()).nativeTools===4);
+       assert.equal(modelCalls,5);assert.equal((await state()).adapterStarts,0);
+       send(117,'我想听你唱《示例》');
+       await wait(async()=> (await state()).nativeTools===5);
+       send(118,'取消点歌');
+       await wait(async()=> (await state()).nativeTools===6);
+       assert.match(outbox.at(-1).message[0].data.text,/已取消/);
+       assert.equal(modelCalls,5);assert.equal((await state()).adapterStarts,0);
+       const restart=process.env.DF_RESTART==='1';
+       const localBridge=path.join(cwd,'src/bridge.js');
+       const stock=fs.readFileSync(localBridge,'utf8');
+       if(restart)fs.writeFileSync(localBridge,"throw new Error('fixture startup failure');\n"+stock);
+       send(108,'模拟模型故障');
+       if(restart){
+         await wait(async()=> (await state()).adapterInitFailures===1,150);
+         assert.equal(child.exitCode,null);assert.equal(gateway.w.clients.size,1);
+         fs.writeFileSync(localBridge,stock);
+         sample.adapterRecovered=true;
+       }
+       await wait(()=>rpc.some(x=>JSON.stringify(x).includes('模拟模型故障')),230);
+       assert.equal((await state()).adapterStarts,restart?2:1);assert.equal(modelCalls,6);assert.equal(outbox.length,10);
+       const totals=(await state()).fastStats;assert.equal(totals.sent,10);assert.equal(totals.failed,1);
+       sample.edge={recall:true,group:true,ownerTools:6,cancel:true,compatFallback:true};
+     }
+   }
+   if(matrix){
+     const url='http://127.0.0.1:'+consolePort+'/api/';
+     const api=async(route,body)=>{
+       const r=await fetch(url+route,{headers:{'x-console-token':config.consoleToken,'content-type':'application/json'},...(body?{method:'POST',body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(1500)});
+       assert.equal(r.status,200,route);return r.json();
+     };
+     const until=async(predicate,note,limit=90)=>{
+       for(let i=0;i<limit;i++){if(await predicate())return;await delay(60)}
+       throw Error(note+JSON.stringify([outbox.at(-1),(await api('status')).fullEngine])+' outbox='+outbox.length+' model='+modelCalls+' '+log)
+     };
+     const send=(id,text,user=66666,group=0,parts=[])=>socket.send(JSON.stringify({
+       time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',
+       message_type:group?'group':'private',sub_type:group?'normal':'friend',group_id:group||undefined,
+       user_id:user,message_id:id,raw_message:text,sender:{user_id:user,nickname:'Fixture User'},
+       message:[...parts,{type:'text',data:{text}}]
+     }));
+     const lastText=()=>outbox.at(-1)?.message?.at(-1)?.data?.text??'';
+     send(102,'重投');
+     send(103,'自己的消息',55555);
+     send(104,'不在白名单的群',88888,99990);
+     send(105,'/silent',88888,77777);
+     await until(()=>lastText().includes('仅管理员'),'command guard');
+     assert.equal(outbox.length,3);
+     send(106,'/status');
+     await until(()=>lastText().includes('白名单'),'owner status');
+     send(107,'你会画画吗？');
+     await until(()=>lastText().includes('画画'),'drawing intent');
+     assert.equal(modelCalls,2);
+     send(108,'群内普通快通道',88888,77777);
+     await until(()=>outbox.length===6,'group');
+     assert.equal(String(outbox.at(-1).group_id),'77777');
+     assert.equal(lastText(),'收到第3条');
+     await until(async()=> (await api('status')).fastStats.active===0,'group delivery');
+     send(109,'取消本条');
+     await until(()=>modelCalls===4,'cancel started');
+     socket.send(JSON.stringify({post_type:'notice',notice_type:'friend_recall',user_id:66666,self_id:55555,message_id:109,time:Math.floor(Date.now()/1000)}));
+     await until(async()=> (await api('status')).fastStats.active===0,'cancel end');
+     await delay(350);
+     assert.equal(outbox.length,6,'recalled message sent');
+     assert.equal((await api('socialV2/activity',{paused:true})).paused,true);
+     send(110,'暂停时保留媒体',66666,0,[{type:'image',data:{emoji_id:'42',sub_type:1,summary:'[表情:抱抱]'}}]);
+     await delay(250);
+     assert.equal(modelCalls,4);
+     assert.equal((await api('socialV2/activity',{paused:false})).paused,false);
+     send(111,'模拟模型故障');
+     await until(async()=> (await api('status')).fastStats.failed===1,'failed over');
+     await until(()=>(resident ? fs.readFileSync(path.join(cwd,'state/bridge.log'),'utf8'):log).includes('计划唤醒'),'wake scheduled');
+     assert.equal(outbox.length,6);
+     if(full){
+       const counters=(await api('status')).fullEngine.counters;
+       assert.equal(resident?(await api('status')).gatewayDuplicates:counters.duplicate,1);
+       assert.equal(counters.deny,1);
+       assert.equal(counters.denyCommand,1);
+       assert.equal(counters.status,1);
+       assert.equal(counters.bootstrap,1);
+     }
+     await until(()=>rpc.some(x=>JSON.stringify(x).includes('模拟模型故障')),'DSH prompt',220).catch(e=>{console.log(rpc.map(x=>Object.keys(x).join()+':'+(x.method||x.type)).slice(-15));throw e});
+     assert.ok(rpc.some(x=>JSON.stringify(x).includes('qq-chat-v2')));
+     send(112,'你会唱歌吗？');
+     await until(()=>lastText().includes('还不能发翻唱'),'natural song intent');
+     assert.equal(modelCalls,5);
+     send(113,'/quiet');
+     await until(()=>lastText().includes('已进入静默'),'owner quiet');
+     send(114,'静默时不应发送',88888,77777);
+     send(115,'/active');
+     await until(()=>lastText().includes('退出静默'),'owner active');
+     assert.equal(modelCalls,5);
+     const consolePage=await fetch(url.slice(0,-4),{headers:{'x-console-token':config.consoleToken}});
+     assert.equal(consolePage.status,200);
+     const html=await consolePage.text();
+     assert.match(html,/聊天与行为/);
+     assert.doesNotMatch(html,/modeRow|closedPreset|social-v1/);
+     for(const [route,method] of [['mode','POST'],['presets','GET'],['social','GET'],['social/state','POST'],['social/flush','POST']]){
+       const denied=await fetch(url+route,{method,headers:{'x-console-token':config.consoleToken,'content-type':'application/json'},body:method==='POST'?'{}':undefined});
+       assert.ok([404,405].includes(denied.status),route+' '+denied.status);
+     }
+     for(const endpoint of ['send/group','images/read','socialV2/config']){
+       const forbidden=await fetch(url+endpoint,{method:'POST',headers:{'x-console-token':config.consoleToken,'x-agent-call':'1','content-type':'application/json'},body:'{}'});
+       assert.equal(forbidden.status,403,endpoint);
+     }
+     const snapshot=await api('status');
+     assert.ok(!('mode' in snapshot) && !('closedAgentPreset' in snapshot));
+     if(full)sample.engine=snapshot.fullEngine;
+     assert.equal(outbox.length,9);
+     send(116,'切换请求被拒后正常私聊');
+     await until(()=>outbox.length===10,'private still active');
+     assert.equal(lastText(),'收到第6条');
+     send(117,'切换请求被拒后正常群聊',88888,77777);
+     await until(()=>outbox.length===11,'final receipts');
+     assert.equal(lastText(),'收到第7条');
+     assert.equal(String(outbox.at(-1).group_id),'77777');
+     sample.requests=requests;
+     sample.transcript=outbox.map(m=>[String(m.group_id??m.user_id),m.message.map(p=>[p.type,p.data.id??p.data.text])]);
+     sample.matrix={routes:1,dsh:true,outbox:outbox.length,modelCalls,recall:true,paused:true,fallback:true};
+   }
+   sample.fastStats=status.fastStats;
+   sample.timings=status.fastTimings;
+ }
+ if(resident){
+   const addon=require(path.join(source,'src/dafiyu-core.node'));
+   assert.equal(await addon.requestBridgeStop(child.pid,stopKey.replace(/^./,v=>v==='0'?'1':'0')),false);
+   const beginStop=performance.now();
+   assert.ok(await addon.requestBridgeStop(child.pid,stopKey));
+   assert.equal((await Promise.race([closed,delay(8500,[-1],{ref:false})]))[0],0);
+   sample.cooperativeStopMs=Math.round(performance.now()-beginStop);
+   assert.ok(!fs.existsSync(path.join(cwd,'state/bridge.lock')));
+   const {DatabaseSync}=await import('node:sqlite');
+   const db=new DatabaseSync(path.join(cwd,'state/memory.db'),{readOnly:true});
+   try{
+   sample.memoryRows=db.prepare('SELECT conv_key,seq,text,media_note,is_owner,sender_qq FROM messages ORDER BY id').all();
+   assert.equal(sample.memoryRows.length,latency?50:edge?12:matrix?10:3+soakCount);
+   if(matrix)assert.deepEqual(sample.memoryRows.slice(-2).map(r=>r.text),['切换请求被拒后正常私聊','切换请求被拒后正常群聊']);
+   if(edge)assert.deepEqual(sample.memoryRows.slice(-5).map(r=>r.text),['我想听你唱《示例》','就选第二个吧','我想听你唱《示例》','取消点歌','模拟模型故障']);
+   if(timed)assert.equal(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE extracted=1').get().n,2);
+   }finally{db.close()}
+ }else if(native){
+   // Use the shipped controller, against the synthetic instance only. No real user state.
+   const main=path.join(resources,'compat/src/main');
+   const {createController}=require(path.join(main,'control.js'));
+   const {listProcessDetails}=require(path.join(main,'proc.js'));
+   const addon=require(path.join(source,'src/dafiyu-core.node'));
+   const pid=Number(fs.readFileSync(path.join(cwd,'state/bridge.lock'),'utf8').trim());
+   const procs=await listProcessDetails({pids:[child.pid,pid]});
+   const record=procs.find(t=>t.pid===child.pid);
+   assert.equal(procs.find(t=>t.pid===pid)?.parentPid,child.pid);
+   assert.equal(await addon.requestBridgeStop(pid,stopKey.replace(/^./,v=>v==='0'?'1':'0')),false);
+   assert.equal(child.exitCode,null);
+   process.env.DF_HOME=path.join(cwd,'desktop-test');
+   const stateDir=path.join(process.env.DF_HOME,'state');
+   fs.mkdirSync(stateDir,{recursive:true});
+   const save=(name,v)=>fs.writeFileSync(path.join(stateDir,name),JSON.stringify(v));
+   save('services.json',{services:{bridge:record}});
+   save('bridge-stop.json',{pid:record.pid,startMs:record.startMs,key:stopKey});
+   const controller=createController({stateDir,getSettings:()=>({repoRoot:cwd,snowlumaRoot:cwd,
+     controlEnabled:true,dshExe:'fixture'}),backupRoots:[]});
+   fs.appendFileSync(path.join(cwd,'state/qq-activity.log'),'recent activity');
+   const denied=await controller.stop('bridge');
+   assert.ok(denied.needsConfirm && child.exitCode===null);
+   const startStop=performance.now();
+   const stopped=await controller.stop('bridge',{confirmBusy:true});
+   assert.ok(stopped.ok && !stopped.forced,JSON.stringify(stopped));
+   assert.equal((await closed)[0],0);
+   if(chatTest){
+     const {DatabaseSync}=await import('node:sqlite');
+     const data=new DatabaseSync(path.join(cwd,'state/memory.db'),{readOnly:true});
+     try{
+       assert.equal(data.prepare('SELECT count(*) n FROM messages WHERE sent_at>1700000000000').get().n,matrix?10:2);
+       if(matrix)sample.memoryRows=data.prepare('SELECT conv_key,seq,text,media_note,is_owner,sender_qq FROM messages ORDER BY id').all();
+     }finally{data.close()}
+   }
+   if(matrix){
+     const state=fs.readFileSync(path.join(cwd,'state/social-v2.json'),'utf8');
+     assert.ok(state.includes('该消息已被撤回')&&!state.includes('取消本条'));
+     assert.ok(state.includes('抱抱')&&state.includes('暂停时保留媒体'));
+   }
+   assert.ok(!fs.existsSync(path.join(cwd,'state/bridge.lock')));
+   for(const file of ['sessions.json','social-v2.json']){
+     assert.ok(JSON.parse(fs.readFileSync(path.join(cwd,'state',file),'utf8')));
+   }
+   assert.equal(JSON.parse(fs.readFileSync(path.join(stateDir,'control-intent.json'))).services.bridge.intent,'stopped-by-user');
+   sample.cooperativeStopMs=Math.round(performance.now()-startStop);
+ }
+ if(soakSeconds)fs.appendFileSync(process.env.DF_SOAK_LOG,JSON.stringify({at:new Date().toISOString(),phase:sample.interrupted?'stopped':'complete',soakCount,rows:sample.memoryRows.length,stopMs:sample.cooperativeStopMs})+'\n');
+ samples.push(sample);
+ }catch(e){
+ if(resident)for(const name of ['text-engine','bridge'])try{console.error(fs.readFileSync(path.join(cwd,'state/'+name+'.log'),'utf8').slice(-580))}catch{}
+ throw e
+ }finally{await Promise.race([closed,delay(160,null,{ref:false})]);if(child.exitCode===null&&child.signalCode===null)execFileSync('taskkill.exe',['/pid',String(child.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'});await closed}
+ }
+ if(soakSeconds)for(const s of samples)delete s.memoryRows;
  console.log(JSON.stringify(samples,null,2));
 }finally{for(const s of servers){if(s.clients)for(const c of s.clients)c.terminate();s.close()}fs.rmSync(root,{recursive:true,force:true,maxRetries:3})}

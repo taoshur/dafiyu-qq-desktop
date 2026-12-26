@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const node = process.execPath;
+const stopKey = process.env.DAFIYU_BRIDGE_STOP_KEY;
+delete process.env.DAFIYU_BRIDGE_STOP_KEY;
 const env = { ...process.env };
 
 // Best-effort ACL tightening; never blocks startup (same contract as start.bat).
@@ -33,12 +35,14 @@ function stopChild(child) {
 function shutdown(code) {
   if (stopping) return;
   stopping = true;
+  if (code === 0 && children.size === 0) return process.exit(0);
   for (const child of children) stopChild(child);
   setTimeout(() => process.exit(code), 300);
 }
 
 function supervise(label, script, { onExit, restartMs }) {
-  const child = spawn(node, [script], { cwd: root, stdio: 'inherit', windowsHide: true, env });
+  const childEnv = label === 'qq-bridge' && stopKey ? { ...env, DAFIYU_BRIDGE_STOP_KEY: stopKey } : env;
+  const child = spawn(node, [script], { cwd: root, stdio: 'inherit', windowsHide: true, env: childEnv });
   children.add(child);
   child.on('error', (error) => {
     console.error(`[start] ${label} failed to spawn: ${error.message}`);
@@ -61,6 +65,10 @@ function startBridge() {
   supervise('qq-bridge', path.join(root, 'src', 'bridge.js'), {
     restartMs: 5000,
     onExit(code, detail) {
+      if (code === 23 && stopKey) {
+        shutdown(0);
+        return;
+      }
       if (code === 2) {
         console.error(`[start] another bridge instance is already running (${detail}); exiting.`);
         shutdown(2);

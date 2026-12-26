@@ -29,11 +29,11 @@ QQ messages ──► SnowLuma (OneBot v11 WS) ──► qq-bridge ──► DSH
 ## Features
 
 - Bridges QQ group/private messages to DSH agent sessions.
-- Social simulation mode ("simulated group friend") with idle/active/probing/exiting states.
+- One chat pipeline with per-conversation wake rules, read tracking and pause controls.
 - Space-based message splitting for more natural multi-message replies.
 - Whitelist/blacklist access control, fail-closed by default.
 - Sensitive text audit prevents paths/credentials from being sent to QQ.
-- MCP tools for reading group history/members, sending messages, replying with quotes, and (in `reserved2`) full simulated-group-friend tooling.
+- Scoped tools for reading and sending messages within authorized conversations.
 - Slang/network-expression learning with human confirmation.
 - Lightweight memory system for active topics, pending thoughts and member impressions.
 - Sticker library integration with AI-friendly sticker usage.
@@ -80,7 +80,7 @@ Or double-click `start.bat` on Windows (guard mode with auto-restart).
 
 ## DSH Setup on Another Device
 
-The bridge and console can run without extra DSH setup, but the two DSH chat presets (`qq-chat` and `qq-chat-v2`) and the MCP servers must be installed into DSH once per machine:
+Install the chat preset and its MCP tools in the DSH profile.
 
 ```bash
 node scripts/setup-dsh.mjs
@@ -88,10 +88,9 @@ node scripts/setup-dsh.mjs
 
 This installs:
 
-- the `qq-agent-presets` bundle, which generates the two `@deepseek-ai/dsh-agent-preset` rows (`qq-chat`, `qq-chat-v2`) plus the shared `qq-tool-restrict` safety guard
+- The qq-agent-presets bundle and its qq-chat-v2 preset.
 - MCP entries in `~/.dsh/profiles/web/cordis.patch.yml`
-- `qq-mode-console` and `qq-agent-presets` in the profile `package.json` (`bundles` + `link:` dependencies)
-- Default DSH mode set to `reserved2` (second-generation simulation), with a local `state/mode.json` fallback
+- Registration of qq-agent-presets in the profile.
 
 Then restart DSH. See [docs/guides/DSH_SETUP.md](docs/guides/DSH_SETUP.md) for details.
 
@@ -116,9 +115,8 @@ qq-bridge/
     research/           # investigation notes
     audits/             # review / optimisation reports
     legacy/             # archived docs that were superseded
-  dsh/agent-presets/    # qq-chat / qq-chat-v2 DSH agent preset templates
-  plugins/qq-agent-presets  # DSH bundle: generates the qq-chat / qq-chat-v2 preset patch rows + the shared tool guard
-  plugins/qq-mode-console  # DSH plugin: exposes the qq-mode settings namespace (host half only; no UI card yet)
+dsh/agent-presets/    # qq-chat-v2 preset
+plugins/qq-agent-presets  # DSH preset bundle
   src/                  # bridge core and MCP servers
   public/
     console.html        # local web console

@@ -1,3 +1,32 @@
+function profileStartupNotice() {
+  const job=state.info?.profileStartup;
+  if(job?.state==='blocked')return `<section class="notice" role="alert"><strong>自动迁移已暂停，仍使用原项目</strong><p>${esc(job.reason)}</p><p>本次已暂停自动启动与恢复。处理后退出并重新打开管理器即可重试，也可在设置里核对组件路径。</p></section>`;
+  if(job?.state==='copied' && state.settings?.repoRoot===job.destination)return `<section class="notice" role="status"><strong>1.x 数据与设置已迁移</strong><p>已复制 ${Number(job.files)} 个数据文件，校验 ${Number(job.databases)} 个数据库。原项目已保留，可在设置中切回。登录状态请在服务页核对。</p></section>`;
+  return '';
+}
+function bridgeDiagnostics(engine) {
+  if(!engine?.nativeDispatch)return '';
+  const n=v=>Number.isSafeInteger(v)&&v>=0?v:0;
+  const ms=v=>Number.isFinite(v)&&v>=0?n(v)+' ms':'—';
+  const t=engine.lastNativeReply;
+  const trigger=({growth:'成长评估',resume:'定时唤醒',friends:'好友请求',memory:'记忆任务',message:'消息处理',feedItems:'空间互动',feeds:'动态检查',console:'控制台',maintenance:'后台整理'})[engine.adapterTrigger];
+  const state=engine.adapterRunning?(engine.adapterReady?'工作中':'启动中'):'已释放';
+  const uptime=n(engine.uptimeSec);
+  const info=[
+    ['Rust 桥接',esc(engine.nativeCore||'运行中'),Math.floor(uptime/3600)+' 小时 '+Math.floor(uptime/60)%60+' 分钟'],
+    ['兼容组件',state,engine.adapterRunning?(esc(trigger||'后台任务')+' · '+n(engine.adapterSec)+' 秒'):'本次启动 '+n(engine.adapterStarts)+' 次'],
+    ['消息准备 P95',ms(engine.nativePrepareP95),'待处理 '+n(engine.queuedWork)+' 项'],
+    ['最近原生回复',ms(t?.total),t?'记忆 '+ms(t.memory)+' · 网关 '+ms(t.gateway):'等待首条回执'],
+    ['记忆提取',engine.extracting?'处理中':n(engine.nativeExtracted)+' 条',engine.extractAttempts?'重试计数 '+n(engine.extractAttempts):'本次运行累计']
+  ];
+  const warnings=[];
+  if(n(engine.feedSaveFailures))warnings.push('有 '+n(engine.feedSaveFailures)+' 次空间进度保存失败，已跳过对应提醒');
+  if(n(engine.feedFailures))warnings.push('空间检查连续失败 '+n(engine.feedFailures)+' 次');
+  return `<section class="card bridge-diagnostics" aria-label="桥接运行情况">
+    <div class="bridge-readings">${info.map(([name,value,desc])=>`<div><span>${name}</span><strong>${value}</strong><small>${desc}</small></div>`).join('')}</div>
+    ${warnings.length?`<p role="status">${warnings.join('。')}</p>`:''}
+  </section>`;
+}
 function overview(snapshot) {
   const services = snapshot.services || [];
   const qq = snapshot.qq;
@@ -18,6 +47,7 @@ function overview(snapshot) {
   const showSetup = !onboardingDismissed() && !(setup?.webuiInitialized && setup?.bridgeTokenReady);
 
   return `
+    ${profileStartupNotice()}
     <section class="overview-banner ${qqReady ? 'is-ok' : 'is-warn'}" aria-label="QQ 状态">
       <div>
         <h3><i class="dot ${qqReady ? 'ok' : 'warn'}" aria-hidden="true"></i>${esc(qq?.label || 'QQ 连接待确认')}</h3>
@@ -28,6 +58,7 @@ function overview(snapshot) {
     <section class="overview-services" data-guide-target="overview-status" aria-label="服务状态">
       ${services.map(serviceCard).join('')}
     </section>
+    ${bridgeDiagnostics(snapshot.residentEngine)}
     ${showSetup ? `<div class="newbie-bar">
       <span class="newbie-label">首次设置</span>
       <button class="btn" data-open-page="setup" type="button">打开设置向导</button>
@@ -293,6 +324,7 @@ function renderWizard() {
 }
 
 function onboardingDismissed() {
+  if (state.settings?.profileMigrationV1 || state.info?.profileStartup || state.info?.safeMode) return true;
   if (state.settings?.onboardingDismissed) return true;
   try { return localStorage.getItem('dafiyu.onboarding.dismissed.v1') === '1'; }
   catch { return false; }

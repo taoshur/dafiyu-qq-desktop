@@ -8,6 +8,8 @@ const write=(file,val)=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.wr
 const read=f=>fs.readFileSync(f,'utf8');
 const home=path.join(tmp,'desktop'),root=path.join(tmp,'旧 桥接'),snow=path.join(tmp,'已有雪'),source=path.join(res,'qq-bridge');
 const config=path.join(home,'config/config.json');
+const legacy=process.env.DF_OLD_BRIDGE;
+const sourceText=legacy?read(path.join(legacy,'src/bridge.js')):'// local fixture';
 const pair={repoRoot:root,snowlumaRoot:snow,dshExe:path.join(tmp,'DeepSeek Harness.exe')};
 let worker,db;
 async function run(){
@@ -15,8 +17,8 @@ async function run(){
  write(config,{...pair,ownerTitle:'测试用户',controlEnabled:false,unknownField:15});
  write(pair.dshExe,'');
  for(const f of ['node.exe','index.mjs','config/webui.json','data/test'])write(path.join(snow,f),'mock login data');
- write(path.join(root,'src/bridge.js'),'// local fixture');
- write(path.join(root,'package.json'),{name:'qq-bridge',version:'0.2.0-r4-custom.9'});
+ write(path.join(root,'src/bridge.js'),sourceText);
+ write(path.join(root,'package.json'),legacy?read(path.join(legacy,'package.json')):{name:'qq-bridge',version:'0.2.0-r4-custom.9'});
  const cfg={consolePort:49147,dsh:{baseUrl:'http://127.0.0.1:49148'},socialV2:{memory:{dbPath:'state/custom.db'}}};
  write(path.join(root,'config.json'),cfg);
  write(path.join(root,'roles/local.md'),'private fixture');
@@ -58,7 +60,7 @@ async function run(){
  assert.equal(result.settings.snowlumaRoot,snow);
  assert.equal(result.settings.dshExe,pair.dshExe);
  await assert.rejects(call('migration:apply',{action:'reuse',id:view.id}));
- assert.equal(read(path.join(root,'src/bridge.js')),'// local fixture');
+ assert.equal(read(path.join(root,'src/bridge.js'))===sourceText,true);
  assert.equal(read(path.join(root,'roles/local.md')),'private fixture');
  assert.deepEqual(JSON.parse(read(path.join(root,'config.json'))),cfg);
  assert.equal(read(path.join(root,'state/test')),'initial');

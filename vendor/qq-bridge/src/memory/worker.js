@@ -4,6 +4,18 @@
  */
 import { selectBatch, buildExtractPrompt, validateExtraction, writeExtraction, noteStats, pendingStats, ensureExtractSchema, applyCandidate } from './extractor.js';
 
+import crypto from 'node:crypto';
+const approvalCore = null;
+
+async function nextMemoryBatch(db,cfg,file){
+  if(!file)return selectBatch(db,cfg);
+  const batch=await approvalCore.extractWindow(file,cfg.batchSize,cfg.contextSize);
+  if(!batch)return null;
+  const {convKey,rows}=batch;
+  const hash=[convKey,rows[0].msg_key,rows.at(-1).msg_key,rows.length].join('|');
+  const batchKey=crypto.createHash('sha1').update(hash).digest('hex').slice(0,20);
+  return {...batch,batchKey,traceId:'extract-'+batchKey,ids:rows.map(r=>r.id)};
+}
 const DEFAULTS = {
   batchSize: 30,
   minBatchSize: 8,
@@ -75,15 +87,28 @@ function autoReviewSafeFacts({ db, cfg, batch = null, log }) {
   const configuredMax = Number(review.maxPerDay);
   const limited = Number.isFinite(configuredMax) && configuredMax > 0;
   const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+  const file = approvalCore?.reviewPending && !db.isTransaction && db.location?.();
+  if (file && file !== ':memory:') {
+    let result;
+    try {
+      result = approvalCore.reviewPending(file, String(batch?.batchKey || ''), minConfidence,
+      limited ? Math.max(1, Math.min(4294967295, Math.floor(configuredMax))) : 0, dayStart.getTime(), Date.now());
+    } catch {
+      log('[memory-auto-review] 自动审核暂不可用，本批保留待审');
+      return 0;
+    }
+    if (result.applied || result.failed) log('[memory-auto-review] Rust 已采纳 ' + result.applied + ' 条，失败保留待审 ' + result.failed + ' 条');
+    return result.applied;
+  }
   const used = limited
     ? Number(db.prepare("SELECT COUNT(*) c FROM memory_candidates WHERE status='applied' AND reason LIKE 'auto-review%' AND created_at>=?").get(dayStart.getTime())?.c || 0)
     : 0;
   let remaining = limited ? Math.max(0, configuredMax - used) : Infinity;
   if (remaining <= 0) return 0;
   const rows = batch
-    ? db.prepare(`SELECT id, kind, status, confidence, scope, conv_key, batch_key, quality, reason, source_type, evidence_count, self_stated
+    ? db.prepare(`SELECT id, kind, subject_qq, subject_name, status, confidence, scope, conv_key, batch_key, quality, reason, source_type, evidence_count, self_stated
       FROM memory_candidates WHERE batch_key=? AND status='pending' AND kind IN ('fact','event') ORDER BY id ASC`).all(batch.batchKey)
-    : db.prepare(`SELECT id, kind, status, confidence, scope, conv_key, batch_key, quality, reason, source_type, evidence_count, self_stated
+    : db.prepare(`SELECT id, kind, subject_qq, subject_name, status, confidence, scope, conv_key, batch_key, quality, reason, source_type, evidence_count, self_stated
       FROM memory_candidates WHERE status='pending' AND kind IN ('fact','event') ORDER BY id ASC LIMIT 200`).all();
   let applied = 0;
   for (const row of rows) {
@@ -95,6 +120,11 @@ function autoReviewSafeFacts({ db, cfg, batch = null, log }) {
     if (!conv.startsWith('private:') && !conv.startsWith('group:')) continue;
     if (String(row.scope || '') === 'global') continue;
     if (String(row.source_type || '') !== 'auto') continue;
+    // Never infer a group member from another chat or pick between namesakes.
+    if (row.kind === 'fact' && !row.subject_qq) {
+      if (!row.subject_name || db.prepare('SELECT COUNT(DISTINCT qq) AS n FROM aliases WHERE name=? AND conv_key=?')
+          .get(row.subject_name, conv).n !== 1) continue;
+    }
     const sourceCount = Number(db.prepare('SELECT COUNT(*) c FROM messages WHERE batch_key=?').get(row.batch_key)?.c || 0);
     if (!sourceCount) continue;
     const confidence = effectiveConfidence(row, sourceCount);
@@ -120,7 +150,10 @@ export async function runExtractionCycle({ db, callModel, config = {}, log = () 
     log(`[memory-extract] 积压 ${pend.pending} 条，继续分批消费（提示上限 ${cfg.maxQueue}）`);
   }
 
-  const batch = selectBatch(db, { batchSize: cfg.batchSize, maxQueue: cfg.maxQueue, contextSize: cfg.contextSize });
+  const file=approvalCore?.extractWindow && !db.isTransaction && db.location?.();
+  const nativeFile=file && file!==':memory:' && [cfg.batchSize,cfg.contextSize,cfg.maxAttempts].every(n=>Number.isInteger(n)&&n>=0&&n<=1000)
+    && cfg.batchSize && cfg.maxAttempts ? file : null;
+  const batch=await nextMemoryBatch(db,cfg,nativeFile);
   if (!batch || batch.overflow) return { skipped: 'no-batch' };
 
   const prompt = buildExtractPrompt(batch, { convKey: batch.convKey });
@@ -141,6 +174,13 @@ export async function runExtractionCycle({ db, callModel, config = {}, log = () 
   } catch (error) {
     // 失败：消息保持未抽取，记一次错误；批次状态落库便于观察
     const key = batch.batchKey;
+    if(nativeFile){
+      const reason=String(error?.message ?? error).slice(0,300);
+      const attempts=await approvalCore.extractionFailure(nativeFile,key,batch.convKey,batch.ids,reason,cfg.maxAttempts,Date.now());
+      log('[memory-extract] 提取失败 '+attempts+' 次'+(attempts>=cfg.maxAttempts?'，本批已转入死信':'，稍后重试'));
+      noteStats(db,{batches:1,messages:batch.rows.length,errors:1});
+      return {error:reason.slice(0,200),attempts};
+    }
     db.prepare(`INSERT INTO extraction_batches(batch_key, conv_key, from_seq, to_seq, status, attempts, last_error, created_at, updated_at)
       VALUES(?,?,?,?, 'failed', 1, ?, ?, ?)
       ON CONFLICT(batch_key) DO UPDATE SET attempts=attempts+1, last_error=excluded.last_error, updated_at=excluded.updated_at`)

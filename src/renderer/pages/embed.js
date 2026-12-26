@@ -5,6 +5,7 @@ function embedPage(snapshot) {
   const bridge = snapshot.services?.find((item) => item.id === 'bridge');
   const target = service === 'snowluma' ? snow : bridge;
   const info = e.result;
+  const port = Number(info?.port ?? snapshot.ports?.console) || 3100;
   const stateText = target?.state === 'running' ? '在线' : target?.state === 'starting' ? '启动中' : '未运行';
   const stateCls = target?.state === 'running' ? 'ok' : target?.state === 'starting' ? 'warn' : 'bad';
   return `
@@ -15,7 +16,7 @@ function embedPage(snapshot) {
         <button class="seg-btn ${service === 'bridge' ? 'is-active' : ''}" data-embed-service="bridge" type="button">qq-bridge 控制台</button>
       </div>
       <button class="btn" id="embed-reload" type="button" ${e.busy ? 'disabled' : ''}>重新加载</button>
-      <span class="backup-hint">${service === 'snowluma' ? '端口 5099；QQ 登录后 3000/3001 才会就绪' : '端口 3100；控制台令牌由主进程注入，不显示在 URL'}</span>
+      <span class="backup-hint">${service === 'snowluma' ? '端口 5099；QQ 登录后 3000/3001 才会就绪' : '端口 ' + port + '，控制台令牌由主进程注入，不显示在 URL'}</span>
     </div>
     <section class="card panel embed-card">
       <div class="section-title">

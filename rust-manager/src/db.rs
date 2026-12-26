@@ -103,23 +103,30 @@ fn status(file: &Path, test: &Path, mode: &str, cfg: &Value, full: bool) -> Valu
             "SELECT COUNT(*) FROM events"
         };
         out["counts"] = json!({"facts":count("SELECT COUNT(*) FROM facts WHERE status='active'")?,"events":count(event)?,"messages":count("SELECT COUNT(*) FROM messages")?,"pending":count("SELECT COUNT(*) FROM memory_candidates WHERE status='pending'")?,"applied":count("SELECT COUNT(*) FROM memory_candidates WHERE status='applied'")?});
-        for (k, q) in [
-            ("activeTraits", "traits WHERE status='active'"),
-            ("candidateTraits", "traits WHERE status='candidate'"),
-            (
-                "pendingCandidates",
-                "growth_candidates WHERE status='pending'",
-            ),
-        ] {
-            out["growth"][k] =
-                json!(count(&format!("SELECT COUNT(*) FROM {q}")).unwrap_or_default());
+        if full && cols(&db, "messages").contains("extracted") {
+            out["extraction"]=db.query_row(
+                "SELECT COUNT(*) FILTER(WHERE extracted=0),COUNT(*) FILTER(WHERE extracted=1),COUNT(*) FILTER(WHERE extracted=2) FROM messages",
+                [],|r| Ok(json!({"pending":r.get::<_,i64>(0)?,"done":r.get::<_,i64>(1)?,"failed":r.get::<_,i64>(2)?})))?;
         }
-        out["stats"] = json!(rows(
-            &db,
-            "SELECT * FROM extract_stats ORDER BY day DESC LIMIT 7",
-            &[]
-        )
-        .unwrap_or_default());
+        if full {
+            for (k, q) in [
+                ("activeTraits", "traits WHERE status='active'"),
+                ("candidateTraits", "traits WHERE status='candidate'"),
+                (
+                    "pendingCandidates",
+                    "growth_candidates WHERE status='pending'",
+                ),
+            ] {
+                out["growth"][k] =
+                    json!(count(&format!("SELECT COUNT(*) FROM {q}")).unwrap_or_default());
+            }
+            out["stats"] = json!(rows(
+                &db,
+                "SELECT * FROM extract_stats ORDER BY day DESC LIMIT 7",
+                &[]
+            )
+            .unwrap_or_default());
+        }
         out["failures"]=json!(rows(&db,"SELECT batch_key,conv_key,status,attempts,last_error,updated_at FROM extraction_batches WHERE status='failed' ORDER BY updated_at DESC LIMIT 8",&[]).unwrap_or_default());
         if full {
             out["integrity"] =
@@ -324,4 +331,94 @@ pub fn memory(home: &Path, repo: &Path, ch: &str, p: &Value) -> Result<Value> {
     let db = open(&file)?;
     db.execute_batch("BEGIN")?;
     search(&db, p, kind, single)
+}
+
+pub fn retry_dead(home: &Path, repo: &Path, p: &Value) -> Result<Value> {
+    ensure!(p["confirm"] == true, "重试死信需要显式确认");
+    let key = txt(&p["batchKey"]);
+    ensure!(!key.trim().is_empty(), "batchKey 为空");
+    let file = match p["mode"].as_str() {
+        Some("test") => home.join("state/memory-test.db"),
+        Some("prod") | None => location(repo),
+        _ => anyhow::bail!("记忆库模式无效"),
+    };
+    let mut db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::from_secs(8))?;
+    db.execute_batch("PRAGMA trusted_schema=OFF")?;
+    let n = reset_batch(&mut db, key)?;
+    Ok(json!({"ok":true,"batchKey":key,"messages":n}))
+}
+fn reset_batch(db: &mut Connection, key: &str) -> Result<usize> {
+    use rusqlite::OptionalExtension;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let raw: String = tx
+        .query_row(
+            "SELECT message_ids FROM extract_dead_letters WHERE batch_key=?",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?
+        .context("死信批次不存在或已重试")?;
+    let ids: Vec<Value> = serde_json::from_str(&raw)?;
+    ensure!(!ids.is_empty(), "死信批次没有消息，已保留");
+    let mut keys = HashSet::new();
+    {
+        let mut stmt = tx.prepare(
+            "UPDATE messages SET extracted=0 WHERE id=?1 AND extracted=2
+            AND conv_key=(SELECT conv_key FROM extract_dead_letters WHERE batch_key=?2)
+            AND (batch_key IS NULL OR batch_key='' OR batch_key=?2)",
+        )?;
+        for item in ids {
+            let id = item
+                .as_i64()
+                .or_else(|| txt(&item).parse().ok())
+                .filter(|v| *v > 0)
+                .context("死信消息编号无效")?;
+            if keys.insert(id) {
+                ensure!(
+                    stmt.execute(rusqlite::params![id, key])? == 1,
+                    "消息缺失、会话不符或已经提取，已保留失败批次"
+                );
+            }
+        }
+    }
+    ensure!(
+        tx.execute("DELETE FROM extract_dead_letters WHERE batch_key=?", [key])? == 1,
+        "死信批次重复，未操作"
+    );
+    let has_batches:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='extraction_batches')",[],|row|row.get(0))?;
+    if has_batches {
+        tx.execute(
+            "UPDATE extraction_batches SET attempts=0 WHERE batch_key=? AND status='failed'",
+            [key],
+        )?;
+    }
+    tx.commit()?;
+    Ok(keys.len())
+}
+#[test]
+fn retry_dead_rollback() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE extract_dead_letters(batch_key TEXT PRIMARY KEY,message_ids TEXT,conv_key TEXT);CREATE TABLE messages(id INTEGER PRIMARY KEY,extracted INTEGER,conv_key TEXT,batch_key TEXT);
+      INSERT INTO messages VALUES(1,2,'a',NULL),(2,2,'a',NULL),(4,1,'a',NULL),(5,2,'b',NULL),(6,2,'a','other');
+      INSERT INTO extract_dead_letters VALUES('bad','[1,3]','a'),('ok','[1,2,1]','a'),('done','[1,4]','a'),('scope','[1,5]','a'),('otherkey','[1,6]','a');")?;
+    for bad in ["bad", "done", "scope", "otherkey"] {
+        assert!(reset_batch(&mut db, bad).is_err());
+    }
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM messages WHERE extracted=2 AND id IN (1,2)",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
+    assert_eq!(reset_batch(&mut db, "ok")?, 2);
+    assert!(reset_batch(&mut db, "ok").is_err());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM extract_dead_letters", [], |r| r
+            .get::<_, i64>(0))?,
+        4
+    );
+    Ok(())
 }

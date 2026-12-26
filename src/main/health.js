@@ -146,7 +146,7 @@ function envChecks(settings, projectCfg, runtime = {}) {
     projectCfg.valid ? '已加载（端口/开关已读取，令牌不外泄）' : projectCfg.exists ? '存在但不是合法 JSON' : '未找到',
     projectCfg.valid ? '' : '检查 config.json 语法；修改前请先备份');
 
-  const deps = ['@snowluma/sdk', '@snowluma/mcp', 'js-yaml'];
+  const deps = ['@snowluma/sdk', 'js-yaml'];
   const missing = deps.filter((dep) => !fs.existsSync(path.join(repo, 'node_modules', dep)));
   add('deps', '运行依赖', missing.length === 0 ? 'ok' : 'bad',
     missing.length === 0 ? 'node_modules 完整' : `缺少 ${missing.join(', ')}`, missing.length ? '在项目目录执行 npm install' : '');

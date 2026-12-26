@@ -93,25 +93,7 @@ pub fn video_judge(score: f64, min: f64, text: String) -> V {
     json!({"worth":worth,"category":category,"confidence":if worth{(0.55+score).min(0.9)}else{0.2}})
 }
 #[napi]
-pub fn interest(text: String) -> V {
-    static RULES: LazyLock<[Regex; 3]> = LazyLock::new(|| {
-        [
- "你要|你应该|以后你|必须喜欢|给我喜欢|命令你|帮我(玩|试|测试|看看|试试)|你去(玩|试)|去玩(一下|玩|看)?|试试看|试玩|测试一下|给我(玩|试)",
- "不喜欢|讨厌|没意思|腻了|不想玩|不想看|无聊死",
- "攻略|怎么玩|研究|查一下|搜一下|教程|机制|玩法|出装|流派"
- ].map(|s|Regex::new(s).unwrap())
-    });
-    if text.trim().is_empty() {
-        return V::Null;
-    }
-    let (kind, weight) = [
-        ("instruction", 0.),
-        ("dislike", -1.),
-        ("explore", 0.5),
-        ("mention", 0.),
-    ][RULES.iter().position(|r| r.is_match(&text)).unwrap_or(3)];
-    json!({"kind":kind,"weight":weight})
-}
+pub fn interest(text:String)->V {super::shared::interest(text)}
 #[napi]
 pub fn inbox(inbox: V) -> Result<Vec<V>> {
     let invalid = || err("invalid session inbox projection");

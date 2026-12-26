@@ -6,7 +6,10 @@ const dll=path.join(__dirname,'target/release/dafiyu_core.dll');
 const native=path.join(src,'dafiyu-core.node');
 const node=path.join(resources,'SnowLuma/node.exe');
 const run=(exe,args,options={})=>cp.execFileSync(exe,args,{cwd:bridge,windowsHide:true,stdio:'inherit',...options});
+fs.copyFileSync(path.join(__dirname,'adapter/memory-once.mjs'),path.join(resources,'memory-once.mjs'));
 fs.copyFileSync(dll,native);
+fs.copyFileSync(path.join(__dirname,'adapter/resident.mjs'),path.join(resources,'resident.mjs'));
+fs.copyFileSync(path.join(__dirname,'adapter/full-engine.mjs'),path.join(resources,'full-engine.mjs'));
 fs.copyFileSync(path.join(__dirname,'adapter/native.js'),path.join(src,'native.js'));
 function change(file, edits){
  const target=path.resolve(src,file);
@@ -96,4 +99,7 @@ change('memory/db.js',[add('core','..'),['const scores = new Map();', [
 ].join('\n')]]);
 require('./adapter/relay.cjs')({change,desktop});
 require('./adapter/integrate.cjs')({change,desktop,link,fs,path,root});
+for (const suite of ['full','qzone','cleanup']) {
+  run(node,[path.join(__dirname,'tests',suite+'.mjs')],{cwd:root,env:{...process.env,DF_TEST_BUILD:path.join(root,'stage')}});
+}
 run(node,['--test','--test-timeout=15000',path.join(__dirname,'tests/core.test.mjs')],{cwd:root});

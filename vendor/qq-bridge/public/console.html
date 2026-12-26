@@ -477,7 +477,7 @@ h1 {
   float:right;
   color:var(--accent)
 }
-#metricMode {
+#metricReply {
   font-size:22px
 }
 #metricSnowluma {
@@ -518,57 +518,6 @@ h1 {
 }
 .card h3 {
   font-size:14px
-}
-.mode-row {
-  display:grid;
-  grid-template-columns:repeat(4,minmax(0,1fr));
-  gap:12px
-}
-.mode-row button {
-  display:flex;
-  flex-direction:column;
-  position:relative;
-  padding:18px 16px;
-  text-align:left;
-  min-height:99px;
-  border-radius:12px;
-  background:var(--surface);
-  border-color:var(--border)
-}
-.mode-row strong {
-  font-weight:600;
-  font-size:14px;
-  line-height:1.6
-}
-.mode-row small {
-  font-size:11px;
-  color:var(--muted);
-  margin-top:6px;
-  line-height:1.5
-}
-.mode-row button.active {
-  background:var(--accent-soft-bg-active);
-  border-color:var(--accent-border-active);
-  color:var(--accent-soft-fg)
-}
-.mode-row button.active small {
-  color:var(--accent-soft-fg-muted)
-}
-.mode-indicator {
-  position:absolute;
-  right:12px;
-  top:14px;
-  width:12px;
-  height:12px;
-  border:1px solid var(--border-strong);
-  border-radius:50%
-}
-.active .mode-indicator {
-  border:4px solid var(--accent);
-  background:var(--surface)
-}
-.mode-row button:hover {
-  border-color:var(--accent-border-hover)
 }
 .row {
   display:flex;
@@ -673,9 +622,6 @@ pre {
 #section-activity {
   grid-column:1/-1;
   order:3
-}
-#section-mode {
-  order:0
 }
 #section-silent {
   grid-column:1/-1;
@@ -1045,11 +991,7 @@ tr:last-child td {
   main {
     padding-top:46px
   }
-  .mode-row button {
-    padding:22px;
-    min-height:112px
-  }
-  .card {
+.card {
     padding:30px
   }
 }
@@ -1082,16 +1024,13 @@ tr:last-child td {
     left:0;
     width:100%
   }
-  .mode-row {
-    grid-template-columns:repeat(2,minmax(0,1fr))
-  }
-  .metric {
+.metric {
     padding:0 17px
   }
   .metric strong {
     font-size:23px
   }
-  #metricMode {
+  #metricReply {
     font-size:18px
   }
   #metricSnowluma {
@@ -1205,7 +1144,7 @@ tr:last-child td {
     font-size:24px;
     margin:5px 0 2px
   }
-  #metricMode {
+  #metricReply {
     font-size:20px
   }
   #metricSnowluma {
@@ -1225,28 +1164,6 @@ tr:last-child td {
   .card h2 {
     font-size:15px;
     margin-bottom:16px
-  }
-  .mode-row {
-    gap:10px
-  }
-  .mode-row button {
-    padding:15px 12px;
-    min-height:93px
-  }
-  .mode-row strong {
-    font-size:13px
-  }
-  .mode-row small {
-    font-size:10px
-  }
-  .mode-indicator {
-    right:8px;
-    top:9px;
-    width:10px;
-    height:10px
-  }
-  .active .mode-indicator {
-    border-width:3px
   }
   #section-silent {
     display:block
@@ -1767,9 +1684,8 @@ button:active:not(:disabled) {
       <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true">◫</span>运行总览</button>
       <button data-view="sessions" class="nav-item"><span class="nav-icon" aria-hidden="true">☷</span>会话与审批<span class="nav-count" id="pendingCount">—</span></button>
       <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true">◉</span>人格与角色</button>
-      <div class="nav-label">聊天行为</div>
-      <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true">◈</span>二代仿真<span class="nav-note">V2</span></button>
-      <button data-view="social-v1" class="nav-item"><span class="nav-icon" aria-hidden="true">◇</span>一代仿真<span class="nav-note">V1</span></button>
+      <div class="nav-label">互动设置</div>
+      <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true">◈</span>聊天与行为</button>
       <button data-view="slang" class="nav-item"><span class="nav-icon" aria-hidden="true">▤</span>黑话词库</button>
       <div class="nav-label">管理</div>
       <button data-view="usage" class="nav-item"><span class="nav-icon" aria-hidden="true">◧</span>令牌与花费</button>
@@ -1792,25 +1708,11 @@ button:active:not(:disabled) {
       <div id="overviewSummary" class="overview-summary span-all" data-page="overview">
         <div class="metric"><span>DSH 连接</span><strong id="metricDsh">连接中</strong><small id="metricDshHint">等待服务响应</small></div>
         <div class="metric"><span>SnowLuma 上游</span><strong id="metricSnowluma">读取中</strong><small id="metricSnowlumaHint">等待网关健康上报</small></div>
-        <div class="metric"><span>当前运行模式</span><strong id="metricMode">—</strong><small id="metricRole">正在读取角色</small></div>
+        <div class="metric"><span>自动回复</span><strong id="metricReply">—</strong><small id="metricRole">正在读取角色</small></div>
         <button class="metric metric-link" data-view="sessions"><span>已建立会话</span><strong id="metricSessions">—</strong><small>查看会话映射 <span aria-hidden="true">↗</span></small></button>
         <button class="metric metric-link" data-view="sessions" data-target="section-pending"><span>待处理请求</span><strong id="metricPending">—</strong><small>提问与工具审批 <span aria-hidden="true">↗</span></small></button>
       </div>
       <div class="grid">
-        <section id="section-mode" data-page="overview" class="card span-all">
-      <h2>运行模式</h2>
-      <div class="mode-row" id="modeRow">
-        <button data-mode="chat" aria-pressed="false"><span class="mode-indicator" aria-hidden="true"></span><strong>聊天模式</strong><small>白名单内，随时对话</small></button>
-        <button data-mode="closed-agent" aria-pressed="false"><span class="mode-indicator" aria-hidden="true"></span><strong>封闭 Agent</strong><small>仅管理员，完整工具</small></button>
-        <button data-mode="reserved" aria-pressed="false"><span class="mode-indicator" aria-hidden="true"></span><strong>一代仿真</strong><small>按策略自然参与群聊</small></button>
-        <button data-mode="reserved2" aria-pressed="false"><span class="mode-indicator" aria-hidden="true"></span><strong>二代仿真</strong><small>自主阅读、发言与潜水</small></button>
-      </div>
-      <div class="row" style="margin-top:12px">
-        <label style="flex:1;margin:0">封闭 Agent 使用的 DSH 预设</label>
-        <select id="closedPreset" style="max-width:260px"><option value="">（DSH 默认 preset）</option></select>
-      </div>
-      <div class="meta">切换后即时保存。仿真参数可在左侧对应页面调整；封闭 Agent 仅允许管理员私聊。</div>
-    </section>
 <section id="section-sessions" data-page="sessions" class="card span-all">
       <h2>会话映射</h2>
       <div id="sessionList">加载中…</div>
@@ -1830,10 +1732,10 @@ button:active:not(:disabled) {
       <div class="layer-note">
         <strong>两层提示词的分工</strong>
         <ol>
-          <li><b>仿真提示词</b>（预设内置）：AI 怎么调工具、怎么参与群聊 —— <i>行为与协议</i>。</li>
+          <li><b>行为提示词</b>（预设内置）：AI 怎么调工具、怎么参与群聊 —— <i>行为与协议</i>。</li>
           <li><b>人格提示词</b>（本页编辑）：AI 是谁、什么性格、怎么说话 —— <i>人设与语气</i>。</li>
         </ol>
-        <p>每条消息发给 AI 时，按 <code>仿真提示词 → 人格提示词 → 本轮消息</code> 的顺序拼装。人格层保存即生效；仿真层需重启 DSH。</p>
+        <p>每条消息发给 AI 时，按 <code>行为提示词 → 人格提示词 → 本轮消息</code> 的顺序拼装。人格层保存即生效；行为层需重启 DSH。</p>
       </div>
 
       <h3>人格列表 <span class="meta" id="roleListHint"></span></h3>
@@ -1847,7 +1749,7 @@ button:active:not(:disabled) {
             <label style="flex:0 0 auto">注入上限（字符）</label>
             <input type="number" id="roleInjectMax" min="1000" max="20000" step="500" style="flex:0 1 140px">
             <button id="roleInjectMaxSave" class="small">保存上限</button>
-            <span class="meta" id="roleInjectMaxMsg">每条约 4~6k token 的成本护栏；按模式筛完小节后才截断。</span>
+            <span class="meta" id="roleInjectMaxMsg">先过滤已停用的指令，再按字数上限截断。</span>
           </div>
           <label>人格名（中文 / 字母 / 数字 / 横线）</label>
           <input type="text" id="newRoleName" placeholder="如：猫娘">
@@ -1872,19 +1774,11 @@ button:active:not(:disabled) {
             <button id="roleSet">设置</button>
             <button id="roleClear">清除</button>
           </div>
-          <div class="meta">清空当前人格后，AI 只按「仿真提示词」行动，不扮演任何角色。</div>
+          <div class="meta">清空当前人格后，AI 只按「行为提示词」行动，不扮演任何角色。</div>
         </div>
       </details>
 
-      <h3 class="layer-heading">仿真提示词（预设内置）<span class="meta" id="simPromptStatus">加载中…</span></h3>
-      <div class="row" style="margin-bottom:8px">
-        <label style="flex:0 0 auto">仿真代次</label>
-        <select id="simPromptPreset" style="flex:0 1 280px">
-          <option value="qq-chat-v2">二代仿真（reserved2 · qq-chat-v2）</option>
-          <option value="qq-chat">一代仿真（reserved · qq-chat）</option>
-        </select>
-        <span class="meta">两代机制不同（一代空格分条 / 二代一切皆工具），提示词各自独立。</span>
-      </div>
+      <h3 class="layer-heading">行为提示词（预设内置）<span class="meta" id="simPromptStatus">加载中…</span></h3>
       <div class="meta" id="simPromptWarnings"></div>
       <textarea id="simPromptText" class="code-area" spellcheck="false" readonly></textarea>
       <div class="row" style="margin-top:8px">
@@ -1896,124 +1790,22 @@ button:active:not(:disabled) {
       </div>
       <div class="meta" id="simPromptRestart"></div>
     </section>
-<section id="section-social-v1" data-page="social-v1" class="card span-all">
-      <h2>一代仿真模式（reserved）</h2>
-      <div class="meta" id="socialStatus">加载中…</div>
-
-      <div class="row" style="margin-top:10px">
-        <label style="flex:1">普通消息触发概率（观望期）</label><input type="number" id="sTrigger" step="0.05" min="0" max="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">活跃检测间隔（秒）</label>
-        <input type="number" id="sCheckMin" min="5" style="width:70px"> ~
-        <input type="number" id="sCheckMax" min="5" style="width:70px">
-      </div>
-      <div class="row">
-        <label style="flex:1">活跃回复延迟（秒）</label>
-        <input type="number" id="sActiveDelayMin" min="0" style="width:70px"> ~
-        <input type="number" id="sActiveDelayMax" min="0" style="width:70px">
-      </div>
-      <details class="settings-group"><summary>群聊活跃超时主动退出</summary><div class="settings-content">
-      <div class="row">
-        <label style="flex:1">启用</label><input type="checkbox" id="sActiveDurationEnabled" style="width:auto">
-      </div>
-      <div class="row">
-        <label style="flex:1">活跃最长持续时间（分）</label>
-        <input type="number" id="sActiveDurationMin" min="1" style="width:70px"> ~
-        <input type="number" id="sActiveDurationMax" min="1" style="width:70px">
-      </div>
-      <div class="meta">从进入群聊活跃那一刻起随机取一个时长；到点后即使群里还在聊，也会提示 AI 说一句收尾话并回到观望。私聊不自动退场。</div>
-
-      <div class="row">
-        <label style="flex:1">冷场窗口（分）</label><input type="number" id="sIdleWindow" min="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">冷场试探概率</label><input type="number" id="sIdleRetry" step="0.05" min="0" max="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">试探等待窗口（分）</label><input type="number" id="sIdleWait" min="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">普通消息沉默概率</label><input type="number" id="sSkipProb" step="0.05" min="0" max="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">抬杠时退让概率</label><input type="number" id="sSurrenderProb" step="0.05" min="0" max="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">附带上下文条数</label><input type="number" id="sContextWindow" min="1" max="100" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">单条消息长度上限（字）</label><input type="number" id="sMaxChars" min="1" style="width:80px">
-      </div>
-
-      </div></details>
-<details class="settings-group"><summary>分条发送（按空格分句）</summary><div class="settings-content">
-      <div class="meta" style="margin-bottom:8px">AI 用空格表示“分成下一条消息”；中英文/数字之间的空格也会被当成分条信号，不想分条就不要加空格、用标点连接。单条只做安全长度上限，不再限制条数。</div>
-      <div class="row">
-        <label style="flex:1">启用分条发送</label><input type="checkbox" id="sBurstEnabled" style="width:auto">
-      </div>
-      <div class="row">
-        <label style="flex:1">条间间隔（毫秒）</label>
-        <input type="number" id="sBurstIntervalMin" min="0" style="width:70px"> ~
-        <input type="number" id="sBurstIntervalMax" min="0" style="width:70px">
-      </div>
-      <div class="row">
-        <label style="flex:1">长间隔概率</label><input type="number" id="sLongGapProb" step="0.05" min="0" max="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">长间隔范围（毫秒）</label>
-        <input type="number" id="sLongGapMin" min="0" style="width:70px"> ~
-        <input type="number" id="sLongGapMax" min="0" style="width:70px">
-      </div>
-      <label>必回关键词（逗号分隔）</label>
-      <input type="text" id="sKeywords" placeholder="deepseek, 在吗">
-
-      </div></details>
-<details class="settings-group"><summary>主动开话题（观望期第三种触发）</summary><div class="settings-content">
-      <div class="row">
-        <label style="flex:1">启用主动开话题</label><input type="checkbox" id="sProactiveEnabled" style="width:auto">
-      </div>
-      <div class="row">
-        <label style="flex:1">群安静多久判定（分）</label><input type="number" id="sProactiveIdle" min="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">判定间隔（分）</label>
-        <input type="number" id="sProactiveCheckMin" min="1" style="width:70px"> ~
-        <input type="number" id="sProactiveCheckMax" min="1" style="width:70px">
-      </div>
-      <div class="row">
-        <label style="flex:1">判定成功概率</label><input type="number" id="sProactiveProb" step="0.05" min="0" max="1" style="width:80px">
-      </div>
-
-</div></details>
-<div class="save-bar">      <div class="row" style="margin-top:10px">
-        <button id="socialSave">保存社交配置</button>
-        <button id="socialFlush">立刻投喂摘要</button>
-        <span class="meta" id="socialMsg"></span>
-      </div>
-      <div class="row" style="margin-top:10px">
-        <select id="sStateKey" style="flex:1"><option value="">选择会话</option></select>
-        <button id="sStateActive" class="small">设为活跃</button>
-        <button id="sStateIdle" class="small">设为观望</button>
-      </div>
-      <div class="meta">一代仿真模式状态机：观望期按“明确点名 / 小概率”触发进入活跃；活跃期每 10~20 秒批量查看新消息并回应；群聊活跃超过随机上限会主动提示 AI 收尾退场；冷场后大概率回观望、小概率让 AI 试探一句。可手动强制切换状态。</div>
-    </div></section>
 <section id="section-social-v2" data-page="social-v2" class="card span-all">
-      <h2>二代仿真模式（reserved2）控制台</h2>
-      <div class="meta">配置保存后写入 config.json 并热更新；工具开关决定 AI 能调用哪些工具。已接入开关的工具在<b>重启 DSH 后</b>会从工具清单里彻底消失（少一份 schema 就少一份每次请求的 token）；发送类等跨模式共用的工具只在调用时被桥接拒绝，清单不变。</div>
+      <h2>回复设置</h2>
+      <div class="meta">勾选自动回复后保存参数即可生效。临时暂停会保留聊天设置和未读消息。修改工具权限后请重启 DSH 刷新工具清单。</div>
 
       <div class="row" style="margin-top:10px">
-        <label style="flex:1">启用二代模式</label><input type="checkbox" id="v2Enabled" style="width:auto">
-        <label style="flex:1">agentPreset</label><input type="text" id="v2AgentPreset" placeholder="qq-chat-v2" style="max-width:200px">
+        <label style="flex:1">启用自动回复</label><input type="checkbox" id="v2Enabled" style="width:auto">
+        <label style="flex:1">聊天预设</label><input type="text" id="v2AgentPreset" placeholder="qq-chat-v2" style="max-width:200px">
       </div>
       <div class="row" style="margin-top:6px">
         <label style="flex:1">提供推荐值给 AI</label><input type="checkbox" id="v2ProvideRecommendations" style="width:auto">
         <span class="meta" style="flex:2">关闭后 qq_get_prompt 不再返回推荐值，AI 完全自主判断。</span>
       </div>
       <div class="row" style="margin-top:10px">
-        <button id="v2PauseBtn" class="danger">暂停二代 AI</button>
-        <button id="v2ResumeBtn">恢复二代 AI</button>
-        <button id="v2ResetBtn" class="danger">重置二代状态</button>
+        <button id="v2PauseBtn" class="danger" type="button" hidden>暂停自动回复</button>
+        <button id="v2ResumeBtn" type="button" hidden>恢复自动回复</button>
+        <button id="v2ResetBtn" class="danger">重置聊天状态</button>
         <button id="v2ConfigSaveTop" style="font-weight:bold;padding:6px 14px">保存当前参数</button>
         <span class="meta" id="v2ActivityStatus">读取中…</span>
       </div>
@@ -2051,7 +1843,7 @@ button:active:not(:disabled) {
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="setStickerRemark"> <span><b>qq_set_sticker_remark</b><span class="meta">修改 QQ 官方表情备注（默认禁用，慎用）</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="sendVoice"> <span><b>qq_send_voice / qq_list_voices</b><span class="meta">发送语音条（只能发语音库里的音频；偶然而为的强表达）</span></span></label>
       </div>
-      <div class="meta" style="margin-top:6px">二代黑话学习：AI 可用 <code>qq_slang_submit</code> 提交陌生词，也可由桥接自动提取；管理员在「黑话词库」页面筛选确认后，词条会自动写入黑话提示词并注入 <code>qq_get_prompt</code> 与后续唤醒。</div>
+      <div class="meta" style="margin-top:6px">黑话学习：AI 可用 <code>qq_slang_submit</code> 提交陌生词，也可由桥接自动提取；管理员在「黑话词库」页面筛选确认后，词条会自动写入黑话提示词并注入 <code>qq_get_prompt</code> 与后续唤醒。</div>
 
       </div></details>
 <details class="settings-group"><summary>语音库与语音发送（调试）</summary><div class="settings-content">
@@ -2123,7 +1915,7 @@ button:active:not(:disabled) {
 
       </div></details>
 <details class="settings-group"><summary>发送限制</summary><div class="settings-content">
-      <div class="meta" style="margin-bottom:8px">二代不再按空格自动拆条；AI 要分多条必须显式传数组或用 qq_send_burst。</div>
+      <div class="meta" style="margin-bottom:8px">AI 要分多条必须显式传数组或用 qq_send_burst。</div>
       <div class="row">
         <label style="flex:1">允许多条发送</label><input type="checkbox" id="v2BurstEnabled" style="width:auto">
         <label style="flex:1">单次最多条数</label><input type="number" id="v2BurstMax" min="1" style="width:70px">
@@ -2260,8 +2052,8 @@ button:active:not(:disabled) {
       <div class="meta" style="margin-bottom:8px">
         在这里提前告诉 AI「这个群是什么圈子、什么氛围、聊什么、有什么忌讳」。AI 只在<b>该会话的第一次唤醒</b>时收到一次，
         之后不会重复注入（那时它已经在会话上下文里了）；AI 读不到也改不了这份设置。
-        如果 AI 已经在这个会话里首次唤醒过，需要重置该会话（「会话映射」里重置，或「重置二代状态」）后，下一次首次唤醒才会带上它。
-        留空保存等于删除；只写环境背景，别写指令式的要求（那是人格卡/仿真提示词的事）。
+        如果 AI 已经在这个会话里首次唤醒过，需要重置该会话（「会话映射」里重置，或「重置聊天状态」）后，下一次首次唤醒才会带上它。
+        留空保存等于删除；只写环境背景，别写指令式的要求（那是人格卡/行为提示词的事）。
       </div>
       <div class="row">
         <input type="text" id="v2InitPromptKey" placeholder="group:123456789（可从「白名单会话快速选择」带过来）" style="flex:1" aria-label="初始提示词的会话 key">
@@ -2304,7 +2096,7 @@ button:active:not(:disabled) {
       </div></section>
 <section id="section-slang" data-page="slang" class="card span-all">
       <h2>群聊黑话 / 网络用语库</h2>
-      <div class="meta">DSH 会从群聊中自动提取疑似黑话候选；二代仿真模式下 AI 也可用 <code>qq_slang_submit</code> 主动提交陌生词。候选可批量送 DSH 深度联网研究，研究结果回到控制台由你删改修正后转正；确认后的词条会写入“黑话提示词”，注入一代/二代 AI 的聊天上下文，成为 AI 可查询和使用的记忆。</div>
+      <div class="meta">DSH 会从群聊中提取候选词，AI 也能通过 <code>qq_slang_submit</code> 提交。你可以批量查询词义，修改后再确认。只有确认过的词条才会加入聊天上下文。</div>
 
       <div class="slang-tabs">
         <button class="slang-tab active" data-slang-tab="candidate">候选词</button>
@@ -2404,7 +2196,7 @@ button:active:not(:disabled) {
           <label style="flex:1">注入最大条数</label><input type="number" id="slangInjectMax" min="1" max="30" style="width:90px">
         </div>
         <div class="row">
-          <label style="flex:1">学习会话 preset</label><input type="text" id="slangLearnerPreset" placeholder="qq-chat" style="width:120px">
+          <label style="flex:1">学习会话 preset</label><input type="text" id="slangLearnerPreset" placeholder="qq-chat-v2" style="width:120px">
         </div>
         <div class="row">
           <label style="flex:1">学习工作区名</label><input type="text" id="slangWorkspaceTitle" placeholder="QQ 黑话学习" style="width:120px">
@@ -2433,7 +2225,7 @@ button:active:not(:disabled) {
         <tr><td>qq_slang_query</td><td>查询已确认黑话/梗/网络表达（只读）</td></tr>
         <tr><td>qq_slang_submit</td><td>AI 提交陌生词/黑话给管理员筛选</td></tr>
       </table>
-      <div class="meta" style="margin-top:10px">二代仿真模式工具：qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_set_wake_config / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
+      <div class="meta" style="margin-top:10px">聊天工具：qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_set_wake_config / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
     </section>
 <section id="section-whitelist" data-page="access" class="card span-all">
       <h2>白名单 / 管理员</h2>
@@ -2443,7 +2235,7 @@ button:active:not(:disabled) {
       <input type="text" id="wlPrivate" placeholder="123456789">
       <label>管理员 QQ（ownerQQ，最高权限）</label>
       <input type="text" id="ownerQQ" placeholder="123456789">
-      <div class="meta">管理员是唯一可执行管理命令/审批/closed-agent 的 QQ；可留空清除（清除后无管理员，fail-closed）。</div>
+      <div class="meta">管理员是唯一可执行管理命令和审批 的 QQ；可留空清除（清除后无管理员，fail-closed）。</div>
       <label>拒绝的群号（黑名单，逗号分隔）</label>
       <input type="text" id="dnGroups" placeholder="">
       <label>拒绝的私聊 QQ（黑名单，逗号分隔）</label>
@@ -2540,7 +2332,7 @@ button:active:not(:disabled) {
     </section>
 <section id="section-notify" data-page="operations" class="card span-all">
       <h2>后台控制端引导</h2>
-      <div class="meta">直接向指定 QQ 会话的 DSH agent 投递一条“后台控制端提醒”，用于给 AI 引导/提醒；该消息不是群友消息。二代模式（reserved2）下会自动附带会话令牌和二代工具协议说明，AI 的文本输出不会自动转发，发言需通过发送工具。</div>
+      <div class="meta">直接向指定 QQ 会话的 DSH agent 投递一条“后台控制端提醒”，用于给 AI 引导/提醒；该消息不是群友消息。会自动附带会话令牌和工具协议说明，AI 的文本输出不会自动转发，发言需通过发送工具。</div>
       <div class="row" style="margin-top:10px">
         <select id="aiNotifyKind" style="width:110px">
           <option value="group">群</option>
@@ -2654,7 +2446,9 @@ async function api(path, method, body, _retried = 0) {
   const headers = body ? {'content-type':'application/json'} : {};
   const token = localStorage.getItem('consoleToken');
   if (token) headers['x-console-token'] = token;
-  const res = await fetch(path, { method: method || 'GET', headers, body: body ? JSON.stringify(body) : undefined });
+  const options = { method: method || 'GET', headers, body: body ? JSON.stringify(body) : undefined };
+  if (options.method === 'GET' && typeof AbortSignal.timeout === 'function') options.signal = AbortSignal.timeout(30000);
+  const res = await fetch(path, options);
   if (res.status === 401) {
     if (_retried >= 2) {
       localStorage.removeItem('consoleToken');
@@ -2724,57 +2518,30 @@ function renderSnowlumaHealth(sl) {
   el.style.display = '';
 }
 
+let statusRead;
 async function refresh() {
+  // A user action must be able to supersede an older in-flight poll.
+  const request = statusRead = api('/api/status');
   try {
-    const s = await api('/api/status');
-    document.querySelectorAll('#modeRow button').forEach(b => (b.classList.toggle('active', b.dataset.mode === s.mode), b.setAttribute('aria-pressed', String(b.dataset.mode === s.mode))));
+    const s = await request;
+    if (statusRead !== request) return;
     document.getElementById('roleText').textContent = s.role || '无';
     document.getElementById('roleModeText').textContent = s.roleMode === 'silent' ? '静默' : '正常';
-    const modeLabel = s.mode === 'reserved' ? '一代仿真模式' : s.mode === 'reserved2' ? '二代仿真模式' : s.mode === 'closed-agent' ? '封闭 Agent' : '聊天模式';
-    updateOverview(s, modeLabel);
-    document.getElementById('activity').textContent = s.activity || '（空）';
-    const presetSel = document.getElementById('closedPreset');
-    if (presetSel && document.activeElement !== presetSel) presetSel.value = s.closedAgentPreset || '';
-  } catch (e) { document.getElementById('statusText').textContent = '连接中断 · 请检查桥接服务'; setConnectionError(e); }
-}
-
-async function refreshPresets() {
-  try {
-    const r = await api('/api/presets');
-    const sel = document.getElementById('closedPreset');
-    sel.innerHTML = '';
-    // 空值 = 使用 DSH 自己声明的默认 preset（closed-agent 的推荐选择）
-    const defOpt = document.createElement('option');
-    defOpt.value = '';
-    defOpt.textContent = '（DSH 默认 preset）';
-    sel.appendChild(defOpt);
-    for (const p of r.presets) {
-      const opt = document.createElement('option');
-      opt.value = p.id;
-      opt.textContent = p.id + (p.trust === 'user' ? '（用户）' : '');
-      sel.appendChild(opt);
+    updateOverview(s);
+    if (currentConsolePage === 'overview') {
+      const activity = document.getElementById('activity');
+      const value = s.activity || '（空）';
+      if (activity.textContent !== value) activity.textContent = value;
     }
-    refresh();
-  } catch {}
-}
-
-async function saveMode(mode) {
-  // 不再硬编码 'router-standard'（DSH 0.1.5 已无此 preset）；
-  // 留空表示让桥接使用 DSH 自己声明的默认 preset。
-  const preset = document.getElementById('closedPreset').value || '';
-  const r = await api('/api/mode', 'POST', { mode, closedAgentPreset: preset });
-  if (r.ok) {
-    refresh();
-    // 桥接会把模式写穿到 DSH 设置；写穿失败时本地值会在下一次 5 秒轮询被覆盖回滚。
-    // 不提示的话用户只会看到「刚切过去又自己变回来了」，无从判断原因。
-    if (r.dshSynced === false) {
-      alert('模式已写入本地，但未能同步到 DSH 设置（DSH 未运行？）——\n下一次轮询（约 5 秒）会把模式改回去。请检查 DSH 与桥接日志。');
-    }
-  } else {
-    alert(r.error || '切换失败');
+  } catch (e) {
+    if (statusRead !== request) return;
+    document.getElementById('statusText').textContent = '连接中断 · 请检查桥接服务';
+    setConnectionError(e);
+  } finally {
+    if (statusRead === request) statusRead = null;
   }
-  return r;
 }
+
 
 // ── 人格管理 ────────────────────────────────────────────────────────────────
 // 人格提示词 = roles/<名称>.md，桥接每条消息注入，保存即生效。
@@ -2801,7 +2568,7 @@ function roleEditorWarnings(text) {
   const warns = [];
   if (value.length > roleInjectMax) warns.push(`超出注入上限：当前 ${value.length} 字符，只有前 ${roleInjectMax} 字符会进入提示词（多余 ${value.length - roleInjectMax} 字符不会生效）`);
   if (/\[SILENT\]|空格分隔|按空格|用空格|空格分句|空格代表|自动转发|回复会自动|输出\s*\[SILENT\]/i.test(value)) {
-    warns.push('含一代仿真专用指令（[SILENT] / 空格分句 / 自动转发），二代仿真下这些行会被自动过滤');
+    warns.push('检测到已停用的自动转发或分条指令，注入时会自动过滤');
   }
   return warns;
 }
@@ -2872,21 +2639,11 @@ async function refreshRoles() {
         const badge = document.createElement('span');
         badge.className = 'persona-badge warn';
         badge.textContent = `超出上限`;
-        badge.title = `按模式筛选后仍有超出：二代 ${role.charsV2} 字符 / 一代 ${role.charsV1} 字符，上限 ${roleInjectMax}`;
-        head.appendChild(badge);
-      }
-      if (role.hasModeTags) {
-        const badge = document.createElement('span');
-        badge.className = 'persona-badge';
-        badge.textContent = '分代内容';
-        badge.title = '该人格含 〔一代〕/〔二代〕 专属小节，只在对应仿真模式下注入';
+        badge.title = '注入内容超出上限，将按角色卡上限截断';
         head.appendChild(badge);
       }
       const meta = document.createElement('small');
-      const split = Number.isFinite(role.charsV1) && role.charsV1 !== role.charsV2;
-      const injection = split
-        ? `按模式注入：二代 ${role.injectedV2} / 一代 ${role.injectedV1} 字符`
-        : `注入 ${role.injectedV2 ?? role.chars} 字符`;
+      const injection = '注入 ' + (role.injectedV2 ?? role.chars) + ' 字符';
       meta.textContent = `共 ${role.chars} 字符 · ${injection}${role.excerpt ? ' · ' + role.excerpt : ''}`;
       item.append(head, meta);
       item.addEventListener('click', () => openRoleForEdit(role.name));
@@ -2900,9 +2657,9 @@ async function refreshRoles() {
   }
 }
 
-// ── 仿真提示词（预设内置，需重启 DSH 生效）──────────────────────────────────
+// ── 行为提示词（预设内置，需重启 DSH 生效）──────────────────────────────────
 let simPromptOriginal = '';
-let simPromptPreset = 'qq-chat-v2';
+const simPromptPreset = 'qq-chat-v2';
 
 function setSimMsg(text, ok) {
   const el = document.getElementById('simPromptMsg');
@@ -2920,7 +2677,6 @@ function setSimEditing(editing) {
 }
 
 async function refreshSimPrompt() {
-  simPromptPreset = document.getElementById('simPromptPreset').value || 'qq-chat-v2';
   setSimMsg('读取中…');
   try {
     const r = await api('/api/preset/sim-prompt?preset=' + encodeURIComponent(simPromptPreset));
@@ -2995,6 +2751,7 @@ async function refreshSessions() {
     const s = await api('/api/sessions');
     const box = document.getElementById('sessionList');
     document.getElementById('metricSessions').textContent = s.sessions.length;
+    if (currentConsolePage !== 'sessions') return;
     if (!s.sessions.length) { box.innerHTML = '<div class="empty-state"><strong>还没有会话</strong><p>白名单中的群或好友发来消息后，会话会显示在这里。</p></div>'; return; }
     let html = '<table><tr><th>QQ 会话</th><th>DSH 会话 ID</th><th>类型</th><th></th></tr>';
     for (const x of s.sessions) {
@@ -3019,6 +2776,7 @@ async function refreshPending() {
     const box = document.getElementById('pendingList');
     document.getElementById('metricPending').textContent = p.pending.length;
     document.getElementById('pendingCount').textContent = p.pending.length;
+    if (currentConsolePage !== 'sessions') return;
     if (!p.pending.length) { box.innerHTML = '<div class="empty-state"><strong>暂时没有待处理请求</strong><p>AI 的提问或工具审批会出现在这里，请前往对应 QQ 会话回复。</p></div>'; return; }
     let html = '<table><tr><th>会话</th><th>类型</th><th>详情</th></tr>';
     for (const x of p.pending) {
@@ -3032,16 +2790,6 @@ async function refreshPending() {
   } catch {}
 }
 
-document.querySelectorAll('#modeRow button').forEach(b => b.addEventListener('click', async () => {
-  if (b.disabled) return;
-  await saveMode(b.dataset.mode);
-}));
-document.getElementById('closedPreset').addEventListener('change', async () => {
-  // 切换预设立即保存（若当前是 closed-agent 则即时生效，否则供下次切换使用）
-  const active = document.querySelector('#modeRow button.active');
-  const mode = active ? active.dataset.mode : 'chat';
-  await saveMode(mode);
-});
 document.getElementById('roleSet').addEventListener('click', async () => {
   const r = await api('/api/role', 'POST', { role: document.getElementById('roleInput').value.trim() });
   if (r.ok) refreshRoles(); else alert(r.error || '设置失败');
@@ -3094,7 +2842,7 @@ document.getElementById('roleDelete').addEventListener('click', async () => {
 document.getElementById('roleFormReset').addEventListener('click', () => resetRoleForm());
 document.getElementById('newRoleContent').addEventListener('input', updateRoleEditorWarnings);
 
-// ── 仿真提示词 ──────────────────────────────────────────────────────────────
+// ── 行为提示词 ──────────────────────────────────────────────────────────────
 document.getElementById('simPromptEdit').addEventListener('click', () => {
   setSimEditing(true);
   setSimMsg('编辑中：改完点「保存并同步到 DSH」。保存会先备份，并做 YAML 与安全不变量校验。');
@@ -3104,7 +2852,6 @@ document.getElementById('simPromptCancel').addEventListener('click', () => {
   setSimEditing(false);
   setSimMsg('已放弃修改');
 });
-document.getElementById('simPromptPreset').addEventListener('change', () => { refreshSimPrompt(); });
 document.getElementById('simPromptSave').addEventListener('click', async () => {
   const content = document.getElementById('simPromptText').value;
   if (!confirm('保存会改写该代预设的源文件并同步到 DSH 的 preset 目录（新会话生效，进行中的会话需重置或重启 DSH）。确定继续？')) return;
@@ -3263,7 +3010,7 @@ async function sendVoiceFromConsole() {
   }
 }
 
-// ── 二代仿真模式（reserved2）配置 ─────────────────────────────────────────
+// ── 聊天与行为配置 ─────────────────────────────────────────
 async function loadV2Config() {
   try {
     const r = await api('/api/socialV2/config');
@@ -3432,7 +3179,7 @@ async function saveV2Config() {
   const msg = document.getElementById('v2ConfigMsg');
   msg.textContent = r.ok ? '✅ 已保存' : ('❌ ' + (r.error || '失败'));
   msg.className = r.ok ? 'meta ok' : 'meta err';
-  if (r.ok) loadV2Config();
+  if (r.ok) { loadV2Config(); refresh(); }
 }
 
 async function viewV2State() {
@@ -3817,7 +3564,7 @@ async function loadV2SessionOptions() {
   const sel = document.getElementById('v2SessionSelect');
   const prev = sel.value;
   try {
-    const r = await api('/api/status');
+    const r = await (statusRead || api('/api/status'));
     const groups = Array.isArray(r.allowGroups) ? r.allowGroups : [];
     const privates = Array.isArray(r.allowPrivate) ? r.allowPrivate : [];
     const options = [{ value: '', label: '选择白名单群/私聊…' }];
@@ -3843,29 +3590,40 @@ document.getElementById('v2ConfigSave').addEventListener('click', saveV2Config);
 document.getElementById('v2ConfigSaveTop').addEventListener('click', saveV2Config);
 document.getElementById('voiceRefreshBtn').addEventListener('click', () => loadVoiceLibrary(true));
 document.getElementById('voiceSendBtn').addEventListener('click', sendVoiceFromConsole);
-async function refreshV2Activity() {
-  try {
-    const r = await api('/api/socialV2/activity');
-    const el = document.getElementById('v2ActivityStatus');
-    el.textContent = r.paused ? '已暂停' : '运行中';
-    el.className = r.paused ? 'meta err' : 'meta ok';
-  } catch {}
+function syncReplyState(status) {
+  const paused = status.socialV2Paused;
+  if (typeof paused !== 'boolean') return;
+  const enabled = status.replyEnabled !== false;
+  const label = !enabled ? '已关闭' : paused ? '已暂停' : status.roleMode === 'silent' ? '静默中' : '已开启';
+  document.getElementById('metricReply').textContent = label;
+  const el = document.getElementById('v2ActivityStatus');
+  el.textContent = label;
+  el.className = label === '已开启' ? 'meta ok' : 'meta';
+  document.getElementById('v2PauseBtn').hidden = !enabled || paused;
+  document.getElementById('v2ResumeBtn').hidden = !enabled || !paused;
 }
-document.getElementById('v2PauseBtn').addEventListener('click', async () => {
-  await api('/api/socialV2/activity', 'POST', { paused: true });
-  refreshV2Activity();
-});
-document.getElementById('v2ResumeBtn').addEventListener('click', async () => {
-  await api('/api/socialV2/activity', 'POST', { paused: false });
-  refreshV2Activity();
-});
+for (const [id,paused] of [['v2PauseBtn',true],['v2ResumeBtn',false]]) {
+  const button = document.getElementById(id);
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      const result = await api('/api/socialV2/activity', 'POST', { paused });
+      if (!result.ok) throw new Error(result.error || '操作失败');
+      await refresh();
+    } catch (error) {
+      document.getElementById('v2ActivityStatus').textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
 document.getElementById('v2ResetBtn').addEventListener('click', async () => {
-  if (!confirm('确定重置二代 AI 状态？\n将清空所有二代会话、唤醒配置、未读消息和定时器；工具调用日志会保留。')) return;
+  if (!confirm('确定重置聊天状态？\n将清空所有会话、唤醒配置、未读消息和定时器；工具调用日志会保留。')) return;
   const r = await api('/api/socialV2/reset', 'POST', {});
   const msg = document.getElementById('v2ConfigMsg');
-  msg.textContent = r.ok ? '✅ 已重置二代状态' : ('❌ ' + (r.error || '失败'));
+  msg.textContent = r.ok ? '✅ 已重置聊天状态' : ('❌ ' + (r.error || '失败'));
   msg.className = r.ok ? 'meta ok' : 'meta err';
-  refreshV2Activity();
+  refresh();
   document.getElementById('v2AllStatesOutput').textContent = '（全部会话状态：空）';
   document.getElementById('v2StateOutput').textContent = '（空）';
 });
@@ -3909,118 +3667,6 @@ document.getElementById('v2ToolLogClear').addEventListener('click', async () => 
 });
 
 // 只在页面加载/保存成功后填充输入框（避免自动刷新覆盖用户正在编辑的值）
-async function loadSocialForm() {
-  try {
-    const s = await api('/api/social');
-    const c = s.config;
-    document.getElementById('sTrigger').value = c.triggerProbability;
-    document.getElementById('sCheckMin').value = Math.round((c.activeCheckMinMs || 0) / 1000);
-    document.getElementById('sCheckMax').value = Math.round((c.activeCheckMaxMs || 0) / 1000);
-    document.getElementById('sActiveDelayMin').value = Math.round((c.activeReplyDelayMinMs || 0) / 1000);
-    document.getElementById('sActiveDelayMax').value = Math.round((c.activeReplyDelayMaxMs || 0) / 1000);
-    document.getElementById('sActiveDurationEnabled').checked = c.activeDurationEnabled !== false;
-    document.getElementById('sActiveDurationMin').value = Math.round((c.activeDurationMinMs || 0) / 60000);
-    document.getElementById('sActiveDurationMax').value = Math.round((c.activeDurationMaxMs || 0) / 60000);
-    document.getElementById('sIdleWindow').value = Math.round((c.idleWindowMs || 0) / 60000);
-    document.getElementById('sIdleRetry').value = c.idleRetryProbability;
-    document.getElementById('sIdleWait').value = Math.round((c.idleRetryWaitMs || 0) / 60000);
-    document.getElementById('sSkipProb').value = c.skipProbability ?? 0.15;
-    document.getElementById('sSurrenderProb').value = c.surrenderProbability ?? 0.08;
-    document.getElementById('sContextWindow').value = c.contextWindow;
-    document.getElementById('sMaxChars').value = c.maxReplyChars ?? 500;
-    document.getElementById('sBurstEnabled').checked = c.burstEnabled !== false;
-    document.getElementById('sBurstIntervalMin').value = c.burstIntervalMinMs ?? 1000;
-    document.getElementById('sBurstIntervalMax').value = c.burstIntervalMaxMs ?? 3000;
-    document.getElementById('sLongGapProb').value = c.longGapProbability ?? 0.1;
-    document.getElementById('sLongGapMin').value = c.longGapMinMs ?? 2500;
-    document.getElementById('sLongGapMax').value = c.longGapMaxMs ?? 5000;
-    document.getElementById('sKeywords').value = (c.mustReplyKeywords || []).join(', ');
-    document.getElementById('sProactiveEnabled').checked = c.proactiveEnabled !== false;
-    document.getElementById('sProactiveIdle').value = Math.round((c.proactiveIdleThresholdMs || 0) / 60000);
-    document.getElementById('sProactiveCheckMin').value = Math.round((c.proactiveCheckMinMs || 0) / 60000);
-    document.getElementById('sProactiveCheckMax').value = Math.round((c.proactiveCheckMaxMs || 0) / 60000);
-    document.getElementById('sProactiveProb').value = c.proactiveProbability;
-  } catch {}
-}
-
-// 每 3 秒只刷新状态徽章/摘要缓冲，不碰输入框
-async function refreshSocialStatus() {
-  try {
-    const s = await api('/api/social');
-    const buff = Object.entries(s.pendingSummaries || {}).map(([k, n]) => k + ':' + n).join('  ') || '无';
-    const phaseLabel = { idle: '观望', active: '活跃', probing: '试探', exiting: '退场中' };
-    const phaseClass = { idle: 'pill g', active: 'pill b', probing: 'pill r', exiting: 'pill' };
-    const stateEntries = Object.entries(s.states || {});
-    const sel = document.getElementById('sStateKey');
-    const prevSel = sel.value;
-    sel.innerHTML = '<option value="">选择会话</option>';
-    for (const [k] of stateEntries) {
-      const opt = document.createElement('option');
-      opt.value = k;
-      opt.textContent = k;
-      sel.appendChild(opt);
-    }
-    if (prevSel && [...sel.options].some(o => o.value === prevSel)) sel.value = prevSel;
-    let html = '摘要缓冲: ' + esc(buff) + '<br>状态:';
-    if (!stateEntries.length) html += ' 暂无（发过消息的群会显示状态）';
-    for (const [k, v] of stateEntries) {
-      html += ` <span class="${phaseClass[v.phase] || 'pill'}">${esc(k)} · ${phaseLabel[v.phase] || esc(v.phase)}</span>`;
-    }
-    document.getElementById('socialStatus').innerHTML = html;
-  } catch {}
-}
-
-document.getElementById('socialSave').addEventListener('click', async () => {
-  const n = (id) => Number(document.getElementById(id).value);
-  const r = await api('/api/social', 'POST', {
-    triggerProbability: Math.min(1, Math.max(0, n('sTrigger'))),
-    activeCheckMinMs: Math.max(5, n('sCheckMin')) * 1000,
-    activeCheckMaxMs: Math.max(5, n('sCheckMax')) * 1000,
-    activeReplyDelayMinMs: Math.max(0, n('sActiveDelayMin')) * 1000,
-    activeReplyDelayMaxMs: Math.max(0, n('sActiveDelayMax')) * 1000,
-    activeDurationEnabled: document.getElementById('sActiveDurationEnabled').checked,
-    activeDurationMinMs: Math.max(1, n('sActiveDurationMin')) * 60000,
-    activeDurationMaxMs: Math.max(1, n('sActiveDurationMax')) * 60000,
-    idleWindowMs: Math.max(1, n('sIdleWindow')) * 60000,
-    idleRetryProbability: Math.min(1, Math.max(0, n('sIdleRetry'))),
-    idleRetryWaitMs: Math.max(1, n('sIdleWait')) * 60000,
-    skipProbability: Math.min(1, Math.max(0, n('sSkipProb'))),
-    surrenderProbability: Math.min(1, Math.max(0, n('sSurrenderProb'))),
-    contextWindow: Math.min(100, Math.max(1, n('sContextWindow'))),
-    maxReplyChars: Math.max(1, n('sMaxChars')),
-    burstEnabled: document.getElementById('sBurstEnabled').checked,
-    burstIntervalMinMs: Math.max(0, n('sBurstIntervalMin')),
-    burstIntervalMaxMs: Math.max(0, n('sBurstIntervalMax')),
-    longGapProbability: Math.min(1, Math.max(0, n('sLongGapProb'))),
-    longGapMinMs: Math.max(0, n('sLongGapMin')),
-    longGapMaxMs: Math.max(0, n('sLongGapMax')),
-    mustReplyKeywords: document.getElementById('sKeywords').value.split(/[,，]/).map(x => x.trim()).filter(Boolean),
-    proactiveEnabled: document.getElementById('sProactiveEnabled').checked,
-    proactiveIdleThresholdMs: Math.max(1, n('sProactiveIdle')) * 60000,
-    proactiveCheckMinMs: Math.max(1, n('sProactiveCheckMin')) * 60000,
-    proactiveCheckMaxMs: Math.max(1, n('sProactiveCheckMax')) * 60000,
-    proactiveProbability: Math.min(1, Math.max(0, n('sProactiveProb')))
-  });
-  document.getElementById('socialMsg').textContent = r.ok ? '✅ 已保存' : ('❌ ' + (r.error || '失败'));
-  document.getElementById('socialMsg').className = r.ok ? 'meta ok' : 'meta err';
-  if (r.ok) { loadSocialForm(); refreshSocialStatus(); }
-});
-document.getElementById('socialFlush').addEventListener('click', async () => {
-  const r = await api('/api/social/flush', 'POST', {});
-  document.getElementById('socialMsg').textContent = r.ok ? '✅ 已触发摘要投喂' : ('❌ ' + (r.error || '失败'));
-  document.getElementById('socialMsg').className = r.ok ? 'meta ok' : 'meta err';
-});
-async function setSocialPhase(phase) {
-  const key = document.getElementById('sStateKey').value;
-  if (!key) { alert('请先选择会话'); return; }
-  const r = await api('/api/social/state', 'POST', { key, phase });
-  document.getElementById('socialMsg').textContent = r.ok ? ('✅ 已设为' + (phase === 'active' ? '活跃' : '观望')) : ('❌ ' + (r.error || '失败'));
-  document.getElementById('socialMsg').className = r.ok ? 'meta ok' : 'meta err';
-  refreshSocialStatus();
-}
-document.getElementById('sStateActive').addEventListener('click', () => setSocialPhase('active'));
-document.getElementById('sStateIdle').addEventListener('click', () => setSocialPhase('idle'));
-
 let slangEntriesCache = [];
 let slangSelected = new Set();
 let slangActiveTab = 'candidate';
@@ -4163,6 +3809,10 @@ function renderSlangPanel() {
 async function refreshSlang() {
   try {
     const r = await api('/api/slang');
+    if (!slangConfigLoaded) {
+      applySlangConfig(r.config || {});
+      slangConfigLoaded = true;
+    }
     slangEntriesCache = r.entries || [];
     renderSlangPanel();
   } catch (e) {
@@ -4337,18 +3987,16 @@ document.getElementById('slangResearch').addEventListener('click', async () => {
   const r = await api('/api/slang/research', 'POST', {});
   setSlangMsg(r.ok ? ('✅ 已触发研究 ' + r.count + ' 条') : ('❌ ' + (r.error || '失败')), r.ok);
 });
-function loadSlangConfig() {
-  api('/api/slang').then(r => {
-    const c = r.config || {};
-    document.getElementById('slangEnabled').checked = c.enabled !== false;
-    document.getElementById('slangExtractMin').value = c.extractMinMessages ?? 10;
-    document.getElementById('slangCooldown').value = c.extractCooldownMs ?? 300000;
-    document.getElementById('slangThresholds').value = (c.inferenceThresholds || [2, 4, 8]).join(', ');
-    document.getElementById('slangInjectMax').value = c.injectMax ?? 8;
-    document.getElementById('slangLearnerPreset').value = c.learnerPreset || 'qq-chat';
-    document.getElementById('slangWorkspaceTitle').value = c.workspaceTitle || 'QQ 黑话学习';
-    document.getElementById('slangAutoResearch').checked = c.autoResearch !== false;
-  }).catch(() => {});
+let slangConfigLoaded = false;
+function applySlangConfig(c) {
+  document.getElementById('slangEnabled').checked = c.enabled !== false;
+  document.getElementById('slangExtractMin').value = c.extractMinMessages ?? 10;
+  document.getElementById('slangCooldown').value = c.extractCooldownMs ?? 300000;
+  document.getElementById('slangThresholds').value = (c.inferenceThresholds || [2, 4, 8]).join(', ');
+  document.getElementById('slangInjectMax').value = c.injectMax ?? 8;
+  document.getElementById('slangLearnerPreset').value = c.learnerPreset || 'qq-chat-v2';
+  document.getElementById('slangWorkspaceTitle').value = c.workspaceTitle || 'QQ 黑话学习';
+  document.getElementById('slangAutoResearch').checked = c.autoResearch !== false;
 }
 document.getElementById('slangConfigSave').addEventListener('click', async () => {
   const r = await api('/api/slang/config', 'POST', {
@@ -4364,11 +4012,11 @@ document.getElementById('slangConfigSave').addEventListener('click', async () =>
   const msg = document.getElementById('slangConfigMsg');
   msg.textContent = r.ok ? '✅ 已保存' : ('❌ ' + (r.error || '失败'));
   msg.className = r.ok ? 'meta ok' : 'meta err';
-  if (r.ok) loadSlangConfig();
+  if (r.ok) { slangConfigLoaded = false; refreshSlang(); }
 });
 
 function loadSecurity() {
-  api('/api/security').then(r => {
+  return api('/api/security').then(r => {
     document.getElementById('secInterceptNotify').checked = r.security?.interceptNotify !== false;
     // state/ 的 ACL 是否收紧（Windows 上需要管理员权限，未提权时会失败）。
     // 明确警示 + 给出可复制的命令，而不是让用户以为已经安全。
@@ -4428,8 +4076,7 @@ const consolePages = {
   overview: ['运行总览', '让每一次连接，都自然发生。', '掌握桥接状态，轻松管理你的 QQ 智能伙伴。'],
   sessions: ['会话与审批', '让每一段对话，都有迹可循。', '查看 QQ 与 DSH 的会话映射，以及等待你回复的审批和提问。'],
   persona: ['人格与角色', '给你的伙伴，一点独特个性。', '选择已有角色，或用自己的语言写下新的性格与表达方式。'],
-  'social-v2': ['二代仿真', '自主参与，恰到好处。', '管理 AI 的工具、唤醒与发言节奏。展开需要调整的分组，修改后保存参数。'],
-  'social-v1': ['一代仿真', '为自然对话，设定合适的节奏。', '调整参与概率、活跃周期和分条发送；所有配置项完整保留。'],
+  'social-v2': ['聊天与行为', '聊天与行为', '设置自动回复、会话唤醒和工具权限。'],
   slang: ['黑话词库', '读懂群聊里的，言外之意。', '从候选到确认，让 AI 逐渐熟悉大家的表达习惯。'],
   usage: ['令牌与花费', '每一次思考，都算得清楚。', '实时查看 AI 的 token 消耗与花费，可下钻到每个群、每个好友、每一轮对话。'],
   access: ['访问与安全', '明确边界，安心连接。', '管理允许对话的对象、管理员权限与控制台访问凭证。'],
@@ -4461,8 +4108,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   document.title = consolePages[page][0] + ' · QQ 桥接控制台';
   if (updateHash && location.hash !== '#' + page) history.pushState({}, '', '#' + page);
   closeConsoleSearch();
-  // 语音库按需加载：进入二代仿真页时才探测（避免每次开控制台都压网关）。
-  if (page === 'social-v2' && typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
+  refreshVisiblePage();
   if (focus) {
     document.getElementById('mainContent').focus({ preventScroll: true });
     document.getElementById(target || 'mainContent')?.scrollIntoView({ block: 'start', behavior: 'instant' });
@@ -4480,7 +4126,7 @@ document.querySelector('.skip-link').addEventListener('click', event => {
   document.getElementById('mainContent').focus();
   document.getElementById('mainContent').scrollIntoView({ block: 'start', behavior: 'instant' });
 });
-function updateOverview(status, modeLabel) {
+function updateOverview(status) {
   const connection = document.getElementById('statusText');
   connection.textContent = status.dshReady ? 'DSH 已连接' : 'DSH 未连接';
   connection.className = 'status-badge ' + (status.dshReady ? 'online' : 'offline');
@@ -4488,7 +4134,7 @@ function updateOverview(status, modeLabel) {
   document.getElementById('metricDsh').className = status.dshReady ? 'ok' : 'err';
   document.getElementById('metricDshHint').textContent = status.dshReady ? '桥接状态已同步' : '请检查 DSH 是否运行';
   renderSnowlumaHealth(status.snowluma);
-  document.getElementById('metricMode').textContent = modeLabel.replace('模式', '');
+  syncReplyState(status);
   document.getElementById('metricRole').textContent = '角色 · ' + (status.role || '默认人格');
   document.getElementById('accessSummary').textContent = '管理员 ' + (status.ownerQQ || '未设置') + ' · ' + (status.allowGroups || []).length + ' 个白名单群 · ' + (status.allowPrivate || []).length + ' 位白名单好友';
   document.getElementById('lastUpdated').textContent = '状态同步于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -4516,7 +4162,7 @@ function setConnectionError(error) {
 }
 document.getElementById('refreshConsole').addEventListener('click', async function () {
   this.disabled = true;
-  await Promise.allSettled([refresh(), refreshSessions(), refreshPending(), refreshSocialStatus(), refreshV2Activity()]);
+  await refreshVisiblePage();
   this.disabled = false;
   if (document.getElementById('connectionAlert').hidden) showConsoleToast('运行状态已刷新');
 });
@@ -4535,14 +4181,13 @@ document.querySelectorAll('input,select,textarea').forEach(input => {
     }
     input.setAttribute('aria-label', label.textContent.trim() + (siblings.length > 1 ? (siblings.indexOf(input) === 0 ? '（下限）' : '（上限）') : ''));
   } else {
-    const names = { consoleTokenInput: '新的控制台访问令牌', closedPreset: '封闭 Agent 使用的 DSH 预设', tsKind: '测试消息目标类型', aiNotifyKind: '后台提醒目标类型', sStateKey: '一代仿真会话', v2SessionSelect: '二代仿真白名单会话', slangLimitCand: '候选词显示数量', slangLimitConfirmed: '已确认词显示数量', slangLimitRejected: '已拒绝词显示数量' };
+    const names = { consoleTokenInput: '新的控制台访问令牌', tsKind: '测试消息目标类型', aiNotifyKind: '后台提醒目标类型', v2SessionSelect: '白名单会话', slangLimitCand: '候选词显示数量', slangLimitConfirmed: '已确认词显示数量', slangLimitRejected: '已拒绝词显示数量' };
     input.setAttribute('aria-label', names[input.id] || input.placeholder || input.closest('section')?.querySelector('h2')?.textContent || '设置');
   }
 });
-const primaryActions = ['roleSet','roleCreate','socialSave','v2ConfigSave','v2ConfigSaveTop','wlSave','secSave','consoleTokenSave','tsSend','aiNotifySend','slangAdd','slangConfigSave','slangModalDirectConfirm'];
+const primaryActions = ['roleSet','roleCreate','v2ConfigSave','v2ConfigSaveTop','wlSave','secSave','consoleTokenSave','tsSend','aiNotifySend','slangAdd','slangConfigSave','slangModalDirectConfirm'];
 primaryActions.forEach(id => document.getElementById(id)?.classList.add('primary'));
 document.querySelectorAll('.meta[id$="Msg"], .meta[id$="Msg2"]').forEach(el => el.setAttribute('role','status'));
-document.getElementById('section-mode').querySelector('h2').dataset.note = '选择后即时生效';
 document.getElementById('section-activity').querySelector('h2').dataset.note = '每 3 秒自动同步';
 
 const searchInput = document.getElementById('consoleSearch');
@@ -4781,7 +4426,6 @@ document.getElementById('usageChartControls').addEventListener('click', (ev) => 
 // 数据分三层：累计总量（DSH tokenUsage 投影，权威）→ 按会话归并 → 逐轮明细。
 // 金额一律在渲染时算，价目表改了不需要重算历史。
 let usageSelectedKey = '';
-let usageConversationsCache = [];
 
 function usageNum(n) {
   const v = Number(n) || 0;
@@ -4842,7 +4486,6 @@ function renderUsageConversations(r) {
   const box = document.getElementById('usageConversations');
   const list = r.conversations || [];
   const sym = r.symbol || '¥';
-  usageConversationsCache = list;
   if (!list.length) {
     box.innerHTML = '<div class="empty-state"><strong>还没有用量记录</strong><p>QQ 会话产生一次 LLM 调用后，这里会按群 / 好友列出 token 与花费。新账本从桥接重启后开始记账。</p></div>';
     return;
@@ -5061,12 +4704,44 @@ document.getElementById('usageClear').addEventListener('click', async () => {
   refreshUsageRecent();
 });
 
+// Shared status drives the header and approval badge. Only the visible page
+// needs its lists. Never refill editable forms on a timer or a tab switch.
+const initialReads = {
+  overview: [refreshDshModel],
+  persona: [refreshRoles, refreshSimPrompt],
+  'social-v2': [loadV2Config, loadV2ToolLog, loadV2SessionOptions],
+  access: [refreshWhitelist, loadSecurity]
+};
+const periodicReads = {
+  overview: [refreshSessions],
+  sessions: [refreshSessions],
+  slang: [refreshSlang],
+  usage: [refreshUsage, refreshUsageChart, refreshUsageRecent]
+};
+const activeReads = new Map();
+const initializedPages = new Set();
+function runPageRead(task) {
+  if (!activeReads.has(task)) {
+    const result = Promise.resolve().then(task).finally(() => activeReads.delete(task));
+    activeReads.set(task, result);
+  }
+  return activeReads.get(task);
+}
+function refreshVisiblePage() {
+  if (document.hidden) return Promise.resolve();
+  const page = currentConsolePage;
+  const tasks = [refresh, refreshPending, ...(periodicReads[page] || [])];
+  if (!initializedPages.has(page)) {
+    initializedPages.add(page);
+    tasks.push(...(initialReads[page] || []));
+  }
+  if (page === 'social-v2' && !voiceLibraryLoaded) tasks.push(loadVoiceLibrary);
+  return Promise.allSettled(tasks.map(runPageRead));
+}
+document.addEventListener('visibilitychange', refreshVisiblePage);
+setInterval(refreshVisiblePage, 3000);
 setConsolePage(location.hash.slice(1), { updateHash:false });
 
-refresh(); refreshRoles(); refreshWhitelist(); refreshSessions(); refreshPending(); refreshPresets(); loadSocialForm(); loadV2Config(); refreshV2Activity(); loadV2ToolLog(); loadV2SessionOptions(); refreshSocialStatus(); refreshSlang(); loadSlangConfig(); loadSecurity(); refreshSimPrompt(); refreshDshModel(); refreshUsage(); refreshUsageChart(); refreshUsageRecent();
-setInterval(() => { refresh(); refreshSessions(); refreshPending(); refreshSocialStatus(); refreshSlang(); }, 3000);
-// 用量看板只在本页可见时轮询：既保证「实时」，又不让其它页白白多打两份接口。
-setInterval(() => { if (currentConsolePage !== 'usage') return; refreshUsage(); refreshUsageChart(); refreshUsageRecent(); }, 3000);
 // 主题切换（纯前端，不发任何请求；选择写入 localStorage，未选择时跟随系统）
 (function () {
   var root = document.documentElement;

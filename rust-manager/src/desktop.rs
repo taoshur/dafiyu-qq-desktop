@@ -14,6 +14,9 @@ pub fn local(url: &tauri::Url) -> bool {
 }
 const WEB_ARGS:&str="--disable-gpu --disable-software-rasterizer --disable-extensions --disable-background-networking --enable-low-end-device-mode --js-flags=--optimize-for-size";
 fn show(app: &AppHandle) -> Result<()> {
+    app.state::<Arc<Context>>()
+        .warm_generation
+        .fetch_add(1, Ordering::SeqCst);
     if let Some(win) = app.get_window("console") {
         win.show()?;
         win.unminimize()?;
@@ -21,6 +24,14 @@ fn show(app: &AppHandle) -> Result<()> {
         return Ok(());
     }
     let ctx = app.state::<Arc<Context>>();
+    // Resolve the first snapshot concurrently with WebView2 startup. The normal
+    // health cache coalesces the renderer request and invalidates on writes.
+    if !ctx.safe && !migration::pending(&ctx) {
+        let initial = ctx.inner().clone();
+        std::thread::spawn(move || {
+            let _ = initial.run("health:snapshot", Value::Null);
+        });
+    }
     let win = WindowBuilder::new(app, "console")
         .title(if ctx.safe {
             "大肥鱼 · Rust 控制台（只读）"
@@ -70,7 +81,98 @@ fn profile(ctx: &Context) -> PathBuf {
         PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default()).join("DafiyuRust/Webview")
     }
 }
+// Watch just the local service listeners. Full WMI and HTTP checks run only
+// after a change or the slower fallback refresh in the visible services page.
+pub fn watch_services(ctx: Arc<Context>, view: Webview, enabled: bool) {
+    let generation = ctx.watch_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    if !enabled || ctx.test {
+        return;
+    }
+    std::thread::spawn(move || {
+        let settings = ctx.settings();
+        let ports = health::ports(Path::new(txt(&settings["repoRoot"])));
+        let mut previous = None;
+        let mut handles = vec![];
+        while ctx.watch_generation.load(Ordering::SeqCst) == generation
+            && !ctx.exit.load(Ordering::Relaxed)
+        {
+            if let Ok(map) = health::listeners() {
+                let owners = ports.map(|port| map.get(&port).copied());
+                let prior = previous.replace(owners);
+                if prior != Some(owners) {
+                    let mut seen = std::collections::HashSet::new();
+                    handles = owners
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .filter(|pid| seen.insert(*pid))
+                        .filter_map(stop::pin)
+                        .collect();
+                }
+                if prior.is_some_and(|old| old != owners)
+                    && view
+                        .eval("window.dispatchEvent(new Event('dafiyu-services-changed'))")
+                        .is_err()
+                {
+                    break;
+                }
+            }
+            if stop::wait_for_change(&handles, config::resources(&settings).watch_ms) {
+                handles.clear();
+                if ctx.watch_generation.load(Ordering::SeqCst) == generation {
+                    let _ = view.eval("window.dispatchEvent(new Event('dafiyu-services-changed'))");
+                }
+            }
+        }
+    });
+}
+// Explicit tray release always destroys the webview. Only ordinary high-performance
+// closes opt into a short warm interval. Don't retain an authenticated embedded view.
+fn close_window(app: &AppHandle) {
+    let ctx = app.state::<Arc<Context>>().inner().clone();
+    if !ctx.safe
+        && !ctx.test
+        && !ctx.exit.load(Ordering::Relaxed)
+        && ctx.settings()["resourceMode"] == "performance"
+        && ctx.embed.lock().is_ok_and(|active| active.is_empty())
+        && app.get_webview("service").is_none()
+    {
+        if let Some(w) = app.get_window("console") {
+            if w.hide().is_ok() {
+                ctx.watch_generation.fetch_add(1, Ordering::SeqCst);
+                let generation = ctx.warm_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(30));
+                    if ctx.exit.load(Ordering::Relaxed)
+                        || ctx.warm_generation.load(Ordering::SeqCst) != generation
+                    {
+                        return;
+                    }
+                    let ui = handle.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        if ctx.warm_generation.load(Ordering::SeqCst) == generation
+                            && ui
+                                .get_window("console")
+                                .is_some_and(|win| matches!(win.is_visible(), Ok(false)))
+                        {
+                            hide(&ui);
+                        }
+                    });
+                });
+                return;
+            }
+        }
+    }
+    hide(app)
+}
 fn hide(app: &AppHandle) {
+    app.state::<Arc<Context>>()
+        .warm_generation
+        .fetch_add(1, Ordering::SeqCst);
+    app.state::<Arc<Context>>()
+        .watch_generation
+        .fetch_add(1, Ordering::SeqCst);
     if let Some(w) = app.get_window("console") {
         let _ = w.destroy();
     }
@@ -86,7 +188,24 @@ fn quit(app: &AppHandle, stop: bool) {
     std::thread::spawn(move || {
         let _guard = ctx.writes.lock().unwrap();
         if stop && ctx.writable() {
-            let _ = ctx.worker.call("@stopOwned", Value::Null);
+            let records = health::records(&ctx.home);
+            if records["bridge"]["signature"] == "dafiyu-chat.exe" {
+                let s = ctx.settings();
+                let repo = Path::new(txt(&s["repoRoot"]));
+                if !matches!(stop::bridge(&ctx,repo,&health::ports(repo),&records["bridge"],true),Ok(Some(result)) if result["ok"]==true)
+                {
+                    ctx.exit.store(false, Ordering::SeqCst);
+                    let _ = show(&app);
+                    return;
+                }
+            }
+            if ["bridge", "snowluma"]
+                .iter()
+                .any(|id| records[*id]["pid"].is_u64())
+            {
+                // The controller rechecks the entire tree and shares its snapshot across both stops.
+                let _ = ctx.worker.call("@stopOwned", Value::Null);
+            }
         }
         ctx.worker.shutdown();
         app.exit(0);
@@ -145,11 +264,9 @@ pub fn run(ctx: Arc<Context>) -> Result<()> {
                     }
                 })
                 .build(h)?;
+            migration::startup(ctx.clone());
             if !flag("--hidden") {
                 show(h)?;
-            }
-            if !ctx.safe && !ctx.test {
-                service::schedule(ctx.clone());
             }
             if ctx.test {
                 let app = h.clone();
@@ -167,7 +284,7 @@ pub fn run(ctx: Arc<Context>) -> Result<()> {
         .on_window_event(|win, e| {
             if let WindowEvent::CloseRequested { api, .. } = e {
                 api.prevent_close();
-                hide(win.app_handle());
+                close_window(win.app_handle());
             }
         })
         .build(tauri::generate_context!())?;
@@ -219,6 +336,14 @@ fn bridge_filter(view: &Webview, token: String, port: u16) -> Result<()> {
     rx.recv_timeout(Duration::from_secs(4))??;
     Ok(())
 }
+// Verify native listeners against the same managed record as the service page.
+// A port, file name or an unreadable bridge.lock is not proof of ownership.
+fn bridge_owner(owner: &health::Proc, record: &Value, res: &Path) -> bool {
+    let managed = owner.matches(record).then_some(owner);
+    health::native_console(Some(owner), managed, res)
+        || (owner.name.eq_ignore_ascii_case("node.exe") && owner.sig("bridge.js"))
+}
+
 pub fn embed(app: &AppHandle, ctx: &Context, ch: &str, p: &Value) -> Result<Value> {
     let mut current = ctx.embed.lock().unwrap();
     if ch == "embed:state" {
@@ -247,17 +372,17 @@ pub fn embed(app: &AppHandle, ctx: &Context, ch: &str, p: &Value) -> Result<Valu
         "只读模式无法打开服务控制台"
     );
     let name = txt(&p["service"]);
+    let s = ctx.settings();
+    let repo = Path::new(txt(&s["repoRoot"]));
     let port = if ctx.test {
         smoke_service(ctx)?
     } else {
         match name {
             "snowluma" => 5099,
-            "bridge" => 3100,
+            "bridge" => health::ports(repo)[3],
             _ => bail!("不支持的服务"),
         }
     };
-    let s = ctx.settings();
-    let repo = Path::new(txt(&s["repoRoot"]));
     if !ctx.test {
         let map = health::listeners()?;
         let pid = map.get(&port).context("服务未监听，请先在服务页启动")?;
@@ -265,7 +390,7 @@ pub fn embed(app: &AppHandle, ctx: &Context, ch: &str, p: &Value) -> Result<Valu
         let owner = procs.get(pid).context("无法确认端口归属")?;
         if name == "bridge" {
             ensure!(
-                owner.sig("bridge.js") && owner.name.eq_ignore_ascii_case("node.exe"),
+                bridge_owner(owner, &health::records(&ctx.home)["bridge"], &resources()),
                 "控制台进程不匹配"
             );
         } else {
@@ -280,6 +405,11 @@ pub fn embed(app: &AppHandle, ctx: &Context, ch: &str, p: &Value) -> Result<Valu
             );
         }
     }
+    let token = if name == "bridge" {
+        Some(health::token(repo).context("未找到控制台令牌")?)
+    } else {
+        None
+    };
     let win = app.get_window("console").context("主窗口已关闭")?;
     let url = tauri::Url::parse(&format!("http://127.0.0.1:{port}/"))?;
     let origin = url.origin();
@@ -299,16 +429,19 @@ pub fn embed(app: &AppHandle, ctx: &Context, ch: &str, p: &Value) -> Result<Valu
         LogicalPosition::new(0., 0.),
         LogicalSize::new(1., 1.),
     )?;
-    if name == "bridge" {
-        bridge_filter(
-            &view,
-            health::token(repo).context("未找到控制台令牌")?,
-            port,
-        )?;
+    let connect = || -> Result<()> {
+        if let Some(token) = token {
+            bridge_filter(&view, token, port)?;
+        }
+        view.navigate(url)?;
+        Ok(())
+    };
+    if let Err(e) = connect() {
+        let _ = view.close();
+        return Err(e);
     }
-    view.navigate(url)?;
     *current = name.to_string();
-    Ok(json!({"ok":true,"running":true,"service":name}))
+    Ok(json!({"ok":true,"running":true,"service":name,"port":port}))
 }
 pub fn smoke(app: AppHandle, phase: String) {
     std::thread::spawn(move || {
@@ -359,4 +492,37 @@ fn smoke_service(ctx: &Context) -> Result<u16> {
         }
     });
     Ok(port)
+}
+
+#[test]
+fn embedded_console_requires_managed_native_listener_or_legacy_bridge() {
+    let dir = Path::new(r"C:\Demo\resources");
+    let file = dir.join("dafiyu-chat.exe").to_string_lossy().to_string();
+    let mut owner = health::Proc {
+        process_id: 17,
+        parent_process_id: 12,
+        name: "dafiyu-chat.exe".into(),
+        executable_path: Some(file.clone()),
+        command_line: Some(format!("\"{file}\" scripts/start-bridge.mjs")),
+        creation_date: Some("20261226151139.000000+480".into()),
+    };
+    let record = json!({"pid":17,"parentPid":12,"exe":file,"startMs":owner.start(),"signature":"dafiyu-chat.exe","cmdline":owner.cmd()});
+    assert!(bridge_owner(&owner, &record, dir));
+    assert!(!bridge_owner(&owner, &Value::Null, dir));
+    assert!(!bridge_owner(&owner, &record, Path::new(r"C:\different")));
+    for (key, val) in [
+        ("pid", json!(18)),
+        ("parentPid", json!(77)),
+        ("startMs", json!(owner.start() + 2000)),
+        ("cmdline", json!("unrelated")),
+    ] {
+        let mut other = record.clone();
+        other[key] = val;
+        assert!(!bridge_owner(&owner, &other, dir));
+    }
+    owner.name = "node.exe".into();
+    owner.command_line = Some("node.exe src/bridge.js".into());
+    assert!(bridge_owner(&owner, &Value::Null, dir));
+    owner.command_line = Some("node.exe src/unrelated.js".into());
+    assert!(!bridge_owner(&owner, &Value::Null, dir));
 }

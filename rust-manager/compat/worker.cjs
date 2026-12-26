@@ -15,6 +15,7 @@ console.log = console.info = console.warn = console.error = () => {};
 let migrationSettings;
 const settings = () => migrationSettings || loadSettings({configFile:path.join(base,'config','config.json')});
 let instance;
+let reviewUntil = 0, loginUntil = 0, selecting = false, active = 0;
 function start(){
   if (instance) return instance;
   if (safe) throw new Error('旧版正在运行或处于安全模式，请先退出旧版再重新启动新版。');
@@ -32,8 +33,15 @@ function start(){
   return instance;
 }
 async function invoke(ch,p){
+  if(ch==='@idle'){
+    // Selection is scoped to a window. Never interrupt an active handler,
+    // a login, an installation, a review session or a scheduled job.
+    if(p.hidden) selecting=false;
+    return active===1 && !selecting && Date.now()>Math.max(reviewUntil,loginUntil)
+      && (!instance || instance.canRelease());
+  }
   if(ch==='@environment')return require('./src/main/environment').detectEnvironment({settings:settings(),snapshot:p.snapshot,checkNetwork:p.network});
-  if(ch==='@migration-record'&&!safe){start().recordCandidates(p.rows,p.append);return true}
+  if(ch==='@migration-record'&&!safe){start().recordCandidates(p.rows,p.append);selecting=true;return true}
   if(ch==='@ping')return process.versions.node;
   const api=start();
   if(ch==='@startup')return true;
@@ -42,16 +50,26 @@ async function invoke(ch,p){
   if(ch==='@channels')return [...handlers.keys()];
   const handler=handlers.get(ch);
   if (!handler)throw new Error('未注册的功能 '+ch);
-  if(ch==='migration:apply'){try{return await handler({},p)}finally{migrationSettings=null}}
-  return handler({},p);
+  let result;
+  try { result = await handler({},p); }
+  finally { if(ch==='migration:apply') migrationSettings=null; }
+  if(result?.ok){
+    if(ch==='migration:apply') selecting=false;
+    if(ch==='memory:review-unlock') reviewUntil=Number(result.expiresAt)||0;
+    if(ch==='douyin:login-start') loginUntil=Date.now()+300000;
+    if(ch==='douyin:login-close'||ch==='douyin:login-check') loginUntil=0;
+  }
+  return result;
 }
 const rl=createInterface({input:process.stdin,crlfDelay:Infinity});
 rl.on('line',async line=>{
   let id;
+  active++;
   try{
     const req=JSON.parse(line);id=req.id;
     const result=await invoke(req.channel,req.payload||{});
     output(JSON.stringify({id,result:result??null})+'\n');
   }catch(e){output(JSON.stringify({id,error:redact(e.message)})+'\n');}
+  finally{active--;}
 });
 rl.on('close',()=>{instance?.dispose();process.exit(0);});

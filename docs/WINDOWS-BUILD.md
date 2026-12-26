@@ -1,5 +1,9 @@
 # Windows x64 构建与验收
 
+## 4.5.0 本地开发验收
+
+使用干净的独立目录准备管理器、桥接、随包 Node 和配套原生模块，运行[驻留和迁移测试](../rust-manager/RESIDENT_AND_MIGRATION.md)。本地验证目录可执行文件与安装器的验证分开记录。不要将用户的配置、原数据库、测试副本或日志打进安装包。
+
 ## 构建环境
 
 使用 PowerShell 7、Git、Node.js 24 和 npm、Rust stable MSVC x64、Visual Studio C++ 构建工具、Windows SDK、NSIS 3 Unicode 和 WebView2。将 `makensis.exe` 加入 PATH。验收另需 Python 和 `psutil`，目录交互测试使用 `pywin32`。
@@ -37,3 +41,19 @@ python rust-manager/scripts/test-directory.py
 ```
 
 `npm run build` 调用 [build.ps1 -Standard](../rust-manager/scripts/build.ps1)，编译桥接与管理器，测试原生模块，生成 `rust-manager/dist/Dafiyu-Rust-Setup.exe` 和 `SHA256SUMS.txt`。`verify:build` 通过 `/ISOLATED` 检查安装文件、组件部署、模拟数据、WebView 页面和卸载。仅发布安装包与校验清单，不上传私有构建目录、测试结果、独立 SnowLuma 文件或旧版更新清单。
+
+## 从旧版控制中心切换到 Rust 版
+
+本节适用于包含 `scripts/retire-legacy.ps1` 的新构建。GitHub 已发布的 v2.1.0 安装包没有此步骤。
+
+新安装器在写入程序、快捷方式和卸载注册信息后，自动检查当前用户的旧版控制中心。安装器不弹出旧版卸载确认，不调用注册表里的卸载命令，不停止外部服务。当前覆盖 1.2.5 和 1.3.0 中与 `legacy-files.txt` 清单匹配的文件。新增支持版本前，需要核对发行目录、相对路径和 SHA-256。
+
+- 发现运行中的旧进程、组件目录被引用、用户数据、未识别文件或路径重叠时，保留旧版并在完成页说明。
+- 对确认归属的旧文件逐个暂存，重命名遇到文件锁时回退。配置、记忆库、独立组件、运行日志和缓存不会随旧程序一起删除。
+- 只移除指向旧程序的快捷方式和匹配的旧版守护任务。隔离安装 `/ISOLATED` 不访问真实旧版清理流程。
+
+可在 `rust-manager` 下用 Windows PowerShell 执行以下测试。参数指向本机已安装的旧版，或对应的 `win-unpacked` 目录。测试只将清单中的文件复制到 `target` 下，在副本中模拟卸载记录和计划任务。未打包目录缺少卸载器时使用同版本主程序模拟其版本信息，测试不会启动副本中的任何程序。
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File scripts/test-retire-legacy.ps1 -LegacySource "C:\path\to\Dafiyu Control Center"
+```

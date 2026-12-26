@@ -15,7 +15,7 @@ struct Session {
     child: Child,
     input: ChildStdin,
     pending: Pending,
-    pinned: bool,
+    last_use: Instant,
 }
 pub struct Worker {
     home: PathBuf,
@@ -77,7 +77,7 @@ impl Worker {
             child,
             input,
             pending,
-            pinned: false,
+            last_use: Instant::now(),
         })
     }
     pub fn call(&self, ch: &str, p: Value) -> Result<Value> {
@@ -95,17 +95,7 @@ impl Worker {
                 *lock = Some(self.spawn()?);
             }
             let s = lock.as_mut().unwrap();
-            if matches!(
-                ch,
-                "@startup"
-                    | "install:start"
-                    | "singing:generate"
-                    | "douyin:config-save"
-                    | "douyin:login-start"
-                    | "memory:review-unlock"
-            ) {
-                s.pinned = true;
-            }
+            s.last_use = Instant::now();
             s.pending.lock().unwrap().insert(id, tx);
             if let Err(e) = writeln!(s.input, "{}", json!({"id":id,"channel":ch,"payload":p})) {
                 s.pending.lock().unwrap().remove(&id);
@@ -129,14 +119,40 @@ impl Worker {
         }
         Ok(value["result"].take())
     }
+    pub fn absent(&self) -> bool {
+        self.session.lock().unwrap().is_none()
+    }
     pub fn release_idle(&self) {
-        let mut lock = self.session.lock().unwrap();
-        if lock
-            .as_ref()
-            .is_some_and(|s| !s.pinned && s.pending.lock().unwrap().is_empty())
-        {
+        self.reap(Duration::ZERO);
+    }
+    pub fn reap(&self, minimum: Duration) {
+        // Reserve the session until the worker confirms that its background
+        // jobs, active review and installation leases have ended.
+        let Ok(mut lock) = self.session.try_lock() else {
+            return;
+        };
+        let Some(s) = lock.as_mut() else { return };
+        if s.last_use.elapsed() < minimum || !s.pending.lock().unwrap().is_empty() {
+            return;
+        }
+        let id = self.seq.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        s.pending.lock().unwrap().insert(id, tx);
+        let sent = writeln!(
+            s.input,
+            "{}",
+            json!({"id":id,"channel":"@idle","payload":{"hidden":minimum.is_zero()}})
+        )
+        .is_ok();
+        let idle = sent
+            && rx
+                .recv_timeout(Duration::from_millis(200))
+                .is_ok_and(|reply| reply["result"] == true);
+        s.pending.lock().unwrap().remove(&id);
+        if idle {
             if let Some(mut session) = lock.take() {
                 drop(session.input);
+                drop(lock);
                 let _ = session.child.wait();
             }
         }
@@ -161,6 +177,11 @@ pub fn platform(op: &str) -> Result<()> {
     let mut bytes = vec![];
     std::io::stdin().take(1048576).read_to_end(&mut bytes)?;
     match op {
+        "service-tree" => {
+            let home = PathBuf::from(env::var_os("DF_HOME").context("缺少控制中心目录")?);
+            let rows = health::service_tree(&home)?;
+            serde_json::to_writer(std::io::stdout().lock(), &rows)?;
+        }
         "protect" | "unprotect" => {
             use std::ptr::{null, null_mut};
             use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};

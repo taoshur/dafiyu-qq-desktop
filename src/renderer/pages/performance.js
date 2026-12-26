@@ -1,0 +1,82 @@
+// Keep navigation, focus, and scroll outside the periodically refreshed region.
+const perfView = { data:null, timer:null, pending:null, error:false };
+function stopPerformance() {
+  clearTimeout(perfView.timer);
+  perfView.timer = null;
+}
+function performancePage() {
+  return '<section id="perf-live" class="perf-stack">' + performanceContent() + '</section>';
+}
+function perfPlot(rows, column, label, unit, at) {
+  const values = rows.filter(r => Number.isFinite(r[column]));
+  const peak = Math.max(1, ...values.map(r => r[column]));
+  const marks = [];
+  let prev;
+  for (const row of values) {
+    const x = Math.max(0, 600 - (at - row[0]) / 144000).toFixed(2);
+    const y = (76 - row[column] / peak * 70).toFixed(2);
+    const join = prev && row[0] - prev <= 60000;
+    marks.push((join ? 'L' : 'M') + x + ',' + y + (join ? '' : 'h0.5'));
+    prev = row[0];
+  }
+  return `<article class="card panel"><div class="section-title"><h3>${label}</h3><span>${values.length ? '峰值 ' + Math.max(...values.map(r=>r[column])).toFixed(1) + unit : '暂无样本'}</span></div>
+    <svg role="img" aria-label="${label}，最近 24 小时" viewBox="0 0 600 82" preserveAspectRatio="none">
+      <path d="M0 6H600 M0 41H600 M0 76H600" stroke="var(--line)" />
+      <path d="${marks.join(' ')}" fill="none" stroke="var(--teal)" stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+    </svg><div class="perf-axis"><span>24 小时前</span><span>12 小时前</span><span>现在</span></div></article>`;
+}
+function performanceContent() {
+  const data = perfView.data;
+  if (perfView.error) return '<div class="notice">性能数据暂时不可用，将在本页自动重试。</div>';
+  if (!data) return '<div class="log-empty">正在读取本机性能数据…</div>';
+  if (data.isolated) return '<div class="notice">隔离或只读模式下已暂停性能采集。</div>';
+  const c = data.current, s = c.stats || {}, mem = data.memory, rows = data.history || [];
+  const fmt = (n, unit='', places=0) => Number.isFinite(n) ? n.toFixed(places) + unit : '—';
+  const names={manager:'管理器',bridge:'QQ Bridge',snowluma:'SnowLuma',dsh:'DSH'};
+  const largest=Object.keys(names).filter(k=>Number.isFinite(c.groups[k]?.mb)).sort((a,b)=>c.groups[b].mb-c.groups[a].mb)[0];
+  const memoryHint=largest?'占用最多 · '+names[largest]+' '+fmt(c.groups[largest].mb,' MiB'):'已识别的进程树';
+  const metric = (title,value,sub) => `<article class="card panel"><span>${title}</span><strong>${value}</strong><small>${sub}</small></article>`;
+  const table = (heads,body) => `<table><thead><tr>${heads.map(x=>'<th>'+x+'</th>').join('')}</tr></thead><tbody>${body.map(a=>'<tr>'+a.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')}</tbody></table>`;
+  return `<div class="perf-axis"><b>${esc(c.qq.label)}</b><span>${c.native ? 'Bridge 内核 '+esc(c.native)+' · ' : ''}${new Date(c.at).toLocaleTimeString()} 采样</span></div>
+    ${c.alert ? '<div class="notice">'+esc(c.alert)+'</div>' : ''}
+    ${data.trend ? '<div class="notice">'+esc(data.trend)+'</div>' : ''}
+    <div class="perf-grid">
+    ${metric('进程树私有内存合计',fmt(c.mb,' MiB'),memoryHint)}
+    ${metric('CPU 占用',fmt(c.cpu,'%',1),'相对整机逻辑核心')}
+    ${metric('平均回复',fmt(c.timings.total?.meanMs,' ms'),'最近最多 256 次快回复')}
+    ${metric('快通道命中率',fmt(s.routed ? 100*s.sent/s.routed : null,'%',1),fmt(s.sent)+' 次发出 / '+fmt(s.routed)+' 次判断')}
+    </div>
+    <div class="perf-pair"><article class="card panel"><div class="section-title"><h3>进程资源</h3><span>子进程只计一次</span></div>
+    ${table(['服务','进程','私有 MiB','CPU'],[['manager','管理器'],['bridge','QQ Bridge'],['snowluma','SnowLuma'],['dsh','DSH']].map(([k,label])=>{const g=c.groups[k];return [label,fmt(g?.count),fmt(g?.mb,'',1),fmt(g?.cpu,'%',1)]}))}
+    <p class="service-detail">执行中 ${fmt(s.active)}　排队 ${fmt(s.queued)}　累计异常 ${fmt(s.failed)}</p>
+    <p class="service-detail">${c.stats?'队列计数仅含快速通道，累计值从桥接启动时算起。首字仅统计流式响应。缩进项已计入对应合计。':'当前桥接没有队列统计。未识别的指标显示为 —。'}</p></article>
+    <article class="card panel"><div class="section-title"><h3>快速回复耗时</h3><span>毫秒</span></div>
+    ${table(['阶段','均值','中位数','P95'],[['beforeQueue','接收处理'],['queue','排队'],['prepare','准备'],['memory','　记忆检索'],['model','模型合计'],['firstToken','　流式首字'],['modelComplete','　请求完成'],['send','发送合计'],['sendWait','　等候发送'],['gateway','　网关请求'],['total','全程']].map(([k,label])=>{const t=c.timings[k];return [label,fmt(t?.meanMs),fmt(t?.p50Ms),fmt(t?.p95Ms)]}))}</article></div>
+    ${c.historyError || !data.history ? '<div class="notice">趋势缓存不可用</div>' : ''}
+    <div class="perf-pair">${perfPlot(rows,1,'私有内存合计',' MiB',c.at)}${perfPlot(rows,2,'CPU 占用','%',c.at)}</div>
+    ${perfPlot(rows,3,'快速回复平均耗时',' ms',c.at)}
+    <article class="card panel"><div class="section-title"><h3>记忆库检查</h3><span>只读 · 最多每 10 分钟检查一次</span></div>
+    <p class="service-detail">${!mem?'未找到可检查的记忆库或数据库正在忙。':!mem.ok?'数据库快速检查异常，请先备份。':'SQLite 快速检查通过。待审事实中，缺少主体 QQ '+fmt(mem.missing)+' 条，重复 '+fmt(mem.duplicates)+' 条，同一会话、主体和属性存在不同值 '+fmt(mem.conflicts)+' 组。'}</p>
+    <button type="button" class="btn" data-open-page="memory">查看长期记忆</button></article>`;
+}
+async function refreshPerformance() {
+  stopPerformance();
+  if (document.hidden || state.page !== 'performance') return;
+  if (perfView.pending) return perfView.pending;
+  perfView.pending = Promise.resolve().then(()=>api.performanceReport()).then(result=>{
+    perfView.data = result;
+    perfView.error = false;
+  }).catch(()=>{perfView.error=true;}).finally(()=>{
+    perfView.pending=null;
+    if (document.hidden || state.page !== 'performance') return;
+    const node = document.getElementById('perf-live');
+    if (node) node.innerHTML = performanceContent();
+    else render();
+    perfView.timer=setTimeout(refreshPerformance,perfView.data?.refreshMs || 5000);
+  });
+  return perfView.pending;
+}
+document.addEventListener('visibilitychange',()=>{
+  if (state.page !== 'performance') return;
+  if(document.hidden) stopPerformance(); else void refreshPerformance();
+});
