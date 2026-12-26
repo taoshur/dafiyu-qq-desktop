@@ -1,18 +1,22 @@
-# 大肥鱼桌面控制中心
+# 大肥鱼桌面控制中心 · Rust 重构版
 
-大肥鱼管理器让你在 Windows 上管理 **SnowLuma、QQ Bridge 和 DeepSeek Harness（DSH）**。从启动机器人、检查 QQ 连接，到查看长期记忆、翻阅日记和配置点歌翻唱，都可以在同一个窗口里完成。
+**大肥鱼管理器的桌面主程序已用 Rust 重构。** 新版从 1.x 使用的 Electron 迁移到 Tauri 2，保留了原有页面和操作方式。这次重构重点优化了后台内存占用、服务状态刷新和托管服务的启停速度。
 
-**4.6.0 标准完整版** 沿用 1.x 的页面和操作方式，桌面端使用 Rust 和 Tauri 2。现在由管理器自动选择适合当前项目的桥接方式。收发消息、查看记忆和调整设置都不需要手动切换引擎。
+在 Windows 上，你可以用同一个窗口管理 **SnowLuma、QQ Bridge 和 DeepSeek Harness（DSH）**，检查 QQ 连接、查看长期记忆、翻阅日记和配置点歌翻唱。
 
 **[下载 v4.6.0 标准完整版 · Windows x64](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.6.0/Dafiyu-Rust-Setup.exe)**　[发布页与校验文件](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v4.6.0)　[版本说明](docs/RELEASE-4.6.0.md)　[配置文件清单](docs/CONFIG-INVENTORY.md)　[翻唱配置](engines/singing/README.md)
 
-[本次重构](#changes) · [安装包内容](#download) · [接入已有机器人](#existing) · [全新安装](#fresh) · [功能详解](#features) · [常见问题](#faq) · [项目架构](#architecture) · [开发与构建](#build)
+[Rust 重构与 4.6.0 变化](#changes) · [安装包内容](#download) · [接入已有机器人](#existing) · [全新安装](#fresh) · [功能详解](#features) · [常见问题](#faq) · [项目架构](#architecture) · [开发与构建](#build)
 
 <a id="changes"></a>
 
-## 4.6.0 有哪些变化
+## Rust 重构带来了哪些变化
 
-- **消息收发**　管理器提供一套桥接入口。内置 QQ Bridge 保留二代仿真，移除了聊天模式、封闭 Agent 和一代仿真的切换入口。Rust 负责连接和常用文字回复，复杂媒体、工具与 DSH 仍可按需调用 Node。
+**桌面管理器**的窗口、托盘、服务进程检测、SQLite 记忆查询和数据备份都由 Rust 处理。原有页面通过系统 WebView2 显示。在节能和均衡模式下，关闭主窗口后可以释放窗口占用的内存，托盘和已启动的服务继续运行。
+
+### 4.6.0 标准完整版
+
+- **消息收发**　管理器根据项目自动选择桥接方式，无需手动切换引擎。内置 QQ Bridge 只保留二代仿真，由 Rust 负责连接和常用文字回复。复杂媒体、工具与 DSH 仍可按需调用 Node.js。
 - **控制台**　总览优先读取当前页面需要的数据，切到后台时暂停聊天页轮询，回到前台立即刷新。模拟测试中，总览首次打开的本机请求从 16 次降到 4 次。
 - **QQ 空间**　两条读取通道共用提醒队列和防重逻辑。同一轮同时发现动态和评论时，合并为一次评论提醒。
 - **停止服务**　检查进程树时同时核对启动时间，避免 Windows 重用进程号后，把更早启动的程序误认成桥接子进程。
