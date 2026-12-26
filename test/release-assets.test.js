@@ -66,7 +66,14 @@ test('Rust release versions, bridge template and standard installer agree', () =
     assert.equal(/^version\s*=\s*"([^"]+)"/m.exec(raw)?.[1], tauri.version);
   }
   const nsis = fs.readFileSync(path.join(base, 'rust-manager/installer.nsi'), 'utf8');
-  assert.ok(nsis.includes('VIProductVersion "' + tauri.version + '.0"'));
+  const installerVersion = /^!define DAFIYU_VERSION "([^"]+)"/m.exec(nsis)?.[1];
+  assert.equal(installerVersion, tauri.version);
+  const metadata = nsis.replaceAll('${DAFIYU_VERSION}', installerVersion);
+  assert.ok(metadata.includes('VIProductVersion "' + tauri.version + '.0"'));
+  assert.ok(metadata.includes('VIAddVersionKey "FileVersion" "' + tauri.version + '"'));
+  assert.ok(metadata.includes('"DisplayVersion" "' + tauri.version + '"'));
+  assert.ok(metadata.includes('Name "大肥鱼管理器 ' + tauri.version + ' · Rust 标准完整版"'));
+  assert.ok(metadata.includes('欢迎安装大肥鱼管理器 ' + tauri.version + ' Rust 标准完整版'));
   assert.equal(require('../vendor/qq-bridge/package-lock.json').packages[''].version, bundled.version);
   assert.equal(require('../src/main/install-catalog').catalogFor('bridge').version, 'v' + bundled.version);
   assert.equal(config.ownerQQ, null);
