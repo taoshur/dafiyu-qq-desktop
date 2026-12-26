@@ -21,6 +21,21 @@ use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 mod console;
 #[path = "direct.rs"]
 mod direct;
+#[path = "../../telemetry.rs"]
+mod telemetry;
+fn record(status: &Status, native: bool, raw: V) {
+    let mut s = status.lock().unwrap();
+    let seq = s["routeSeq"].as_u64().unwrap_or(0).saturating_add(1);
+    s["routeSeq"] = json!(seq);
+    if !s["routes"].is_array() {
+        s["routes"] = json!([])
+    }
+    let rows = s["routes"].as_array_mut().unwrap();
+    if rows.len() >= 128 {
+        rows.remove(0);
+    }
+    rows.push(telemetry::clean(&raw, native, seq));
+}
 #[path = "feeds.rs"]
 mod feeds;
 #[path = "growth.rs"]
@@ -624,6 +639,7 @@ pub async fn run() -> Result<()> {
     status.lock().unwrap()["nativeGrowth"] = json!(direct.stock_growth);
     let mut maintenance_at = now() + 15000;
     let mut ledger_retry = Instant::now() + Duration::from_secs(2);
+    let mut maintenance: Option<tokio::task::JoinHandle<()>> = None;
     if primary {
         archive::init();
         tokio::task::spawn_blocking(model_http::warm_client);
@@ -685,122 +701,137 @@ pub async fn run() -> Result<()> {
     log("Rust 驻留引擎开始监听");
     loop {
         let event = tokio::select! {
-          _=quit.changed(),if !stop_requested=>{if !*quit.borrow(){return Err(err("停止通道关闭"))} stop_requested=true;None},
-          _=pool.join_next(),if !stop_requested=>{if !*quit.borrow(){return Err(err("服务任务意外结束"))}stop_requested=true;None},
-          _=tick.tick()=>{
-             let t=now();
-             {
-                let mut state=status.lock().unwrap();
-                state["uptimeSec"]=json!(started.elapsed().as_secs());
-                state["queuedWork"]=json!(waiting.len());
-                state["savedTimers"]=json!(if worker.is_none(){agenda.as_object().map_or(0,|m|m.len())}else{0});
-                state["adapterSec"]=json!(worker.as_ref().map_or(0,|w|w.since.elapsed().as_secs()));
-             }
-             if primary {
-                direct.expire(&status,false);
-                if !stop_requested&&worker.is_none(){direct.tick_stickers(&status,&out);}
-                if friend_probe.as_ref().is_some_and(|(_,due)|*due<=t){
-                    friend_probe=None;
-                    friends=t+60000;
-                }
-                if worker.is_none() && Instant::now()>=ledger_retry {
-                    ledger_retry=Instant::now()+Duration::from_secs(15);
-                    if let Ok(current)=read("config.json"){
-                        let _=archive::retry(&current).await;
-                        let account={
-                            let s=status.lock().unwrap();
-                            if s["snowluma"]["accountOnline"]==true{scalar(&s["boundAccount"])}else{String::new()}
-                        };
-                        tokio::task::spawn_blocking(move||{
-                            if let Ok(n)=store::Store::resume_pending(Path::new("state/text-engine.sqlite"),&current,&account){
-                                if n>0{log(&format!("已补写旧项目待入库消息 {n} 条"))}
-                            }
-                            archive::maintain(&current)
-                        });
-                    }
-                }
-             }
-             // A fully native growth pass no longer wakes the worker. Bound the delay
-             // for compatibility-only usage accounting and group vocabulary updates.
-             if primary && !stop_requested && worker.is_none() && t>=maintenance_at {
-                maintenance_at=t+15000;
-                if waiting.is_empty() && direct::maintenance_due(){waiting.push_back(Event::Alarm("maintenance"));}
-             }
-             let online=status.lock().unwrap()["snowluma"]["accountOnline"]==true;
-             // Saving a config can briefly expose an incomplete file. Only defer due jobs.
-             let jobs_due = !stop_requested && (t>=growth_at || t>=extract_at || online && t>=feeds && t>=feed_backoff);
-             let config=jobs_due.then(||read("config.json").ok()).flatten();
-             if jobs_due && config.is_none() {
-                if t>=growth_at {growth_at=t+1500;}
-                if t>=extract_at {extract_at=t+1500;}
-                if t>=feeds {feeds=t+1500;}
-                None
-             }else if !stop_requested && t>=growth_at {
-                let current=config.as_ref().unwrap();
-                growth_at=t+1800000;
-                if current["socialV2"]["growth"]["enabled"]==false {None}
-                else if direct.stock_growth {
-                    let cfg=current.clone();let tx=events.clone();
-                    tokio::spawn(async move{
-                        let changes=tokio::task::spawn_blocking(move||growth::evaluate(&cfg).ok()).await.unwrap_or(None);
-                        let _=tx.send(Event::Growth(changes)).await;
-                    });
-                    None
-                }else{Some(Event::Alarm("growth"))}
-             }else if !stop_requested && t>=extract_at {
-                let current=config.as_ref().unwrap();
-                let mem=&current["socialV2"]["memory"];
-                extract_at=t+mem["intervalMs"].as_i64().unwrap_or(60000).clamp(5000,86400000);
-                let file=Path::new(mem["dbPath"].as_str().filter(|s|!s.is_empty()).unwrap_or("state/memory.db"));
-                if mem["ingest"]!=false && mem["enabled"]!=false && mem["extract"]==true && store::Store::extraction_due(file,mem){
-                    if primary&&mem["observeOnly"]!=false&&current["socialV2"]["fastPath"]["apiKey"].is_string(){
-                        if !direct.extracting {
-                            let c=current.clone();let tx=events.clone();
-                            direct.extracting=true;
-                            status.lock().unwrap()["extracting"]=json!(true);
-                            tokio::spawn(async move{
-                                let result=archive::extract(c).await;
-                                let _=tx.send(Event::Extraction(result)).await;
-                            });
+                  _=quit.changed(),if !stop_requested=>{if !*quit.borrow(){return Err(err("停止通道关闭"))} stop_requested=true;None},
+                  _=pool.join_next(),if !stop_requested=>{if !*quit.borrow(){return Err(err("服务任务意外结束"))}stop_requested=true;None},
+                  _=tick.tick()=>{
+                     let t=now();
+                     {
+                        let mut state=status.lock().unwrap();
+                        state["uptimeSec"]=json!(started.elapsed().as_secs());
+                        state["queuedWork"]=json!(waiting.len());
+                        state["savedTimers"]=json!(if worker.is_none(){agenda.as_object().map_or(0,|m|m.len())}else{0});
+                        state["adapterSec"]=json!(worker.as_ref().map_or(0,|w|w.since.elapsed().as_secs()));
+                     }
+                     if primary {
+                        direct.expire(&status,false);
+                        if !stop_requested&&worker.is_none(){direct.tick_stickers(&status,&out);}
+                        if friend_probe.as_ref().is_some_and(|(_,due)|*due<=t){
+                            friend_probe=None;
+                            friends=t+60000;
                         }
+                        if !stop_requested && worker.is_none() && Instant::now()>=ledger_retry && maintenance.as_ref().is_none_or(|job| job.is_finished()) {
+                            ledger_retry=Instant::now()+Duration::from_secs(15);
+                            if let Ok(current)=read("config.json"){
+                                let metrics=status.clone();
+                                maintenance=Some(tokio::spawn(async move {
+                                let replay=archive::retry(&current).await;
+                                {
+                                    let mut s=metrics.lock().unwrap();
+                                    s["retryReadFailed"]=json!(replay.is_err());
+                                    if let Ok(info)=&replay {
+                                        s["retryPending"]=info["pending"].clone();
+                                        let restored=s["retryRestored"].as_u64().unwrap_or(0)+info["restored"].as_u64().unwrap_or(0);
+                                        s["retryRestored"]=json!(restored);
+                                    }
+                                }
+                                let account={
+                                    let s=metrics.lock().unwrap();
+                                    if s["snowluma"]["accountOnline"]==true{scalar(&s["boundAccount"])}else{String::new()}
+                                };
+                                tokio::task::spawn_blocking(move||{
+                                    if let Ok(n)=store::Store::resume_pending(Path::new("state/text-engine.sqlite"),&current,&account){
+                                        if n>0{log(&format!("已补写旧项目待入库消息 {n} 条"))}
+                                    }
+                                    archive::maintain(&current)
+                                }).await.ok();
+                                }));
+                            }
+                        }
+                     }
+                     // A fully native growth pass no longer wakes the worker. Bound the delay
+                     // for compatibility-only usage accounting and group vocabulary updates.
+                     if primary && !stop_requested && worker.is_none() && t>=maintenance_at {
+                        maintenance_at=t+15000;
+                        if waiting.is_empty() && direct::maintenance_due(){waiting.push_back(Event::Alarm("maintenance"));}
+                     }
+                     let online=status.lock().unwrap()["snowluma"]["accountOnline"]==true;
+                     // Saving a config can briefly expose an incomplete file. Only defer due jobs.
+                     let jobs_due = !stop_requested && (t>=growth_at || t>=extract_at || online && t>=feeds && t>=feed_backoff);
+                     let config=jobs_due.then(||read("config.json").ok()).flatten();
+                     if jobs_due && config.is_none() {
+                        if t>=growth_at {growth_at=t+1500;}
+                        if t>=extract_at {extract_at=t+1500;}
+                        if t>=feeds {feeds=t+1500;}
                         None
-                    }else{Some(Event::Alarm("memory"))}
-                }else{None}
-             }
-             else if !stop_requested&&online&&t>=friends {
-                friends=t+300000;
-                if primary && worker.is_none(){
-                    let echo=nonce()?;
-                    if out.try_send(json!({"action":"get_doubt_friends_add_request","params":{},"echo":echo})).is_ok(){
-                        friend_probe=Some((echo,t+12000));
-                    }else{friends=t+30000}
-                    None
-                }else{Some(Event::Alarm("friends"))}
-             }
-             else if !stop_requested&&online&&t>=feeds&&t>=feed_backoff{
-               let current=config.as_ref().unwrap();
-               let feed_cfg=&current["socialV2"]["qzone"]["watch"];
-               feeds=t+feed_cfg["intervalMs"].as_i64().unwrap_or(60000).clamp(30000,86400000);
-               let s=status.lock().unwrap();
-               if feed_cfg["enabled"]==false || s["replyEnabled"]==false || s["socialV2Paused"]==true || feed_polling {None}
-               else if primary && feeds::supported(current){
-                    let me=scalar(&s["boundAccount"]);
-                    let c=current.clone();
-                    let tx=events.clone();
-                    let state=feed_state.clone();
-                    feed_polling=true;
-                    tokio::spawn(async move{
-                        let result=feeds::poll(state,c,me).await;
-                        let _=tx.send(Event::FeedPoll(Box::new(result))).await;
-                    });
-                    None
-               }else{Some(Event::Alarm("feeds"))}
-             }else if !stop_requested&&worker.is_none()&&(scheduled||agenda.as_object().is_some_and(|x|x.values().any(|n|n.as_i64().is_some_and(|v|v<=t))) ){
-               scheduled=false;Some(Event::Alarm("resume"))
-             }else{None}
-          },
-          next=incoming.recv()=>next,
-        };
+                     }else if !stop_requested && t>=growth_at {
+                        let current=config.as_ref().unwrap();
+                        growth_at=t+1800000;
+                        if current["socialV2"]["growth"]["enabled"]==false {None}
+                        else if direct.stock_growth {
+                            let cfg=current.clone();let tx=events.clone();
+                            tokio::spawn(async move{
+                                let changes=tokio::task::spawn_blocking(move||growth::evaluate(&cfg).ok()).await.unwrap_or(None);
+                                let _=tx.send(Event::Growth(changes)).await;
+                            });
+                            None
+                        }else{Some(Event::Alarm("growth"))}
+                     }else if !stop_requested && t>=extract_at {
+                        let current=config.as_ref().unwrap();
+                        let mem=&current["socialV2"]["memory"];
+                        extract_at=t+mem["intervalMs"].as_i64().unwrap_or(60000).clamp(5000,86400000);
+                        let file=Path::new(mem["dbPath"].as_str().filter(|s|!s.is_empty()).unwrap_or("state/memory.db"));
+                        if mem["ingest"]!=false && mem["enabled"]!=false && mem["extract"]==true && store::Store::extraction_due(file,mem){
+                            if primary&&mem["observeOnly"]!=false&&current["socialV2"]["fastPath"]["apiKey"].is_string(){
+                                if !direct.extracting {
+                                    let c=current.clone();let tx=events.clone();
+                                    direct.extracting=true;
+                                    status.lock().unwrap()["extracting"]=json!(true);
+                                    tokio::spawn(async move{
+                                        let result=archive::extract(c).await;
+                                        let _=tx.send(Event::Extraction(result)).await;
+                                    });
+                                }
+                                None
+                            }else{Some(Event::Alarm("memory"))}
+                        }else{None}
+                     }
+                     else if !stop_requested&&online&&t>=friends {
+                        friends=t+300000;
+                        if primary && worker.is_none(){
+                            let echo=nonce()?;
+                            if out.try_send(json!({"action":"get_doubt_friends_add_request","params":{},"echo":echo})).is_ok(){
+                                friend_probe=Some((echo,t+12000));
+                            }else{friends=t+30000}
+                            None
+                        }else{Some(Event::Alarm("friends"))}
+                     }
+                     else if !stop_requested&&online&&t>=feeds&&t>=feed_backoff{
+                       let current=config.as_ref().unwrap();
+                       let feed_cfg=&current["socialV2"]["qzone"]["watch"];
+                       feeds=t+feed_cfg["intervalMs"].as_i64().unwrap_or(60000).clamp(30000,86400000);
+                       let s=status.lock().unwrap();
+                       if feed_cfg["enabled"]==false || s["replyEnabled"]==false || s["socialV2Paused"]==true || feed_polling {None}
+                       else if primary && feeds::supported(current){
+                            let me=scalar(&s["boundAccount"]);
+                            let c=current.clone();
+                            let tx=events.clone();
+                            if waiting.len()<240 && feeds::pending(&me,&scalar(&c["ownerQQ"])) {
+            waiting.push_back(Event::FeedItems(json!({"account":me,"owner":scalar(&c["ownerQQ"]),"posts":[],"comments":[]})));
+        }
+        let state=feed_state.clone();
+                            feed_polling=true;
+                            tokio::spawn(async move{
+                                let result=feeds::poll(state,c,me).await;
+                                let _=tx.send(Event::FeedPoll(Box::new(result))).await;
+                            });
+                            None
+                       }else{Some(Event::Alarm("feeds"))}
+                     }else if !stop_requested&&worker.is_none()&&(scheduled||agenda.as_object().is_some_and(|x|x.values().any(|n|n.as_i64().is_some_and(|v|v<=t))) ){
+                       scheduled=false;Some(Event::Alarm("resume"))
+                     }else{None}
+                  },
+                  next=incoming.recv()=>next,
+                };
         match event {
             Some(Event::Growth(Some(n))) => {
                 let mut s = status.lock().unwrap();
@@ -856,8 +887,10 @@ pub async fn run() -> Result<()> {
                         s["feedPollAt"] = json!(now());
                         s["feedPolls"] = json!(s["feedPolls"].as_u64().unwrap_or_default() + 1);
                         if p.payload.is_null() || waiting.len() < 250 {
-                            // Commit before delivery. Never notify twice if the worker is restarted.
-                            if p.state.save(Path::new("state")).is_err() {
+                            // A failed durable enqueue must not advance the feed cursor.
+                            if feeds::stage_notice(&p).is_err()
+                                || p.state.save(Path::new("state")).is_err()
+                            {
                                 s["feedSaveFailures"] =
                                     json!(s["feedSaveFailures"].as_u64().unwrap_or(0) + 1);
                                 log("空间进度未保存，本轮不触发提醒");
@@ -865,7 +898,9 @@ pub async fn run() -> Result<()> {
                             }
                             feed_state = p.state;
                             if !p.payload.is_null() {
-                                waiting.push_back(Event::FeedItems(p.payload));
+                                let mut payload = p.payload;
+                                payload["account"] = json!(p.me);
+                                waiting.push_back(Event::FeedItems(payload));
                             }
                         }
                     }
@@ -910,6 +945,9 @@ pub async fn run() -> Result<()> {
                 }
                 if let Some(at) = v["memoryBackoff"].as_i64() {
                     extract_at = extract_at.max(at);
+                }
+                if v["trace"].is_object() {
+                    record(&status, false, v["trace"].clone());
                 }
                 if let Some(at) = v["feedBackoff"].as_i64() {
                     feed_backoff = at;
@@ -1034,6 +1072,11 @@ pub async fn run() -> Result<()> {
                         .map(|k| scalar(&frame[k]))
                         .join("/");
                         if !recent.insert(id.clone()) {
+                            record(
+                                &status,
+                                true,
+                                json!({"kind":frame["message_type"],"lane":"policy","outcome":"duplicate"}),
+                            );
                             let mut s = status.lock().unwrap();
                             s["gatewayDuplicates"] =
                                 json!(s["gatewayDuplicates"].as_u64().unwrap_or(0) + 1);
@@ -1052,7 +1095,15 @@ pub async fn run() -> Result<()> {
                             let before = waiting.len();
                             waiting.retain(|p|!matches!(p,Event::Message(x)|Event::Fallback(x) if x["post_type"]=="message"&&x["message_id"]==f["message_id"]&&
                                 (if is_group{x["group_id"]==f["group_id"]}else{x["user_id"]==f["user_id"]&&x["message_type"]=="private"})));
-                            if waiting.len() != before || direct.recall(f) {
+                            if waiting.len() != before {
+                                record(
+                                    &status,
+                                    true,
+                                    json!({"kind":if is_group{"group"}else{"private"},"lane":"policy","outcome":"recalled"}),
+                                );
+                                continue;
+                            }
+                            if direct.recall(f, &status) {
                                 continue;
                             }
                         }
@@ -1072,7 +1123,7 @@ pub async fn run() -> Result<()> {
         }
         if primary && stop_requested && worker.is_none() {
             // No more sends after the owner requests shutdown. Keep unextracted rows for restart.
-            direct.cancel();
+            direct.cancel(&status);
             break;
         }
         if primary && worker.is_none() {
@@ -1217,6 +1268,7 @@ pub async fn run() -> Result<()> {
             task.exiting = true;
         }
     }
+    if let Some(job) = maintenance { let _ = job.await; }
     log("Rust 驻留引擎已保存退出");
     Ok(())
 }

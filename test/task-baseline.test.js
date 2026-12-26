@@ -20,7 +20,16 @@ test('Phase 0: service state classification stays stable', () => {
   assert.equal(classifyServiceState({ record: {}, processAlive: true, identityOk: true, portOpen: true }).state, 'healthy');
 });
 
-test('Phase 0: task managers have a stable idle/cancel baseline', async () => {
+test('Phase 0: task managers have a stable idle/cancel baseline', async (t) => {
+  if (process.env.DAFIYU_TEST_RELEASE_NETWORK !== '1') {
+    t.mock.method(require('node:https'), 'get', (url, options, receive) => {
+      assert.match(String(url), /^https:\/\/api\.github\.com\/repos\/.*\/releases\/latest$/);
+      const response = require('node:stream').Readable.from([JSON.stringify({ tag_name:'v4.6.0', assets:[] })]);
+      response.statusCode = 200;
+      receive(response);
+      return new (require('node:events').EventEmitter)();
+    });
+  }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dafiyu-baseline-'));
   const paths = createPaths(path.join(root, 'userData'));
   const install = createInstallManager({ paths, settings: {}, log: () => {} });

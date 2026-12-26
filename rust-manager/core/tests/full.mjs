@@ -107,9 +107,9 @@ try{
   fs.mkdirSync(path.dirname(path.join(temp,rel)),{recursive:true});fs.copyFileSync(path.join(repo,rel),path.join(temp,rel));
  }
  const loader=path.join(temp,'src/native.js');
- const legacy=fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.6.0'","core.coreVersion() !== '4.1.0'");
+ const legacy=fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.8.0'","core.coreVersion() !== '4.1.0'");
  fs.writeFileSync(loader,legacy);
- assert.ok([...assemble(temp).values()].some(s=>s.includes("core.coreVersion() !== '4.6.0'")));
+ assert.ok([...assemble(temp).values()].some(s=>s.includes("core.coreVersion() !== '4.8.0'")));
  assert.equal(fs.readFileSync(loader,'utf8'),legacy);
  fs.appendFileSync(loader,'\n// customized');
  assert.throws(()=>assemble(temp),/bindings/);

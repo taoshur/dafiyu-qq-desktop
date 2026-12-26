@@ -1,6 +1,6 @@
 [package]
 name = "dafiyu-core"
-version = "4.6.0"
+version = "4.8.0"
 edition = "2021"
 
 [lib]

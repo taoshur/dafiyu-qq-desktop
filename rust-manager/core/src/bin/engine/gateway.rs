@@ -28,6 +28,7 @@ pub(super) async fn connect(url: &Url, c: &V) -> Result<tokio_tungstenite::WebSo
     let tcp = TcpStream::connect(("127.0.0.1", url.port_or_known_default().unwrap_or(3001)))
         .await
         .map_err(|_| err("QQ 网关未就绪"))?;
+    tcp.set_nodelay(true).map_err(err)?;
     let mut req = url
         .as_str()
         .into_client_request()

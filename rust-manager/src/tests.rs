@@ -270,3 +270,94 @@ fn performance_privacy_retention_and_readonly_diagnostics() {
     assert_eq!(t.ctx.settings()["bridgeRecovery"], true, "{changed}");
     assert_ne!(t.ctx.settings()["autoRecovery"], true);
 }
+
+#[test]
+fn independent_growth_and_external_db_restore_in_isolation() {
+    let t = Fixture::new();
+    let repo = t.dir.join("test-bridge");
+    let mut config = config::read(repo.join("config.json")).unwrap();
+    let other = env::var_os("DF_SECOND_VOLUME_TEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| t.dir.clone());
+    let scratch = other.join(format!("df-backup-qa-{}-{}", std::process::id(), now()));
+    fs::create_dir(&scratch).unwrap();
+    let memory = scratch.join("external memory.db");
+    let growth = scratch.join("growth.db");
+    fs::copy(repo.join("state/custom.db"), &memory).unwrap();
+    config["socialV2"]["memory"]["dbPath"] = json!(&memory);
+    config["socialV2"]["growth"] = json!({"dbPath":growth});
+    config::save(&repo.join("config.json"), &config).unwrap();
+    let g = rusqlite::Connection::open(&growth).unwrap();
+    g.execute_batch("PRAGMA journal_mode=WAL;CREATE TABLE traits(id INTEGER PRIMARY KEY, updated_at INTEGER); INSERT INTO traits VALUES(42,78)").unwrap();
+    let scope = t.call("memory:list", json!({"type":"coverage","mode":"prod"}));
+    assert_eq!(scope["items"][0]["external"], true);
+    assert_eq!(scope["items"][1]["external"], true);
+    let snapshot = t.call("backups:create", json!({}));
+    let dir = PathBuf::from(txt(&snapshot["dir"]));
+    assert!(dir.join("growth.db").is_file());
+    g.execute_batch("INSERT INTO traits VALUES(43,79)").unwrap();
+    let restored = t.call("backups:restore-drill", snapshot.clone());
+    assert_eq!(
+        restored["checked"],
+        json!(["memory.db", "growth.db", "diary.db"])
+    );
+    assert_eq!(restored["counts"]["facts"], 1);
+    assert_eq!(
+        g.query_row("SELECT count(*) FROM traits", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert!(!t.dir.join("state/restore-drill.db").exists());
+    fs::write(dir.join("growth.db"), b"incomplete").unwrap();
+    assert!(t.ctx.run("backups:restore-drill", snapshot).is_err());
+    drop(g);
+    fs::remove_file(&growth).unwrap();
+    let data = t.call("memory:list", json!({"type":"coverage","mode":"prod"}));
+    assert_eq!(data["items"][1]["exists"], false);
+    assert!(!growth.exists());
+    fs::remove_file(memory).unwrap();
+    for name in [
+        "external memory.db-shm",
+        "external memory.db-wal",
+        "growth.db-shm",
+        "growth.db-wal",
+    ] {
+        let file = scratch.join(name);
+        if file.is_file() {
+            fs::remove_file(file).unwrap()
+        }
+    }
+    fs::remove_dir(scratch).unwrap();
+}
+#[test]
+fn timeline_respects_schema_and_is_read_only() {
+    let t = Fixture::new();
+    let read = || t.call("memory:list", json!({"type":"insights","mode":"prod"}));
+    assert_eq!(read()["unsupported"].as_array().unwrap().len(), 3);
+    let db = rusqlite::Connection::open(t.dir.join("test-bridge/state/custom.db")).unwrap();
+    db.execute_batch("ALTER TABLE facts ADD COLUMN visibility DEFAULT 'global';
+        ALTER TABLE facts ADD COLUMN scope DEFAULT 'global';
+        ALTER TABLE facts ADD COLUMN source_conv;
+        ALTER TABLE facts ADD COLUMN source_msg_id;
+        ALTER TABLE facts ADD COLUMN kind DEFAULT 'multi';
+        ALTER TABLE facts ADD COLUMN confidence DEFAULT 0.9;
+        UPDATE facts SET value='喜欢茶';
+        INSERT INTO facts(id,subject_qq,attr,value,status,created_at) VALUES(2,'100','测试','不喜欢茶','active',4);
+        ALTER TABLE events ADD COLUMN importance;
+        ALTER TABLE events ADD COLUMN retracted_at;
+        ALTER TABLE events ADD COLUMN scope;
+        INSERT INTO events(summary,importance) VALUES('important',0.9),('minor',0.2);").unwrap();
+    let view = read();
+    assert_eq!(view["pairs"][0]["kind"], "preference");
+    assert_eq!(view["pairs"][0]["newer"]["id"], 2);
+    assert_eq!(view["events"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM facts WHERE status='active'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+}

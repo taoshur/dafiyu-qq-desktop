@@ -1,8 +1,30 @@
+function migrationCounts(values){
+  const labels={files:'数据文件',databases:'数据库',settings:'配置项',roles:'角色文件',messages:'消息',facts:'事实',events:'事件',candidates:'候选',persons:'人物',traits:'特质',relationships:'关系',diary:'日记',retryRows:'待写入记录'};
+  const parts=Object.entries(labels).filter(([key])=>Number.isSafeInteger(values?.[key])).map(([key,label])=>label+' '+values[key]);
+  return parts.length?`<p class="service-detail">迁移时已核对　${parts.join(' · ')}</p>`:'';
+}
 function profileStartupNotice() {
   const job=state.info?.profileStartup;
-  if(job?.state==='blocked')return `<section class="notice" role="alert"><strong>自动迁移已暂停，仍使用原项目</strong><p>${esc(job.reason)}</p><p>本次已暂停自动启动与恢复。处理后退出并重新打开管理器即可重试，也可在设置里核对组件路径。</p></section>`;
-  if(job?.state==='copied' && state.settings?.repoRoot===job.destination)return `<section class="notice" role="status"><strong>1.x 数据与设置已迁移</strong><p>已复制 ${Number(job.files)} 个数据文件，校验 ${Number(job.databases)} 个数据库。原项目已保留，可在设置中切回。登录状态请在服务页核对。</p></section>`;
+  if(job?.state==='checking')return '<section class="notice" role="status">正在核对并复制旧项目。请等待完成，不要启动原桥接。</section>';
+  if(job?.state==='blocked')return `<section class="notice" role="alert"><strong>自动迁移已暂停，仍使用原项目</strong><p>${esc(job.reason)}</p>
+    <p>自动启动与恢复已暂停。请正常停止旧桥接，保留原目录和锁文件。重试成功后会按原设置恢复启动策略。</p>
+    <div class="backup-toolbar"><button class="btn primary" type="button" data-retry-profile>重试迁移</button>
+    <button class="btn" type="button" data-diagnose>诊断原因</button><button class="btn" type="button" data-open-page="config">核对路径</button></div></section>`;
+  if(job?.state==='copied' && state.settings?.repoRoot===job.destination)return `<section class="notice" role="status"><strong>1.x 数据与设置已迁移</strong>
+    ${migrationCounts(job.verified||job)}<p>原项目已保留。请在设置中核对新旧路径，在服务页确认登录。</p></section>`;
   return '';
+}
+function overviewMemory(mem,job){
+  if(job?.state==='checking')return '正在迁移数据';
+  if(job?.state==='blocked')return '迁移暂停，请先核对原记忆库';
+  if(!mem)return '正在统计…';
+  if(mem.error)return '记忆库读取失败，请查看诊断';
+  if(!mem.exists)return '记忆库未连接';
+  if(mem.integrity && mem.integrity!=='ok')return '记忆库完整性异常';
+  const c=mem.counts;
+  if(![c?.pending,c?.facts,c?.events,c?.messages].every(Number.isSafeInteger))return '统计结果尚不可用';
+  if(!c.pending&&!c.facts&&!c.events&&!c.messages)return '未查到消息、事实、事件或待确认记录';
+  return `${c.pending} 条待确认 · ${c.facts} 条事实 · ${c.events} 条事件 · ${c.messages} 条消息`;
 }
 function bridgeDiagnostics(engine) {
   if(!engine?.nativeDispatch)return '';
@@ -19,6 +41,7 @@ function bridgeDiagnostics(engine) {
     ['最近原生回复',ms(t?.total),t?'记忆 '+ms(t.memory)+' · 网关 '+ms(t.gateway):'等待首条回执'],
     ['记忆提取',engine.extracting?'处理中':n(engine.nativeExtracted)+' 条',engine.extractAttempts?'重试计数 '+n(engine.extractAttempts):'本次运行累计']
   ];
+  if(engine.retryReadFailed || engine.retryPending || engine.retryRestored)info.push(['消息补写',engine.retryReadFailed?'上次失败':'待处理 '+n(engine.retryPending)+' 条','本次已补写 '+n(engine.retryRestored)+' 条']);
   const warnings=[];
   if(n(engine.feedSaveFailures))warnings.push('有 '+n(engine.feedSaveFailures)+' 次空间进度保存失败，已跳过对应提醒');
   if(n(engine.feedFailures))warnings.push('空间检查连续失败 '+n(engine.feedFailures)+' 次');
@@ -36,8 +59,8 @@ function overview(snapshot) {
   const next = needsLogin ? ['embed', '打开 QQ 登录']
     : qq?.state === 'degraded' ? ['logs', '查看运行日志'] : ['services', '查看服务'];
   const mem = state.memoryOverview;
-  const counts = mem?.counts || {};
-  const memoryState = mem?.error ? '读取失败' : mem?.exists ? (mem.integrity === 'ok' ? '正常' : '需检查') : '未连接';
+  const counts = mem?.error ? {} : mem?.counts || {};
+  const memoryState = !mem ? '统计中' : mem.error ? '读取失败' : mem?.exists ? (mem.integrity === 'ok' ? '正常' : '需检查') : '未连接';
   const memErrors = (mem?.failures || [])
     .filter((item) => Date.now() - Number(item.updated_at || 0) < 24 * 3600 * 1000).slice(0, 2);
   const singing = snapshot.singing;
@@ -66,7 +89,7 @@ function overview(snapshot) {
     </div>` : ''}
     <section class="card overview-items" aria-label="记忆与活动">
       <div class="overview-item">
-        <div><h3>长期记忆</h3><p>${mem?.exists ? `${counts.pending || 0} 条待确认 · ${counts.facts || 0} 条事实 · ${counts.events || 0} 条事件` : memoryState}</p></div>
+        <div><h3>长期记忆</h3><p>${esc(overviewMemory(mem,state.info?.profileStartup))}</p></div>
         <button class="btn" data-open-page="memory" type="button">${counts.pending ? '审核记忆' : '查看记忆'}</button>
       </div>
       <div class="overview-item">
@@ -84,7 +107,7 @@ function overview(snapshot) {
     ${memErrors.length ? `<div class="notice">近 24 小时抽取失败：${memErrors.map((item) => `${esc(fmtTime(item.updated_at))} · ${esc(String(item.last_error || '').slice(0, 80))}`).join('；')}</div>` : ''}
     <div class="grid grid-2 overview-diagnostics">
       <section class="card panel">
-        <div class="section-title"><h3>体检摘要</h3><button class="btn ghost" data-open-page="env" type="button">环境检查</button></div>
+        <div class="section-title"><h3>体检摘要</h3>${api.diagnostics?'<button type="button" class="btn" data-diagnose>一键诊断</button>':''}<button class="btn ghost" data-open-page="env" type="button">环境检查</button></div>
         <div class="env-mini">${envMini(snapshot)}</div>
         <p class="service-detail">记忆库${esc(memoryState)}${mem?.exists ? ` · 观察模式${mem.observeOnly ? '开启' : '关闭'}` : ''} · 检测耗时 ${esc(snapshot.elapsedMs || 0)} ms</p>
       </section>

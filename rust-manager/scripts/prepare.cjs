@@ -13,6 +13,19 @@ function edit(file,pairs){
   }
   fs.writeFileSync(file,text);
 }
+// Fail before replacing any staged resources when release inputs disagree.
+const version=require(source('package.json')).version;
+const lock=require(source('package-lock.json'));
+const expected=[
+  lock.version,lock.packages[''].version,require(path.join(root,'tauri.conf.json')).version,
+  ...['Cargo.toml','core/Cargo.toml'].map(file=>read(path.join(root,file)).match(/^version = "([^"]+)"/m)?.[1]),
+  read(path.join(root,'installer.nsi')).match(/!define DAFIYU_VERSION "([^"]+)"/)?.[1],
+  read(path.join(root,'core/adapter/native.js')).match(/coreVersion\(\) !== '([^']+)'/)?.[1]
+];
+if(expected.some(value=>value!==version))throw Error('Release version mismatch '+[version,...expected].join(' / '));
+for(const name of ['README.md','docs/CONFIG-INVENTORY.md','rust-manager/scripts/full-readme.md']){
+  if(!read(source(name)).includes(version))throw Error('Missing release notes for '+version+' in '+name);
+}
 for(const dir of [resources,ui]){
   if(fs.existsSync(dir)){
     if(fs.lstatSync(dir).isSymbolicLink()||!fs.realpathSync(dir).startsWith(root+path.sep))throw Error('Unsafe generated directory');
@@ -29,7 +42,7 @@ const copyMain=f=>localInstall.includeMain(path.relative(main,f));
 fs.cpSync(main,path.join(compat,'src/main'),{recursive:true,filter:copyMain});
 fs.cpSync(path.join(root,'compat'),compat,{recursive:true});
 const preload=localInstall.withoutUpdates(release.stage({compat,ui,edit}));
-const version=JSON.parse(read(path.join(root,'tauri.conf.json'))).version;
+
 fs.writeFileSync(path.join(compat,'package.json'),JSON.stringify({version,type:'commonjs'}));
 const moduleFile=name=>path.join(compat,'src/main',name+'.js');
 // The legacy API is a build input. Adapt only staged files, failing on incompatible changes.
@@ -58,7 +71,7 @@ if(channels.some(ch=>!contracts.isKnownChannel(ch))||new Set(channels).size!==ch
 fs.writeFileSync(path.join(root,'channels.tmp'),channels.join('\n'));
 let api=preload.split('const { contextBridge')[1].split("contextBridge.exposeInMainWorld('dafiyu', ")[1].trim().slice(0,-2);
 api=api.replace("memoryStatus: (mode) => ipcRenderer.invoke('memory:status', { mode })","memoryStatus: (mode,quick=false) => ipcRenderer.invoke('memory:status', { mode,quick })");
-api=api.replace("snapshot: () => ipcRenderer.invoke('health:snapshot'),", "snapshot: () => ipcRenderer.invoke('health:snapshot'),\n  serviceSnapshot: () => ipcRenderer.invoke('health:snapshot',{fresh:true}),\n  performanceReport: () => ipcRenderer.invoke('health:performance'),\n  watchServices: enabled => ipcRenderer.invoke('health:watch', enabled),");
+api=api.replace("snapshot: () => ipcRenderer.invoke('health:snapshot'),", "snapshot: () => ipcRenderer.invoke('health:snapshot'),\n  serviceSnapshot: () => ipcRenderer.invoke('health:snapshot',{fresh:true}),\n  diagnostics: (save=false) => ipcRenderer.invoke('health:diagnostics',{save}),\n  performanceReport: () => ipcRenderer.invoke('health:performance'),\n  watchServices: enabled => ipcRenderer.invoke('health:watch', enabled),");
 if(!api.includes("serviceSnapshot:"))throw Error("Missing service health adapter");
 fs.writeFileSync(path.join(ui,'rust.js'),`(()=>{
 const ipcRenderer={on(){}, removeListener(){},async invoke(channel,payload=null){
@@ -144,3 +157,8 @@ async function openPage(page) {
 edit(path.join(ui,"index.html"),[['<script src="','<script defer src="']]);
 
 require('./startup-assets.cjs')(ui);
+for(const [file,entry] of [['memory','openMemoryInsights'],['backups','showBackupCoverage'],['performance','performanceContent']]){
+  const page=path.join(ui,'pages',file+'.js');
+  if(!read(page).includes('function '+entry+'('))throw Error('Missing staged page handler '+entry);
+  execFileSync(node,['--check',page],{windowsHide:true});
+}

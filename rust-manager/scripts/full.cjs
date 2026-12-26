@@ -50,7 +50,7 @@ edit(path.join(ui,'pages/bilibili.js'),[
 const cat=path.join(main,'install-catalog.js');
 edit(cat,[
  [/version: 'v2\.2\.1',[\s\S]*?size: 43015802,/,"version: 'v2.4.0',\n  kind: 'binary-zip',\n  offlineRuntime: true,\n  url: null,\n  sha256: null,\n  size: "+bytes(snow)+","],
- ["version: 'v0.2.0-r4-custom.10'","version: 'v0.2.0-r4-custom.10 + Rust 4.6.0'"],
+ ["version: 'v0.2.0-r4-custom.10'","version: 'v0.2.0-r4-custom.10 + Rust 4.8.0'"],
  ['size: 3802044','size: '+bytes(bridge)],
  ['steps: item.bundled',"steps: item.offlineRuntime ? ['check', 'copy', 'verify'] : item.bundled"],
  [/reason: '官方仓库没有提供.*?'/,"reason: '运行安装目录下 resources/offline/DeepSeekHarness-Setup.exe 并完成首次登录。'"]

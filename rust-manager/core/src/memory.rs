@@ -1,3 +1,5 @@
+#[path = "knowledge.rs"]
+mod knowledge;
 use super::*;
 use regex::Regex;
 use rusqlite::{params, types::ValueRef, Connection, OpenFlags};
@@ -127,6 +129,69 @@ pub(super) fn lifecycle(row: &V, now: f64, cfg: &V) -> (f64, f64) {
     (activation, penalty)
 }
 #[allow(clippy::too_many_arguments)] // Fixed N-API signature avoids wrapping the candidate pool in another JS object.
+                                     // Select at read time only. Keep all historical evidence, and leave explicit
+                                     // date queries alone. A weaker assertion cannot replace a stronger one.
+fn stale_facts(pool: &[V], now: f64, historical: bool) -> HashSet<usize> {
+    let mut omitted = HashSet::new();
+    let mut groups = HashMap::new();
+    for (i, item) in pool.iter().enumerate() {
+        if item["type"] != "fact" {
+            continue;
+        }
+        let a = &item["row"];
+        if a["status"].as_str().is_some_and(|x| x != "active")
+            || (!historical
+                && (num(&a["valid_from"], 0.) > now || num(&a["valid_to"], f64::INFINITY) <= now))
+        {
+            omitted.insert(i);
+            continue;
+        }
+        if historical || a["kind"] == "temporal" {
+            continue;
+        }
+        let Some(k) = knowledge::group(a) else {
+            continue;
+        };
+        let prior: &mut Vec<usize> = groups.entry(k).or_default();
+        for &j in prior.iter().rev().take(48) {
+            let b = &pool[j]["row"];
+            if knowledge::relation(a, b).is_none() {
+                continue;
+            }
+            let stamp = |x: &V| num(&x["created_at"], 0.).max(num(&x["valid_from"], 0.));
+            let (recent, old, idx) = if stamp(a) > stamp(b) {
+                (a, b, j)
+            } else {
+                (b, a, i)
+            };
+            let conf = num(&recent["confidence"], 0.);
+            if stamp(old) > 0.
+                && stamp(recent) > stamp(old)
+                && conf >= 0.7
+                && conf >= num(&old["confidence"], 0.)
+            {
+                omitted.insert(idx);
+            }
+        }
+        prior.push(i);
+    }
+    omitted
+}
+#[test]
+fn changed_preferences_preserve_history_and_scope() {
+    let a = json!({"type":"fact","row":{"scope":"global","visibility":"global","subject_qq":"12345","attr":"喜好","value":"喜欢茶","created_at":1,"confidence":0.8}});
+    let mut b = a.clone();
+    b["row"]["value"] = json!("不喜欢茶");
+    b["row"]["created_at"] = json!(2);
+    let mut c = a.clone();
+    c["row"]["scope"] = json!("group:44");
+    let mut rows = vec![a, b, c];
+    assert_eq!(stale_facts(&rows, 10., false), HashSet::from([0]));
+    assert!(stale_facts(&rows, 10., true).is_empty());
+    rows[1]["row"]["confidence"] = json!(0.3);
+    assert!(stale_facts(&rows, 10., false).is_empty());
+}
+
 pub fn recall(
     pool: Vec<V>,
     query: Vec<String>,
@@ -210,6 +275,7 @@ pub fn recall(
         scored.push((score,idx,key,fact.then_some(subject),json!({"score":score,"relevance":relevance,"confidence":conf,"importance":imp,"activation":activation,"person":person as i32,"time":time,"lifecycle":life})));
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let omitted = stale_facts(&pool, now, range.is_some());
     let mut seen = HashSet::new();
     let mut counts = HashMap::new();
     let mut picked = Vec::new();
@@ -233,12 +299,16 @@ pub fn recall(
             .filter(|(_, v)| v.3.is_none())
             .take(2)
         {
-            seen.insert(&v.2);
-            picked.push(i)
+            if seen.insert(&v.2) {
+                picked.push(i)
+            }
         }
     }
     for (i, v) in scored.iter().enumerate() {
-        if !seen.contains(&v.2) {
+        if picked.len() >= limit as usize {
+            break;
+        }
+        if !omitted.contains(&v.1) && !seen.contains(&v.2) {
             if let Some(sub) = &v.3 {
                 let count = counts.entry(sub).or_insert(0);
                 if *count >= 3 {
@@ -253,6 +323,7 @@ pub fn recall(
             break;
         }
     }
+    picked.truncate(limit as usize);
     json!({"selected":picked,"order":scored.iter().map(|v|v.1).collect::<Vec<_>>(),"metrics":scored.iter().map(|v|&v.4).collect::<Vec<_>>()})
 }
 

@@ -13,12 +13,14 @@ const NOTES: &str = "state/native-post.json";
 const TIMERS: &str = "state/resident-timers.json";
 pub(super) fn save(file: &str, value: &V) -> Result<()> {
     let tmp = format!("{file}.{}.tmp", nonce()?);
-    let mut f = fs::OpenOptions::new()
+    let f = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&tmp)
         .map_err(err)?;
     let result = (|| -> Result<()> {
+        // The serializer writes many small tokens. Buffer them before the atomic rename.
+        let mut f = std::io::BufWriter::with_capacity(32768, f);
         serde_json::to_writer(&mut f, value).map_err(err)?;
         f.flush().map_err(err)?;
         drop(f);
@@ -132,8 +134,7 @@ pub(super) fn maintenance_due() -> bool {
 pub(super) fn has_post() -> bool {
     Path::new(NOTES).is_file()
 }
-fn profile(key: &str, m: &V, nickname: &str) -> Result<V> {
-    let mut people = object(PEOPLE)?;
+fn profile(mut people: V, key: &str, m: &V, nickname: &str) -> Result<()> {
     let user = scalar(&m["userId"]);
     let t = now();
     let p = &mut people[&user];
@@ -155,8 +156,7 @@ fn profile(key: &str, m: &V, nickname: &str) -> Result<V> {
     } else if key.starts_with("private:") && !nickname.is_empty() && p["nickname"].is_null() {
         p["nickname"] = json!(nickname)
     }
-    save(PEOPLE, &people)?;
-    Ok(people)
+    save(PEOPLE, &people)
 }
 fn fallback_memory(st: &V, people: &V) -> String {
     let mut lines = Vec::new();
@@ -400,48 +400,55 @@ impl Turn {
             String::new()
         };
         let people = object(PEOPLE)?;
-        let memory_start = Instant::now();
-        let old = fallback_memory(st, &people);
-        let Ok(db) = archive::turn_db(&cfg) else {
-            return Ok(None);
+        let db = match archive::turn_db(&cfg) {
+            Ok(db) => db,
+            Err(_) => return Ok(None),
         };
-        let retrieved = archive::recall(db.as_ref(), &cfg, &key, st)?;
-        let memory_ms = memory_start.elapsed().as_millis() as u64;
-        let memory = if retrieved.is_empty() {
-            old
+        // Explicit owner tools do not submit a chat prompt or use retrieved memories.
+        let (body, memory_ms) = if command.is_some() {
+            (String::new(), 0)
         } else {
-            let keep = old
-                .split_once("【对群友的印象】")
-                .map(|(a, _)| a.trim())
-                .unwrap_or(old.trim());
-            format!("{keep}\n{retrieved}").trim().to_string()
+            let memory_start = Instant::now();
+            let old = fallback_memory(st, &people);
+            let retrieved = archive::recall(db.as_ref(), &cfg, &key, st)?;
+            let memory_ms = memory_start.elapsed().as_millis() as u64;
+            let memory = if retrieved.is_empty() {
+                old
+            } else {
+                let keep = old
+                    .split_once("【对群友的印象】")
+                    .map(|(a, _)| a.trim())
+                    .unwrap_or(old.trim());
+                format!("{keep}\n{retrieved}").trim().to_string()
+            };
+            let history = st["recentMessages"].as_array().unwrap();
+            let n = fast["historyCount"].as_u64().unwrap_or(10).clamp(1, 200) as usize;
+            let history = history
+                .iter()
+                .skip(history.len().saturating_sub(n))
+                .map(|m| {
+                    format!(
+                        "{}：{}",
+                        if m["isSelf"] == true {
+                            "我"
+                        } else {
+                            m["sender"].as_str().unwrap_or("群友")
+                        },
+                        m["text"].as_str().or(m["plain"].as_str()).unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let stream = fast["stream"].as_bool().unwrap_or_else(|| {
+                fast["baseUrl"].as_str().is_none_or(|s| {
+                    url::Url::parse(s).is_ok_and(|u| u.host_str() == Some("api.deepseek.com"))
+                })
+            });
+            let body = shared::chat_body(
+                json!({"model":fast["model"].as_str().unwrap_or("deepseek-chat"),"stream":stream,"role":role["role"],"card":clip(&card,fast["roleChars"].as_u64().unwrap_or(4000) as usize),"owner":owner,"memory":clip(&memory,fast["memoryChars"].as_u64().unwrap_or(800) as usize),"summary":clip(&scalar(&st["summary"]),400),"history":history,"text":text,"sender":nick}),
+            );
+            (body, memory_ms)
         };
-        let history = st["recentMessages"].as_array().unwrap();
-        let n = fast["historyCount"].as_u64().unwrap_or(10).clamp(1, 200) as usize;
-        let history = history
-            .iter()
-            .skip(history.len().saturating_sub(n))
-            .map(|m| {
-                format!(
-                    "{}：{}",
-                    if m["isSelf"] == true {
-                        "我"
-                    } else {
-                        m["sender"].as_str().unwrap_or("群友")
-                    },
-                    m["text"].as_str().or(m["plain"].as_str()).unwrap_or("")
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let stream = fast["stream"].as_bool().unwrap_or_else(|| {
-            fast["baseUrl"].as_str().is_none_or(|s| {
-                url::Url::parse(s).is_ok_and(|u| u.host_str() == Some("api.deepseek.com"))
-            })
-        });
-        let body = shared::chat_body(
-            json!({"model":fast["model"].as_str().unwrap_or("deepseek-chat"),"stream":stream,"role":role["role"],"card":clip(&card,fast["roleChars"].as_u64().unwrap_or(4000) as usize),"owner":owner,"memory":clip(&memory,fast["memoryChars"].as_u64().unwrap_or(800) as usize),"summary":clip(&scalar(&st["summary"]),400),"history":history,"text":text,"sender":nick}),
-        );
         let dest = dest.parse::<u64>().map_err(err)?;
         let mut timers = agenda.clone();
         let cancelled = timers
@@ -470,7 +477,7 @@ impl Turn {
         if archive::ingest(db, &cfg, &key, &m).is_err() {
             log("记忆暂未写入，消息仍在原会话缓存")
         }
-        if profile(&key, &m, nick).is_err() {
+        if profile(people, &key, &m, nick).is_err() {
             log("人物档案暂未更新")
         }
         let native_growth = owner
@@ -522,6 +529,16 @@ impl Turn {
     }
 }
 
+fn trace_turn(status: &Status, t: &Turn, outcome: &str, trace: &V, ack: Option<(u64, u64)>) {
+    record(
+        status,
+        true,
+        json!({"kind":t.kind,"lane":if t.command.is_some(){"tool"}else{"fast"},
+        "outcome":outcome,"queue":t.queued_ms,"prepare":t.preparation_ms,"memory":t.memory_ms,
+        "firstToken":trace["firstMs"],"modelComplete":trace["completeMs"],
+        "send":ack.map(|a|a.0),"gateway":ack.map(|a|a.1),"total":t.queued_ms+t.start.elapsed().as_millis() as u64}),
+    );
+}
 struct Flight {
     turn: Turn,
     abort: tokio::task::AbortHandle,
@@ -564,10 +581,15 @@ impl Direct {
             .as_array()
             .is_some_and(|a| a.iter().any(|m| m["messageId"] == mid))
         {
+            record(
+                status,
+                true,
+                json!({"kind":f["message_type"],"lane":"policy","outcome":"duplicate"}),
+            );
             inc(&mut status.lock().unwrap(), "gatewayDuplicates");
             return true;
         }
-        let Ok(Some(turn)) = Turn::prepare(
+        let Ok(Some(mut turn)) = Turn::prepare(
             f,
             &me,
             agenda,
@@ -590,7 +612,8 @@ impl Direct {
             scalar(&fast["apiKey"]),
             fast["timeoutMs"].as_u64().unwrap_or(15000).clamp(1, 120000),
         );
-        let body = turn.body.clone();
+        // The in-flight turn needs identity and policy, never the full prompt again.
+        let body = std::mem::take(&mut turn.body);
         let command = turn.command.clone();
         let tool_cfg = command.as_ref().map(|_| turn.cfg.clone());
         let events = tx.clone();
@@ -667,9 +690,20 @@ impl Direct {
         }
         true
     }
-    pub fn cancel(&mut self) {
+    pub fn cancel(&mut self, status: &Status) {
         self.handoff();
         for (_, job) in self.flights.drain() {
+            trace_turn(
+                status,
+                &job.turn,
+                if job.ack.is_some() {
+                    "unknown"
+                } else {
+                    "failed"
+                },
+                &V::Null,
+                None,
+            );
             job.abort.abort()
         }
     }
@@ -685,7 +719,7 @@ impl Direct {
             log("摘要或画像暂未提交，保留原进度")
         }
     }
-    pub fn recall(&mut self, f: &V) -> bool {
+    pub fn recall(&mut self, f: &V, status: &Status) -> bool {
         let Some((key, mid)) = identity(f) else {
             return false;
         };
@@ -728,6 +762,7 @@ impl Direct {
             .is_some_and(|job| job.turn.mid == mid && job.ack.is_none())
         {
             if let Some(job) = self.flights.remove(&key) {
+                trace_turn(status, &job.turn, "recalled", &V::Null, None);
                 job.abort.abort()
             }
         }
@@ -752,6 +787,7 @@ impl Direct {
         let mut job = self.flights.remove(&key).unwrap();
         let t = &job.turn;
         if !t.valid(status) {
+            trace_turn(status, t, "failed", &V::Null, None);
             inc(&mut status.lock().unwrap()["fastStats"], "failed");
             return;
         }
@@ -789,6 +825,8 @@ impl Direct {
             inc(&mut status.lock().unwrap()["fastStats"], "failed");
             if t.command.is_none() {
                 waiting.push_front(Event::Fallback(t.frame.clone()));
+            } else {
+                trace_turn(status, t, "failed", &trace, None);
             }
             return;
         }
@@ -807,13 +845,19 @@ impl Direct {
         } else {
             "group_id"
         }] = json!(t.dest);
-        let Ok(echo) = nonce() else { return };
+        let Ok(echo) = nonce() else {
+            trace_turn(status, t, "failed", &trace, None);
+            return;
+        };
         let frame = json!({"action":format!("send_{}_msg",t.kind),"params":params,"echo":echo});
         let sent = Instant::now();
         if out.send(frame).await.is_err() {
+            trace_turn(status, t, "failed", &trace, None);
             return;
         }
         let reply = text.to_string();
+        let mut trace = trace;
+        trace["enqueueMs"] = json!(sent.elapsed().as_millis() as u64);
         job.ack = Some((echo, sent, trace, reply));
         self.flights.insert(key, job);
     }
@@ -836,10 +880,22 @@ impl Direct {
         let (_, sent, trace, reply) = job.ack.unwrap();
         if frame["retcode"] != 0 || frame["status"] == "failed" {
             inc(&mut status.lock().unwrap()["fastStats"], "failed");
+            trace_turn(status, &job.turn, "failed", &trace, None);
             log("网关未确认发送，不重投");
             return true;
         }
         let t = job.turn;
+        let enqueue = trace["enqueueMs"].as_u64().unwrap_or_default();
+        trace_turn(
+            status,
+            &t,
+            "confirmed",
+            &trace,
+            Some((
+                enqueue,
+                (sent.elapsed().as_millis() as u64).saturating_sub(enqueue),
+            )),
+        );
         if let Some((kind, param)) = &t.command {
             let options = serde_json::from_value::<Vec<String>>(trace["toolOptions"].clone())
                 .unwrap_or_default();
@@ -911,6 +967,17 @@ impl Direct {
                     .is_some_and(|a| a.1.elapsed() > Duration::from_secs(12))
             {
                 job.abort.abort();
+                trace_turn(
+                    status,
+                    &job.turn,
+                    if job.ack.is_some() {
+                        "unknown"
+                    } else {
+                        "failed"
+                    },
+                    &V::Null,
+                    None,
+                );
                 inc(&mut status.lock().unwrap()["fastStats"], "failed");
                 false
             } else {

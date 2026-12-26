@@ -1,3 +1,48 @@
+function servicePhase(service,snapshot) {
+  if(service.recovering)return '恢复中';
+  if(service.state!=='running') return stateText(service.state);
+  if(service.id==='snowluma' && snapshot?.qq?.needsLogin) return '等待登录';
+  if(service.id!=='bridge') return '在线';
+  if(snapshot?.qq?.needsLogin) return '等待登录';
+  if(snapshot?.qq?.state==='degraded') return '接收异常';
+  if(snapshot?.qq?.state==='offline' || snapshot?.qq?.state==='unknown') return '连接中';
+  const engine=snapshot?.residentEngine;
+  if(engine?.extracting || engine?.nativeBusy || engine?.adapterBusy || engine?.queuedWork>0) return '忙碌';
+  return '在线';
+}
+
+function managedStopTargets(snapshot,control){
+  if(!control?.enabled) return [];
+  return ['bridge','snowluma','dsh'].flatMap(id=>{
+    const svc=snapshot?.services?.find(s=>s.id===id), rec=control.records?.[id];
+    return svc?.owned && rec?.pid && rec.startMs!=null ? [{id,name:svc.name,pid:rec.pid,startMs:rec.startMs}] : [];
+  });
+}
+
+function diagnosticPanel(){
+  if(!api.diagnostics)return '';
+  const report=state.diagnosticReport;
+  const items=report?.items || [];
+  const count=items.filter(item=>item.level!=='ok').length;
+  const action={config:'核对设置',services:'查看服务',embed:'打开登录页',backups:'校验备份',memory:'查看记忆'};
+  const row=item=>{
+    const goto=item.action==='retry'?'<button class="btn" data-retry-profile type="button">重试迁移</button>':
+      item.action==='services'?'<a class="btn" href="#service-flow">查看服务</a>':
+      Object.hasOwn(action,item.action)?`<button class="btn" type="button" data-open-page="${item.action}" ${item.action==='embed'?'data-diagnostic-login':''}>${action[item.action]}</button>`:'';
+    return `<div class="check-row"><span class="check-icon ${item.level==='ok'?'ok':'warn'}">${item.level==='ok'?'✓':'!'}</span><div class="check-main"><h5>${esc(item.label)}</h5><p>${esc(item.message)}</p></div>${goto}</div>`;
+  };
+  const good=items.filter(i=>i.level==='ok');
+  return `<section class="card panel" style="margin-top:14px" id="diagnosis" aria-live="polite">
+    <div class="section-title"><h3>诊断中心</h3><span>${report?esc(new Date(report.at).toLocaleTimeString('zh-CN'))+' · '+count+' 项需关注':'只读检查'}</span></div>
+    <div class="backup-toolbar"><button type="button" class="btn" data-diagnose ${state.diagnosing?'disabled':''}>${state.diagnosing?'正在检查…':report?'重新诊断':'一键诊断'}</button>
+    ${report?'<button type="button" class="btn ghost" data-diagnostic-copy>复制脱敏报告</button><button type="button" class="btn ghost" data-diagnostic-save>导出报告</button>':''}
+    <span class="backup-hint">检查服务、账号连接、通道配置和记忆库。报告不含账号、路径、凭据和聊天内容。</span></div>
+    ${state.diagnosticError?`<p role="alert">${esc(state.diagnosticError)}</p>`:''}
+    ${items.filter(i=>i.level!=='ok').map(row).join('')}
+    ${good.length?`<details data-preserve-open="diagnostic"><summary>${good.length} 项检查通过</summary>${good.map(row).join('')}</details>`:''}
+  </section>`;
+}
+
 function startAllTargets(snapshot) {
   const statuses = new Map((snapshot?.services || []).map((item) => [item.id, item.state]));
   const snowCanStart = ['running', 'stopped'].includes(statuses.get('snowluma'));
@@ -9,7 +54,7 @@ function startAllTargets(snapshot) {
 function servicesPage(snapshot) {
   const plan = snapshot.plan || [];
   const byId = Object.fromEntries((snapshot.services || []).map((item) => [item.id, item]));
-  const pending = state.serviceAction;
+  const pending = state.serviceAction || state.batchStop;
   const controlOn = Boolean(state.control?.enabled);
   const safeMode = Boolean(state.info?.safeMode);
   const bridgeRunning = byId.bridge?.state === 'running';
@@ -17,10 +62,11 @@ function servicesPage(snapshot) {
   const steps = plan.map((item, index) => {
     const service = byId[item.id] || { state: 'unknown' };
     const dependencyBlocked = item.id === 'bridge' && !snowRunning;
-    const canStart = !pending && service.state === 'stopped' && controlOn && !dependencyBlocked;
+    const migrating=['checking','blocked'].includes(state.info?.profileStartup?.state);
+    const canStart = !pending && !service.recovering && service.state === 'stopped' && controlOn && !dependencyBlocked && !migrating;
     const canStop = !pending && service.owned && controlOn && Boolean(state.control?.records?.[item.id]);
     const statusClass = pending?.id === item.id ? 'state-degraded' : service.state === 'running' ? 'state-running' : service.state === 'stopped' ? 'state-stopped' : 'state-degraded';
-    const statusLabel = pending?.id === item.id ? pending.label : service.state === 'starting' ? '待就绪' : stateText(service.state);
+    const statusLabel = pending?.id === item.id ? pending.label : servicePhase(service,snapshot);
     const endpoints = (service.endpoints || []).map(({ label, port, open, pid }) =>
       `<span class="meta-pill"${pid ? ` title="监听进程 PID ${pid}"` : ''}>${esc(label)} :${port} · ${open ? '监听中' : '未监听'}</span>`
     ).join('');
@@ -73,14 +119,16 @@ function servicesPage(snapshot) {
       </section>`
     : '';
   const onlineCount = plan.filter((item) => byId[item.id]?.state === 'running').length;
-  const startable = startAllTargets(snapshot).length;
+  const startable = ['checking','blocked'].includes(state.info?.profileStartup?.state)?0:startAllTargets(snapshot).length;
   const summary = `
     <div class="service-summary">
       <div><span class="overview-eyebrow">当前状态${api.serviceSnapshot ? ` · 上次检查 <time id="service-checked">${serviceCheckedAt()}</time>` : ''}</span><b>${onlineCount}/${plan.length} 组件在线</b><p>${esc(snapshot.qq?.label || 'QQ 连接待确认')}${wd?.verdict !== 'ok' && wd ? ' · 桥接自动恢复需检查' : ''}</p></div>
       <button class="btn primary" id="control-start-all" type="button" ${!pending && controlOn && startable ? '' : 'disabled'}>${controlOn ? (startable ? '一键启动未运行服务' : '暂无可启动服务') : '先启用真实控制'}</button>
+      <button class="btn" id="control-stop-all" type="button" ${!pending && managedStopTargets(snapshot,state.control).length?'':'disabled'}>停止托管服务</button>
     </div>`;
   return `
     ${summary}
+    ${diagnosticPanel()}
     <div class="control-bar">
       <div class="control-text">
         <h4>真实服务控制 <span class="${controlOn ? 'control-on' : 'control-off'}">${controlOn ? '已启用' : '未启用'}</span></h4>
@@ -90,32 +138,34 @@ function servicesPage(snapshot) {
     </div>
     ${safeMode ? '<div class="notice">当前以安全模式启动：只读检测、备份与日志可用，真实服务控制被强制关闭。</div>' : ''}
     <div class="notice">${controlOn
-      ? '启动会按依赖顺序进行；停止优先正常退出，超时需要你再次确认才会强制结束。停止 qq-bridge 会临时写 state\\watchdog.disabled，防止 watchdog 在 5 分钟内拉起。'
+      ? '启动会按依赖顺序进行；停止优先正常退出，超时需要你再次确认才会强制结束。仅处理已核实归属的实例。'
       : '当前是安全模式：启动/停止按钮不可用。开启真实控制后，仍只能停止「由本软件启动」的服务，外部实例不会被误杀。'}</div>
     ${wdHtml}
     ${orphanHtml}
+    <details class="service-advanced"><summary>启动设置与高级检查</summary>
     ${startupHtml}
     ${sentinelHtml}
     <div class="backup-toolbar">
       <button class="btn" id="control-preflight" type="button">首次操作预检</button>
-      <button class="btn" id="control-original" type="button" ${!pending && byId.bridge?.state === 'stopped' && controlOn ? '' : 'disabled'} title="qq-bridge 停止时可用，由原启动器负责启动">用原启动方式启动 qq-bridge</button>
+      <button class="btn" id="control-original" type="button" ${!pending && !['checking','blocked'].includes(state.info?.profileStartup?.state) && byId.bridge?.state === 'stopped' && controlOn ? '' : 'disabled'} title="qq-bridge 停止时可用，由原启动器负责启动">用原启动方式启动 qq-bridge</button>
       <span class="backup-hint">预检只读：检查备份、进程身份、端口、watchdog 与原启动器</span>
     </div>
+    </details>
     ${preflightHtml}
     <div class="section-title" style="margin-top:16px"><h3>依赖顺序</h3><span>先网关、再智能体宿主、最后消息桥接</span></div>
-    <div class="flow" data-guide-target="services-sequence">${steps}</div>
-    <div class="grid grid-2" style="margin-top:18px">
+    <div class="flow" id="service-flow" data-guide-target="services-sequence">${steps}</div>
+    <details class="card panel" style="margin-top:18px"><summary>进程归属与停止规则</summary><div class="grid grid-2" style="margin-top:12px">
       <section class="card panel">
         <div class="section-title"><h3>停止时必须协调的两件事</h3></div>
-        <div class="principle"><b>supervisor</b><span>只杀 bridge 会被 start-bridge.mjs 在 5 秒内拉起来，必须停 supervisor 整棵树。</span></div>
-        <div class="principle"><b>watchdog</b><span>计划任务每 5 分钟检查 3100；停止期间需要临时写 state\\watchdog.disabled，并在启动时按原状态恢复。</span></div>
+        <div class="principle"><b>supervisor</b><span>Rust 桥接通过专用退出通道停机。使用旧启动器时，同时核对父进程和子进程。</span></div>
+        <div class="principle"><b>watchdog</b><span>手动停止后会保留停止意图，避免恢复任务立刻重新启动桥接。</span></div>
         <div class="principle"><b>归属</b><span>只停止本软件启动的服务；外部启动的实例只展示，不提供停止。</span></div>
       </section>
       <section class="card panel">
         <div class="section-title"><h3>安全边界</h3></div>
         <div class="principle"><b>不按进程名杀</b><span>只对记录过的 PID + 启动时间 + 可执行路径 + 命令行指纹执行 taskkill，身份不符直接拒绝。</span></div>
-        <div class="principle"><b>先优雅后强制</b><span>先 taskkill 不带 /F；超时返回 needsForce，必须二次确认才强制结束。</span></div>
+        <div class="principle"><b>先优雅后强制</b><span>托管进程优先正常退出。超时后保留无法核实身份的进程。</span></div>
         <div class="principle"><b>DSH 不重复启动</b><span>默认只检测；用户主动启动前先确认已有实例，动态端口通过 401 探测发现。</span></div>
       </section>
-    </div>`;
+    </div></details>`;
 }

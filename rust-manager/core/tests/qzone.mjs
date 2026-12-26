@@ -131,3 +131,53 @@ assert.equal(ctx.pendingQzonePosts.length,0);
 ctx.promptSessionCompat=async()=>{st.agentToken='new';return {result:{ok:true}}};
 await deliver();assert.equal(ctx.pendingQzoneComments.length,1);
 console.log('PASS space receipts, permissions, write dedup across restarts, delivery acceptance, new arrivals and stale sessions');
+
+// Restart, raw batch before cursor, recipient binding, bounded state and expiry.
+{
+  const fs=await import('node:fs'),os=await import('node:os');
+  const stateDir=fs.mkdtempSync(path.join(os.tmpdir(),'df-space-'));
+  try{
+    let account='22',owner='44',time=1700000000000;
+    const warnings=[],wakes=[];
+    const make=()=>space.spaceInbox({stateDir,account:()=>account,owner:()=>owner,
+      atomicWriteJson:(file,v)=>fs.writeFileSync(file,JSON.stringify(v)),now:()=>time,warn:m=>warnings.push(m)});
+    const makeEnv=()=>({cfg:{ownerQQ:owner,socialV2:{qzone:{watch:{}}}},socialV2:{conversations:new Map()},
+      pendingQzonePosts:[],pendingQzoneComments:[],appendActivity(){},scheduleWakeV2:key=>wakes.push(key),
+      extractQzoneText:s=>s,extractQzoneImageUrls:s=>s.includes('https:')?['live']:[]});
+    const dir=path.join(stateDir,'space-inbox-22-44');
+    fs.mkdirSync(dir);
+    const batch={owner,account,at:time,posts:[{uin:'55',tid:'p',html:'text https://local.invalid/secret'}],
+      comments:[{ownerUin:owner,tid:'q',fromUin:'55',time:7,text:'reply'}]};
+    fs.writeFileSync(path.join(dir,'a.json'),JSON.stringify(batch));
+    let box=make(),env=makeEnv();
+    box.drain(env,batch);
+    assert.equal(box.stats().pending,2,JSON.stringify(warnings));
+    assert.deepEqual(env.pendingQzonePosts[0].images,['live']);
+    assert.ok(!fs.readFileSync(path.join(stateDir,'space-pending-22-44.json'),'utf8').includes('secret'));
+    const wake=key=>space.prepareSpaceWake(key,env.cfg,env.pendingQzoneComments,env.pendingQzonePosts,box);
+    wake('private:33').accept();
+    assert.equal(box.stats().pending,2);
+    box=make();env=makeEnv();box.drain(env);
+    assert.equal(env.pendingQzoneComments.length,1);
+    const old=wake('private:44');
+    account='99';box.drain(env,batch);
+    assert.equal(env.pendingQzonePosts.length,0);
+    box.drain(env,{...batch,account});
+    old.accept();
+    assert.equal(box.stats().pending,2);
+    account='22';box.drain(env);
+    assert.equal(box.stats().pending,2);
+    wake('private:44').accept();
+    box=make();env=makeEnv();box.drain(env,batch);
+    assert.deepEqual(box.stats(),{pending:0,accepted:2,expired:0,overflow:0});
+    box.drain(env,{...batch,posts:Array.from({length:130},(_,i)=>({...batch.posts[0],tid:String(i)}))});
+    assert.equal(box.stats().overflow,2);
+    assert.equal(env.pendingQzonePosts.length,6);
+    time+=86400001;
+    box.drain(env);
+    assert.equal(box.stats().expired,128);
+    assert.equal(env.pendingQzonePosts.length,0);
+    assert.ok(wakes.every(key=>key==='private:44'));
+    console.log('PASS durable inbox, restart, deduplication, scope, cap, TTL');
+  }finally{fs.rmSync(stateDir,{recursive:true,force:true})}
+}

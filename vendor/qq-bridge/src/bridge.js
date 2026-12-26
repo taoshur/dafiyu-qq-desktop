@@ -11,7 +11,7 @@ import http from 'node:http';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { createSpaceTools, prepareSpaceWake, queueSpaceItems } from './space-tools.js';
+import { spaceInbox, createSpaceTools, prepareSpaceWake, queueSpaceItems } from './space-tools.js';
 import { extractPresetPrefix, presetPromptBlockers, presetPromptWarnings, renderPresetPromptYaml } from './preset-prompt.js';
 import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, roleSectionReport, selectRoleText } from './role-card.js';
 import { fileURLToPath } from 'node:url';
@@ -10081,7 +10081,7 @@ async function main() {
       wakeToken = wakeState.agentToken;
       promptText = buildWakePromptV2(key, opts.wakeReason);
       if (!playWake && key === 'private:' + cfg.ownerQQ) {
-        spaceBatch = prepareSpaceWake(key, cfg, pendingQzoneComments, pendingQzonePosts);
+        spaceBatch = prepareSpaceWake(key, cfg, pendingQzoneComments, pendingQzonePosts, typeof notices === 'undefined' ? undefined : notices);
         if (spaceBatch.text) promptText += '\n\n' + spaceBatch.text;
       }
       wakeSnapshot = playWake ? null : buildWakeSnapshotV2(key);
@@ -11218,7 +11218,7 @@ async function main() {
   const fastStats = { routed: 0, attempted: 0, sent: 0, failed: 0, queued: 0, active: 0 };
   const fastRequests = new WeakMap();
   const fastInflight = new Map(); // key -> 正在进行的快通道 Promise
-  async function tryFastReply(key, st, inbound, plainContent, event, received) {
+  async function tryFastReply(key, st, inbound, plainContent, event, received, route={}) {
     fastStats.routed++;
     const conf = cfg.socialV2?.fastPath ?? {};
     if (conf.enabled === false || !conf.apiKey) return false;
@@ -11264,7 +11264,7 @@ async function main() {
       fastStats.active++;
       admitted = true;
       fastStats.attempted++;
-      const handled = await runFastReply(key, st, inbound, event, text, conf, isPrivate, received, queued);
+      const handled = await runFastReply(key, st, inbound, event, text, conf, isPrivate, received, queued, route);
       if (inbound.answeredBy === 'fast') fastStats.sent++;
       return handled;
     } finally {
@@ -11283,7 +11283,7 @@ async function main() {
     }
   }
 
-  async function runFastReply(key, st, inbound, event, text, conf, isPrivate, received, queued) {
+  async function runFastReply(key, st, inbound, event, text, conf, isPrivate, received, queued, route) {
     const started = performance.now();
     const stillActive = () => !socialV2.paused &&
       socialV2.conversations.get(key) === st && !inbound.recalled && sessionAllowed(key);
@@ -11356,6 +11356,7 @@ const memoryText = memoryTextForPrompt(key, st);
       const replyTo = (isPrivate || quoted) ? (event?.message_id ?? event?.msg_id ?? null) : null;
       const sendStart = performance.now();
       const trace = { active: stillActive, gateway: 0 };
+      route.lane='fast';route.outcome='sending';
       if (replyTo) {
         await sendMessagesV2(key, [out], [], replyTo, null, trace);
       } else {
@@ -11365,6 +11366,10 @@ const memoryText = memoryTextForPrompt(key, st);
       inbound.answeredBy = 'fast';
       // Telemetry failures must never turn a delivered message into a retry.
       try {
+        Object.assign(route,{lane:'fast',outcome:'confirmed',
+          queue:Math.round(started-queued),prepare:Math.round(modelStart-started),
+          firstToken:traceModel?.firstMs,modelComplete:traceModel?.completeMs??Math.round(sendStart-modelStart),
+          send:Math.round((trace.first??sendStart)-sendStart),gateway:Math.round(trace.gateway)});
         fastMetrics?.record(...[queued - received, started - queued, modelStart - started,
           sendStart - modelStart, performance.now() - sendStart, (trace.first ?? sendStart) - sendStart, trace.gateway].map(Math.round),traceModel?.firstMs ?? undefined,traceModel?.completeMs);
       } catch { /* optional metrics */ }
@@ -11383,6 +11388,7 @@ const memoryText = memoryTextForPrompt(key, st);
       return true;
     } catch (error) {
       if (inbound.answeredBy === 'fast' || !stillActive()) return true;
+      route.outcome=route.outcome==='sending'?'unknown':'failed';
       fastStats.failed++;
       log(`[fast] ${key} 快通道失败，回退 agent：${error?.message ?? error}`);
       return false;
@@ -11670,13 +11676,17 @@ const memoryText = memoryTextForPrompt(key, st);
       log(`[qzone] 拉取好友动态失败（连续 ${qzoneFailStreak} 次，${Math.round(backoff / 60000)} 分钟后重试）：${reason}`);
     }
   }
+  const notices = spaceInbox({stateDir:STATE_DIR,atomicWriteJson,account:()=>selfUserId,owner:()=>cfg.ownerQQ,warn:msg=>log('[qzone] '+msg)});
+  function refreshSpace(items) {
+    notices.drain({cfg,socialV2,pendingQzonePosts,pendingQzoneComments,appendActivity,
+      extractQzoneText,extractQzoneImageUrls,scheduleWakeV2},items);
+  }
   function enqueueSpace(owner, posts, comments) {
-    queueSpaceItems({ owner, posts, comments }, {
-      cfg, socialV2, pendingQzonePosts, pendingQzoneComments, appendActivity,
-      extractQzoneText, extractQzoneImageUrls, scheduleWakeV2
-    });
+    refreshSpace({owner,posts,comments});
   }
   async function pollQzoneFeedsV2() {
+    const account=String(selfUserId||""), recipient=String(cfg.ownerQQ||"");
+    refreshSpace();
     if (qzonePolling) return; // 上一轮还没回来就跳过，避免请求叠在一起
     if (Date.now() < qzoneNextAt) return; // 失败退避，避免网络异常时每分钟刷日志
     const conf = cfg.socialV2?.qzone?.watch ?? {};
@@ -11706,7 +11716,8 @@ const memoryText = memoryTextForPrompt(key, st);
         qzoneNextAt = 0;
       }
       const feeds = (res.data?.feeds || []).filter((f) => f && f.uin && f.key && !String(f.key).startsWith('advertisement'));
-      const selfUin = String(selfUserId ?? '');
+      if (!account || String(selfUserId)!==account || String(cfg.ownerQQ)!==recipient) return;
+      const selfUin = account;
       const posts = [];
       for (const f of feeds) {
         const tid = String(f.key);
@@ -11742,6 +11753,7 @@ const memoryText = memoryTextForPrompt(key, st);
   let lastCommentPollAt = 0;
 
   async function pollOwnerCommentsV2(feeds) {
+    const account=String(selfUserId||"");
     const watch = cfg.socialV2?.qzone?.watch ?? {};
     if (watch.comments === false) return;
     const ownerUin = String(cfg.ownerQQ ?? '');
@@ -11764,7 +11776,8 @@ const memoryText = memoryTextForPrompt(key, st);
         const data = await resp.json().catch(() => ({}));
         const comments = data?.data?.comments;
         if (!resp.ok || data?.status !== 'ok' || data.retcode !== 0 || !Array.isArray(comments)) continue;
-        const thread = JSON.stringify([selfUserId, ownerUin, String(post.key)]);
+        if(!account || String(selfUserId)!==account || String(cfg.ownerQQ)!==ownerUin)return;
+        const thread = JSON.stringify([account, ownerUin, String(post.key)]);
         const seeded = qzoneThreads.has(thread);
         const seen = qzoneThreads.get(thread) || new Set();
         qzoneThreads.delete(thread);
@@ -12535,9 +12548,20 @@ const memoryText = memoryTextForPrompt(key, st);
   }
 
   async function handleIncoming(kind, id, event, cfg) {
+    const route = {kind, lane:'policy', outcome:'silent'};
+    const start=performance.now();
+    try {return await dispatchIncoming(kind,id,event,cfg,route)}
+    catch(e){route.outcome=route.outcome==='sending'?'unknown':'failed';throw e}
+    finally {
+      route.total=Math.round(performance.now()-start);
+      try {globalThis.__dfBridge?.trace?.(route)} catch { /* diagnostics cannot affect delivery */ }
+    }
+  }
+  async function dispatchIncoming(kind,id,event,cfg,route) {
     const receivedAtFast = performance.now();
     const key = convKey(kind, id);
     if (isDuplicateIncoming(key, event)) {
+      route.outcome='duplicate';
       log(`[bridge] 忽略重复投递的消息 ${key} id=${event?.message_id ?? event?.msg_id}`);
       return;
     }
@@ -13566,7 +13590,7 @@ const memoryText = memoryTextForPrompt(key, st);
         selfDisplayName = String(login.nickname).trim();
         log(`机器人昵称: ${login.nickname}`);
       }
-      if (login?.user_id != null) selfUserId = String(login.user_id);
+      if (login?.user_id != null) { selfUserId = String(login.user_id); refreshSpace(); }
     }).catch(() => {});
     // 连接成功后顺手确认一下 token 是否已跟当前账号对齐；不一致就写回 config.json，
     // 让 MCP 工具（另一个进程）也能拿到正确的 token。

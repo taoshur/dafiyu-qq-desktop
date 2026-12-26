@@ -1,6 +1,6 @@
 {
   "name": "dafiyu-desktop",
-  "version": "4.6.0",
+  "version": "4.8.0",
   "description": "大肥鱼管理器 · Windows x64 Rust / Tauri 2 桌面控制台",
   "main": "src/main/index.js",
   "scripts": {

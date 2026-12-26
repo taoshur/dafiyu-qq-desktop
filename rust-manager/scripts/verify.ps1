@@ -23,11 +23,12 @@ if ($PreviousInstaller) {
     '5DDAA5F1E3F43DB394209218F9D2B3CF2E76249B055FCBE5EC621AF4103ADD21' { '2.6' }
     'AF1E0F905B993041F697E35233DE4CF4FB3553A815C4710E1C920950312CCDCA' { '3.0' }
     'A619C10B6CC73544C9B41511053C027D2C7FAE0D0631962F3696BCC2F4FB406A' { '4.0' }
+    '01CD0EAF6FBDD9DCBF0E5ECB2C0C216D9112FEE954C133DA08617CCC97DB752C' { '4.6.0-standard' } # GitHub v4.6.0
     default { throw 'Invalid baseline' }
   }
   $null=Invoke-TestProcess $prev "/S /ISOLATED /D=$target" 180
   if (!(Test-Path "$target\isolated.install") -or (($baseline -eq "2.1") -eq (Test-Path "$target\resources\offline"))) {throw 'Baseline failed'}
-  if ($baseline -eq '2.1.0-standard' -and !(Test-Path "$target\resources\offline\dsh-setup.cjs")) {throw 'Missing 2.1.0 standard bootstrapper'}
+  if ($baseline -in @('2.1.0-standard','4.6.0-standard') -and !(Test-Path "$target\resources\offline\dsh-setup.cjs")) {throw 'Missing standard bootstrapper'}
   Set-Content "$target\user-owned-test.txt" 'Keep me'
   "Installed $baseline baseline"
 }

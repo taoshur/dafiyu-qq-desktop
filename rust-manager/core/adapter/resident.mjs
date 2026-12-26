@@ -42,6 +42,7 @@ export function adapt(source){
  if(!pkg||!(pkg==='bundledPackage'?/\bimport\s+bundledPackage\s+from\s+['"]\.\.\/package\.json['"]/:/\bconst\s+BRIDGE_PACKAGE\s*=/).test(source))throw Error('resident ABI: package metadata');
  change('  startDshWatch();',`  globalThis.__dfBridge.register({
     snapshot:()=>({
+      noticeStats:typeof notices!=="undefined"?notices.stats():null,
       replyEnabled:cfg.socialV2?.enabled!==false,dshReady,socialV2Paused:!!socialV2.paused,
       allowGroups:cfg.allow?.groups??[],allowPrivate:cfg.allow?.private??[],ownerQQ:cfg.ownerQQ??null,
       fastStats:{...fastStats},fastTimings:fastMetrics?.snapshot()||null,
@@ -52,15 +53,17 @@ export function adapt(source){
     fallback(event){
       const kind=event.message_type;
       const key=kind+':'+(kind==='group'?event.group_id:event.user_id);
-      if(socialV2.paused||!sessionAllowed(key))return;
+      if(socialV2.paused||!sessionAllowed(key))return 'silent';
       const st=socialV2.conversations.get(key);
       const m=st?.unread?.find(x=>String(x.messageId)===String(event.message_id));
-      if(!m||m.recalled||m.answeredBy)return;
+      if(!m||m.recalled||m.answeredBy)return m?.recalled?'recalled':'unknown';
       if(!st.bootstrapSent){st.bootstrapSent=true;saveSocialV2State();scheduleWakeV2(key,'bootstrap')}
       else{
         const reason=evaluateWakeTriggerV2(key,st,event,kind,m.text,m.plain,false);
-        if(reason)scheduleWakeV2(key,reason)
+        if(!reason)return 'silent';
+        scheduleWakeV2(key,reason);
       }
+      return 'scheduled';
     },
     async maintenance(list){
       for(const job of list){
@@ -111,11 +114,14 @@ export function adapt(source){
         return;
       }
       if(name==='feedItems'){
-        globalThis.__dfBridge.queueSpaceItems(items,{
-          cfg,socialV2,pendingQzonePosts,pendingQzoneComments,appendActivity,
-          extractQzoneText,extractQzoneImageUrls,scheduleWakeV2
-        });
-        return;
+        if (typeof refreshSpace === 'function') {
+      if(!selfUserId && items.account) selfUserId=String(items.account);
+      refreshSpace(items);
+    } else globalThis.__dfBridge.queueSpaceItems(items,{
+      cfg,socialV2,pendingQzonePosts,pendingQzoneComments,appendActivity,
+      extractQzoneText,extractQzoneImageUrls,scheduleWakeV2
+    });
+    return;
       }
       if(name==='friends')await pollFriendRequestsV2();
       if(name==='feeds'){
@@ -186,7 +192,8 @@ export function connect(){
     queueSpaceItems,
    pipe:'\\\\.\\pipe\\dafiyu-compat-'+mark,Socket,active:0,
    changed(){previous="";output()},
-   feedBackoff:at=>send({feedBackoff:at}),
+   trace:trace=>send({trace}),
+    feedBackoff:at=>send({feedBackoff:at}),
    memoryBackoff:at=>send({memoryBackoff:at}),
    delay(key,normal){const at=agenda[key];delete agenda[key];return at?Math.max(5,at-Date.now()):normal},
    register(callbacks){api=callbacks;check()},
@@ -210,7 +217,15 @@ export function connect(){
      if(msg.event){
        socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(msg.event)}));return
      }
-     if(msg.fallback){api.fallback(msg.fallback);control.changed();return}
+     if(msg.fallback){
+      let outcome='failed';
+      try{outcome=api.fallback(msg.fallback)}
+      finally{
+        control.trace({kind:msg.fallback.message_type,lane:'dsh',outcome,fallback:true});
+        control.changed();
+      }
+      return
+    }
      if(msg.task==='maintenance'){
        const file='state/native-post.json';
        if(!existsSync(file))return;

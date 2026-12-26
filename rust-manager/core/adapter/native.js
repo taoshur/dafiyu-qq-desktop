@@ -7,7 +7,7 @@ process.env.TOKIO_WORKER_THREADS ??= '2';
 const enabled = process.env.DAFIYU_NATIVE !== '0';
 export const core = enabled && existsSync(file) ? require(file) : null;
 if (enabled && !core) console.warn('[bridge] Rust 模块缺失，使用 JS 兼容路径');
-if (core && core.coreVersion() !== '4.6.0') throw Error('Rust 核心与桥接版本不一致');
+if (core && core.coreVersion() !== '4.8.0') throw Error('Rust 核心与桥接版本不一致');
 export function localEndpoint(value, protocol) {
   try {
     const u = new URL(value);

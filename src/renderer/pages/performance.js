@@ -31,6 +31,11 @@ function performanceContent() {
   if (!data) return '<div class="log-empty">正在读取本机性能数据…</div>';
   if (data.isolated) return '<div class="notice">隔离或只读模式下已暂停性能采集。</div>';
   const c = data.current, s = c.stats || {}, mem = data.memory, rows = data.history || [];
+  const diag=c.routes||{}, routes=diag.rows||[], native=routes.filter(r=>r.engine==='rust').length;
+  const ts=routes.length ? diag.timing : c.timings;
+  const routeNames={rust:'Rust 直接',adapter:'兼容组件',fast:'快通道',dsh:'DSH',tool:'工具',policy:'策略',private:'私聊',group:'群聊',
+    silent:'静默',confirmed:'网关已接收',scheduled:'已请求唤醒',handled:'已处理',unknown:'结果未知',duplicate:'重复',failed:'失败',recalled:'已撤回'};
+  const label=k=>Object.hasOwn(routeNames,k)?routeNames[k]:'未知';
   const fmt = (n, unit='', places=0) => Number.isFinite(n) ? n.toFixed(places) + unit : '—';
   const names={manager:'管理器',bridge:'QQ Bridge',snowluma:'SnowLuma',dsh:'DSH'};
   const largest=Object.keys(names).filter(k=>Number.isFinite(c.groups[k]?.mb)).sort((a,b)=>c.groups[b].mb-c.groups[a].mb)[0];
@@ -43,7 +48,7 @@ function performanceContent() {
     <div class="perf-grid">
     ${metric('进程树私有内存合计',fmt(c.mb,' MiB'),memoryHint)}
     ${metric('CPU 占用',fmt(c.cpu,'%',1),'相对整机逻辑核心')}
-    ${metric('平均回复',fmt(c.timings.total?.meanMs,' ms'),'最近最多 256 次快回复')}
+    ${metric('平均回复',fmt(ts.total?.meanMs,' ms'),routes.length?'本窗口已确认的快回复':'桥接上报的快速回复')}
     ${metric('快通道命中率',fmt(s.routed ? 100*s.sent/s.routed : null,'%',1),fmt(s.sent)+' 次发出 / '+fmt(s.routed)+' 次判断')}
     </div>
     <div class="perf-pair"><article class="card panel"><div class="section-title"><h3>进程资源</h3><span>子进程只计一次</span></div>
@@ -51,7 +56,14 @@ function performanceContent() {
     <p class="service-detail">执行中 ${fmt(s.active)}　排队 ${fmt(s.queued)}　累计异常 ${fmt(s.failed)}</p>
     <p class="service-detail">${c.stats?'队列计数仅含快速通道，累计值从桥接启动时算起。首字仅统计流式响应。缩进项已计入对应合计。':'当前桥接没有队列统计。未识别的指标显示为 —。'}</p></article>
     <article class="card panel"><div class="section-title"><h3>快速回复耗时</h3><span>毫秒</span></div>
-    ${table(['阶段','均值','中位数','P95'],[['beforeQueue','接收处理'],['queue','排队'],['prepare','准备'],['memory','　记忆检索'],['model','模型合计'],['firstToken','　流式首字'],['modelComplete','　请求完成'],['send','发送合计'],['sendWait','　等候发送'],['gateway','　网关请求'],['total','全程']].map(([k,label])=>{const t=c.timings[k];return [label,fmt(t?.meanMs),fmt(t?.p50Ms),fmt(t?.p95Ms)]}))}</article></div>
+    ${table(['阶段','样本','均值','中位数','P95'],[['queue','排队'],['prepare','准备'],['memory','　记忆检索'],['firstToken','首字'],['modelComplete','模型完成'],['send','提交发送'],['gateway','等待网关'],['total','全程']].map(([k,name])=>{const t=ts[k];return [name,fmt(t?.count),fmt(t?.meanMs),fmt(t?.p50Ms),fmt(t?.p95Ms)]}))}
+    <p class="service-detail">仅汇总已确认的快回复。记忆检索已计入准备。未收到回执或阶段未上报时显示 —。</p></article></div>
+    <article class="card panel"><div class="section-title"><h3>消息处理记录</h3><span>最近 ${routes.length} 条 · Rust ${native} · 兼容组件 ${routes.length-native}</span></div>
+    <p class="service-detail">兼容组件${diag.running===true?'运行中':diag.running===false?'休眠中':'状态未知'} · 已启动 ${fmt(diag.starts)} 次。请求唤醒仅表示已提交处理，网关接收不代表对方已读。</p>
+    ${routes.length?table(['序号','类型','处理方式','路径','处理结果','用时 ms'],routes.slice(0,8).map(r=>[fmt(r.seq),label(r.kind),label(r.engine),r.fallback?'快回复失败后转 DSH':label(r.lane),label(r.outcome),fmt(r.total)])):'<p>暂无记录，请等待桥接上报新消息。</p>'}
+    ${routes.length?`<details><summary>查看全部匿名记录及阶段耗时</summary>${table(['序号','路径','结果','排队','准备','首字','模型完成','提交','网关','全程'],routes.map(r=>[fmt(r.seq),r.fallback?'快回复失败后转 DSH':label(r.lane),label(r.outcome),...['queue','prepare','firstToken','modelComplete','send','gateway','total'].map(k=>fmt(r[k]))]))}</details>`:''}
+    ${diag.space?`<p class="service-detail">空间提醒最近上报 · 待处理 ${fmt(diag.space.pending)} · 已接收 ${fmt(diag.space.accepted)} · 过期 ${fmt(diag.space.expired)} · 超限 ${fmt(diag.space.overflow)}</p>`:''}
+    ${diag.feedFailures?`<p class="notice">空间进度保存失败 ${fmt(diag.feedFailures)} 次，请检查磁盘。</p>`:''}</article>
     ${c.historyError || !data.history ? '<div class="notice">趋势缓存不可用</div>' : ''}
     <div class="perf-pair">${perfPlot(rows,1,'私有内存合计',' MiB',c.at)}${perfPlot(rows,2,'CPU 占用','%',c.at)}</div>
     ${perfPlot(rows,3,'快速回复平均耗时',' ms',c.at)}
@@ -70,7 +82,12 @@ async function refreshPerformance() {
     perfView.pending=null;
     if (document.hidden || state.page !== 'performance') return;
     const node = document.getElementById('perf-live');
-    if (node) node.innerHTML = performanceContent();
+    if (node) {
+      const open=node.querySelector('details[open]')!==null;
+      node.innerHTML=performanceContent();
+      const details=node.querySelector('details');
+      if(open && details) details.open=true;
+    }
     else render();
     perfView.timer=setTimeout(refreshPerformance,perfView.data?.refreshMs || 5000);
   });

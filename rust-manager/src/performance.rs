@@ -148,6 +148,32 @@ fn trusted_console<'a>(
     })
 }
 
+fn route_view(raw: &Value) -> Value {
+    let rows = raw["routes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .take(128)
+        .map(|r| telemetry::clean(r, r["engine"] == "rust", r["seq"].as_u64().unwrap_or(0)))
+        .collect::<Vec<_>>();
+    let mut timing = json!({});
+    for key in telemetry::FIELDS {
+        let mut ms = rows
+            .iter()
+            .filter(|r| r["outcome"] == "confirmed" && r["lane"] == "fast")
+            .filter_map(|r| r[key].as_u64())
+            .collect::<Vec<_>>();
+        ms.sort_unstable();
+        let n = ms.len();
+        if n > 0 {
+            timing[key] = json!({"count":n,"meanMs":ms.iter().sum::<u64>()/n as u64,"p50Ms":ms[(n-1)/2],"p95Ms":ms[(95*n).div_ceil(100)-1]})
+        }
+    }
+    json!({"rows":rows,"timing":timing,"running":raw["adapterRunning"].as_bool(),
+        "starts":raw["adapterStarts"].as_u64(),"feedFailures":raw["feedSaveFailures"].as_u64(),
+        "space":project(&raw["noticeStats"],&["pending","accepted","expired","overflow"])})
+}
 fn sample(ctx: &Context, m: &mut Monitor) -> Result<()> {
     let s = ctx.settings();
     let repo = Path::new(txt(&s["repoRoot"]));
@@ -295,7 +321,7 @@ fn sample(ctx: &Context, m: &mut Monitor) -> Result<()> {
     } else {
         ""
     };
-    m.current = json!({"at":at,"groups":groups,"mb":mb,"cpu":measured.then_some(cpu),"qq":qq,"alert":warn,"timings":timings,"stats":stats,"native":txt(&raw["nativeCore"])});
+    m.current = json!({"at":at,"groups":groups,"mb":mb,"cpu":measured.then_some(cpu),"qq":qq,"alert":warn,"timings":timings,"stats":stats,"routes":route_view(raw),"native":txt(&raw["nativeCore"])});
     if ctx.writable() && series(&ctx.home, Some(&m.current), at).is_err() {
         m.current["historyError"] = json!(true);
     }
@@ -487,4 +513,19 @@ fn only_consecutive_failed_probes_for_the_same_console_count() {
     record_probe(&mut m, a, false);
     record_probe(&mut m, None, false);
     assert_eq!(m.missed, 0);
+}
+
+#[test]
+fn timing_window_excludes_tools_unknowns_and_secrets() {
+    let rows = (0..140)
+        .map(|i| {
+            json!({"seq":i,"engine":"rust","lane":if i==138{"tool"}else{"fast"},
+        "outcome":if i==139{"unknown"}else{"confirmed"},"total":i,"secret":"do not store"})
+        })
+        .collect::<Vec<_>>();
+    let view = route_view(&json!({"routes":rows}));
+    assert_eq!(view["rows"].as_array().unwrap().len(), 128);
+    assert_eq!(view["timing"]["total"]["count"], 126);
+    assert_eq!(view["timing"]["total"]["p95Ms"], 131);
+    assert!(!view.to_string().contains("secret"));
 }

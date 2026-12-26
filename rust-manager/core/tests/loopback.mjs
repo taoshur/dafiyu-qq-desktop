@@ -13,6 +13,15 @@ import {createRequire} from 'node:module';
 import {randomUUID} from 'node:crypto';
 const require=createRequire(import.meta.url);
 const resources=path.join(process.env.DF_TEST_BUILD||fileURLToPath(new URL('../../stage',import.meta.url)),'resources');
+async function listenLocal(server){
+  // Windows may assign a port blocked by fetch, e.g. 10080.
+  for(let n=0;n<12;n++){
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    if(![1719,1720,1723,2049,3659,4045,5060,5061,6000,6566,6665,6666,6667,6668,6669,6697,10080].includes(server.address().port))return;
+    await new Promise(resolve=>server.close(resolve));
+  }
+  throw Error('no suitable local port');
+}
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'df-rs-loop-'));
 const servers=[];
 const matrix=process.env.DF_MATRIX==='1';
@@ -20,6 +29,7 @@ const resident=process.env.DF_RESIDENT==='1';
 const full=resident||process.env.DF_FULL==='1';
 const chatTest=process.env.DF_TEST_FAST==='1';
 const policy=process.env.DF_TEST_POLICY||'eco';
+const official46=process.env.DF_BASELINE46==='1';
 const baseline=process.env.DF_BASELINE41==='1';
 const previous=process.env.DF_BASELINE42==='1';
 const direct=resident&&process.env.DF_DIRECT==='1';
@@ -97,7 +107,7 @@ async function endpoint(){
    await delay(35);
  }
  res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({status:'ok',retcode:0,data:{online:true,good:true}}))});
- server.listen(0,'127.0.0.1');await once(server,'listening');servers.push(server);
+ await listenLocal(server);servers.push(server);
  const w=new WebSocketServer({server});servers.push(w);
  return {server,w,url:'http://127.0.0.1:'+server.address().port};
 }
@@ -124,7 +134,7 @@ try{
  });
  const samples=[];
  for(const native of (chatTest?[true]:[false,true,true,false])){
- const cwd=path.join(root,'隔离 4.6 '+String(samples.length));fs.mkdirSync(cwd);
+ const cwd=path.join(root,'隔离 4.8 '+String(samples.length));fs.mkdirSync(cwd);
  const source=path.join(resources,'qq-bridge');
  for(const f of ['scripts','src','package.json','roles','public','node_modules']){
    // Older projects have no space-tools.js. Resolve it from the paired bundle only.
@@ -138,7 +148,13 @@ try{
    }
    assert.ok(!fs.existsSync(path.join(cwd,'src/space-tools.js')));
    const priorHtml=fs.readFileSync(path.join(cwd,'public/console.html'),'utf8');
-   assert.ok(priorHtml.includes('modeRow') || (priorHtml.includes('metricReply') && !priorHtml.includes('refreshVisiblePage')));
+   if(process.env.DF_FROM47==='1'){
+  assert.ok(priorHtml.includes('metricReply'));
+  assert.match(fs.readFileSync(path.join(cwd,'src/native.js'),'utf8'),/4\.7\.0/);
+ }else if(process.env.DF_FROM46==='1'){
+  assert.ok(priorHtml.includes('metricReply'));
+  assert.match(fs.readFileSync(path.join(cwd,'src/native.js'),'utf8'),/4\.6\.0/);
+ }else assert.ok(priorHtml.includes('modeRow') || (priorHtml.includes('metricReply') && !priorHtml.includes('refreshVisiblePage')));
  }
  if(full&&process.env.DF_LEGACY_LOADER==='1'){
    // Older 1.x/4.1 projects can bind package metadata with an ESM import.
@@ -150,15 +166,15 @@ try{
    assert.ok(legacy.includes('import bundledPackage')&&legacy.includes('bridgeVersion: bundledPackage.version'));
    fs.writeFileSync(bridge,legacy);
    const loader=path.join(cwd,'src/native.js');
-   fs.writeFileSync(loader,fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.6.0'","core.coreVersion() !== '4.1.0'"));
+   fs.writeFileSync(loader,fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.8.0'","core.coreVersion() !== '4.1.0'"));
  }
  if(matrix){
    if(!process.env.DF_PREVIOUS_FIXTURE)fs.appendFileSync(path.join(cwd,'src/bridge.js'),'\n// compatible local customization\n');
    if(full)fs.writeFileSync(path.join(cwd,'src/dafiyu-core.node'),'old module must not be loaded');
  }
- const tmp=http.createServer();tmp.listen(0,'127.0.0.1');await once(tmp,'listening');
+ const tmp=http.createServer();await listenLocal(tmp);
  const consolePort=tmp.address().port;await new Promise(resolve=>tmp.close(resolve));
- const spare=http.createServer();spare.listen(0,'127.0.0.1');await once(spare,'listening');const relay=spare.address().port;await new Promise(resolve=>spare.close(resolve));
+ const spare=http.createServer();await listenLocal(spare);const relay=spare.address().port;await new Promise(resolve=>spare.close(resolve));
  const config={dsh:{baseUrl:'http://127.0.0.1:'+relay,authToken:'dummy'},snowluma:{wsUrl:gateway.url.replace('http','ws'),httpUrl:gateway.url,accessToken:'test',homeDir:cwd,followDiscoveredEndpoint:false},consolePort,consoleToken:'test-console-fixture-only',socialV2:{sticker:{enabled:false},memory:{enabled:false},growth:{enabled:false}},allowAllWhenEmpty:false};
  if(chatTest){
    fs.mkdirSync(path.join(cwd,'state'),{recursive:true});
@@ -218,7 +234,7 @@ try{
  if(status&&hits>last)break;
  }
  assert.ok(status&&hits>last,'bridge readiness: '+child.exitCode+' '+log);
- assert.equal(status.nativeCore,native?(baseline?'4.1.0':previous?'4.2.0':'4.6.0'):null);
+ assert.equal(status.nativeCore,native?(baseline?'4.1.0':previous?'4.2.0':official46?'4.6.0':process.env.DF_BASELINE47==='1'?'4.7.0':'4.8.0'):null);
  if(full) assert.equal(status.fullEngine?.engine,resident?'rust-resident':'rust-full');
  assert.equal(status.fastStats.queued,0);
  assert.equal(status.fastStats.active,0);
@@ -267,7 +283,12 @@ try{
      if(status.fastStats.sent===2)break;
    }
    assert.equal(status.fastStats.sent,2,JSON.stringify(status)+' '+log+(resident&&!direct?fs.readFileSync(path.join(cwd,'state/bridge.log'),'utf8').slice(-580):''));
-   sample.firstReceiptMs=Math.round(receipts[0]-beforeCold);
+   if(resident&&!baseline&&!previous&&!official46){
+   const confirmed=status.routes.filter(row=>row.outcome==='confirmed');
+   assert.equal(confirmed.length,2);
+   assert.ok(confirmed.every(row=>row.engine===(direct?'rust':'adapter')&&row.lane==='fast'&&row.total>=row.gateway));
+ }
+ sample.firstReceiptMs=Math.round(receipts[0]-beforeCold);
    sample.secondReceiptMs=Math.round(receipts[1]-beforeCold);
    sample.firstPairMs=Math.round(performance.now()-beforeCold);
    sample.warmPrivateMiB=Number(execFileSync('python',['-c','import psutil,sys;p=psutil.Process(int(sys.argv[1]));print(round(sum(x.memory_info().private for x in [p]+p.children(recursive=True))/1048576,2))',String(child.pid)],{windowsHide:true,encoding:'utf8'}));
@@ -451,7 +472,7 @@ try{
        finally{clearInterval(heartbeat)}
      }
      if(latency){
-       for(let i=4;i<=50;i++){
+       for(let i=4;i<=100;i++){
           const text='本地计时消息'+i;
           socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',sub_type:'friend',message_id:100+i,user_id:66666,raw_message:text,message:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
           for(let n=0;n<150&&outbox.length<i;n++)await delay(10);
@@ -460,12 +481,19 @@ try{
        }
        await delay(250);
        const current=await state();
-       assert.equal(current.fastTimings.samples,50);
+       assert.equal(current.fastTimings.samples,100);
+        if(!official46){
+          const confirmed=current.routes.filter(r=>r.outcome==='confirmed');
+          assert.equal(confirmed.length,100);
+          assert.equal(new Set(confirmed.map(r=>r.seq)).size,100);
+          assert.ok(confirmed.every(r=>r.engine==='rust'&&r.lane==='fast'&&r.total>=r.gateway));
+          assert.ok(!/本地计时|66666|55555|message_id|apiKey/.test(JSON.stringify(confirmed)));
+        }
        assert.equal(current.adapterStarts,0);
-       assert.equal(modelCalls,50);
+       assert.equal(modelCalls,100);
        sample.latency=current.fastTimings;
-       sample.prepare50=current.nativePrepareP95;
-       sample.last50=current.lastNativeReply;
+       sample.prepare100=current.nativePrepareP95;
+       sample.last100=current.lastNativeReply;
      }
      if(edge){
        const send=(id,text,group=0)=>socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:group?'group':'private',sub_type:group?'normal':'friend',group_id:group||undefined,message_id:id,user_id:66666,raw_message:text,sender:{user_id:66666,nickname:'Fixture User'},message:[{type:'text',data:{text}}]}));
@@ -523,7 +551,11 @@ try{
        await wait(()=>rpc.some(x=>JSON.stringify(x).includes('模拟模型故障')),230);
        assert.equal((await state()).adapterStarts,restart?2:1);assert.equal(modelCalls,6);assert.equal(outbox.length,10);
        const totals=(await state()).fastStats;assert.equal(totals.sent,10);assert.equal(totals.failed,1);
-       sample.edge={recall:true,group:true,ownerTools:6,cancel:true,compatFallback:true};
+       const routes=(await state()).routes;
+        assert.equal(routes.filter(r=>r.fallback&&r.outcome==='scheduled').length,1);
+        assert.equal(routes.filter(r=>r.outcome==='confirmed'&&r.lane==='tool').length,6);
+        assert.equal(routes.filter(r=>r.outcome==='recalled').length,1);
+        sample.edge={recall:true,group:true,ownerTools:6,cancel:true,compatFallback:true};
      }
    }
    if(matrix){
@@ -636,7 +668,7 @@ try{
    const db=new DatabaseSync(path.join(cwd,'state/memory.db'),{readOnly:true});
    try{
    sample.memoryRows=db.prepare('SELECT conv_key,seq,text,media_note,is_owner,sender_qq FROM messages ORDER BY id').all();
-   assert.equal(sample.memoryRows.length,latency?50:edge?12:matrix?10:3+soakCount);
+   assert.equal(sample.memoryRows.length,latency?100:edge?12:matrix?10:3+soakCount);
    if(matrix)assert.deepEqual(sample.memoryRows.slice(-2).map(r=>r.text),['切换请求被拒后正常私聊','切换请求被拒后正常群聊']);
    if(edge)assert.deepEqual(sample.memoryRows.slice(-5).map(r=>r.text),['我想听你唱《示例》','就选第二个吧','我想听你唱《示例》','取消点歌','模拟模型故障']);
    if(timed)assert.equal(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE extracted=1').get().n,2);

@@ -1,5 +1,5 @@
 Unicode true
-!define DAFIYU_VERSION "4.6.0"
+!define DAFIYU_VERSION "4.8.0"
 !include MUI2.nsh
 !include FileFunc.nsh
 !include LogicLib.nsh
@@ -106,11 +106,12 @@ Function RetireLegacy
   InitPluginsDir
   File "/oname=$PLUGINSDIR\retire-legacy.ps1" "scripts\retire-legacy.ps1"
   File "/oname=$PLUGINSDIR\legacy-files.txt" "scripts\legacy-files.txt"
+  File "/oname=$PLUGINSDIR\backup-legacy.ps1" "scripts\backup-legacy.ps1"
   StrCpy $1 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
-  nsExec::ExecToLog '"$1" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\retire-legacy.ps1" -RustRoot "$INSTDIR"'
+  nsExec::ExecToLog '"$1" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\retire-legacy.ps1" -RustRoot "$INSTDIR" -WithBackup'
   Pop $0
   StrCmp $0 0 legacyDone
-  StrCmp $0 1 legacyRemoved
+  StrCmp $0 20 legacyRemoved
   StrCmp $0 10 legacyUnknown
   StrCmp $0 11 legacyBusy
   StrCpy $LegacyNote "旧版清理未完成，请检查已安装的应用和旧版启动任务。$\r$\n$\r$\n"
@@ -122,7 +123,7 @@ legacyUnknown:
   StrCpy $LegacyNote "旧版目录或文件未通过核对，已保留原安装。$\r$\n$\r$\n"
   Goto legacyReport
 legacyRemoved:
-  StrCpy $LegacyNote "已自动移除旧版控制中心，保留原有配置和机器人数据。$\r$\n$\r$\n"
+  StrCpy $LegacyNote "已备份并移除旧版控制中心，保留原有配置和机器人数据。$\r$\n$\r$\n"
 legacyReport:
   DetailPrint "$LegacyNote"
 legacyDone:
@@ -177,7 +178,7 @@ webReady:
 !endif
   SetOutPath "$INSTDIR"
 !ifdef STANDARD
-  !include "scripts\standard.nsh"
+  !include /CHARSET=UTF8 "scripts\standard.nsh"
 !endif
   ClearErrors
   WriteUninstaller "$INSTDIR\Uninstall.exe"

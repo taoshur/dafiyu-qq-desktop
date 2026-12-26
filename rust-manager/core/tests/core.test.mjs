@@ -36,7 +36,7 @@ test('entrypoint imports resolve, no bridge or MCP startup',async()=>{
  }
 });
 test('ACL and bounded conversation deduplication',()=>{
- assert.equal(core.coreVersion(),'4.6.0');
+ assert.equal(core.coreVersion(),'4.8.0');
  assert.equal(core.allowed('1',['1'],['1'],true),false);
  assert.equal(core.allowed('1',[],[],false),false);
  const d=new core.Dedup();
@@ -519,6 +519,16 @@ test('durable memory outbox retries only its intended database and never duplica
     core.retainMessage(spool,dst,m);
     assert.deepEqual(await core.drainMessages(spool,dst),{pending:0,restored:0});
     assert.equal(db.prepare('SELECT count(*) n FROM messages WHERE sent_at=?').get(m.sent).n,1);
+    const ledger=new DatabaseSync(spool);
+    try{
+      const bad=ledger.prepare('INSERT INTO retry(target,conv,mid,payload) VALUES(?,?,?,?)');
+      for(let i=0;i<32;i++)bad.run(dst,m.conv,'invalid-'+i,i===1?JSON.stringify(m):'{');
+      core.retainMessage(spool,dst,{...m,key:'mid:234'});
+      assert.deepEqual(await core.drainMessages(spool,dst),{pending:33,restored:0});
+      assert.deepEqual(await core.drainMessages(spool,dst),{pending:32,restored:1});
+      assert.equal(ledger.prepare('SELECT count(*) n FROM retry').get().n,32);
+      assert.equal(db.prepare('SELECT count(*) n FROM messages').get().n,2);
+    }finally{ledger.close();}
   }finally{db.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
 

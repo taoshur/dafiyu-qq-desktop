@@ -99,11 +99,11 @@ pub fn ingest(conn: Option<TurnDb>, c: &V, key: &str, m: &V) -> Result<()> {
     }
     Ok(())
 }
-pub async fn retry(c: &V) -> Result<()> {
+pub async fn retry(c: &V) -> Result<V> {
     if c["socialV2"]["memory"]["ingest"] != false && Path::new(SPOOL).is_file() {
-        outbox::drain_messages(SPOOL.into(), location(c)?).await?;
+        return outbox::drain_messages(SPOOL.into(), location(c)?).await;
     }
-    Ok(())
+    Ok(json!({"pending":0,"restored":0}))
 }
 pub fn clip(x: &str, n: usize) -> String {
     let mut left = n;

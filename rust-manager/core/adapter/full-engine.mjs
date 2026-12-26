@@ -19,6 +19,8 @@ function unique(text,mark,after=0){
 // Only known, unedited previous release entries are replaced in memory.
 // Config, roles, memory and the project tree stay in their original location.
 const previousEntries=new Set([
+ 'd5a48eb62d16a13865db2d0bca4bae576b302a6be5a70119e1731a16e2e6f0a6',
+ '8ec4e7f9b996307f4b35065efb0e104a44ad8f639ef38db062d7bfb11ebd7770',
  '1b001b3186aeee395a6c280033f191523f4056d06e5acfc0142aeeab928f1267',
  '7a7a893c968207807167ef6be7d4558090ccd74a235dbd5c33acfc084883d0a1',
   '43bee0ef15f259b86d1de966a43f4fff804e2c06b1960e88416ee5a9aa4789a8',
@@ -33,7 +35,7 @@ export function assemble(root){
  const addon=join(stock,'src/dafiyu-core.node');
  const binding=read(stock,native);
  const local=read(root,native);
- check(local===binding||['4.1.0','4.2.0','4.3.0','4.4.0','4.5.0'].some(v=>local===binding.replace("core.coreVersion() !== '4.6.0'","core.coreVersion() !== '"+v+"'")),'bindings');
+ check(local===binding||['4.1.0','4.2.0','4.3.0','4.4.0','4.5.0','4.6.0','4.7.0'].some(v=>local===binding.replace("core.coreVersion() !== '4.8.0'","core.coreVersion() !== '"+v+"'")),'bindings');
  check(read(root,'scripts/start-bridge.mjs')===read(stock,'scripts/start-bridge.mjs'),'launcher');
  // Never discard a user's edits to a function that will be replaced.
  for(const [a,b] of [
@@ -181,19 +183,26 @@ export function assemble(root){
             socialV2.conversations.get(key)===st && sessionAllowed(key)
         });
         last=step;
-        if(step==='done'||step==='cancelled')return;
+        if(step==='done'||step==='cancelled'){
+          if(inbound.recalled)route.outcome='recalled';
+          else if(handled && route.outcome==='silent'){
+            route.lane=inbound.answeredBy==='fast'?'fast':'tool';route.outcome='handled';
+          }
+          return;
+        }
         if(step==='ownerCover')handled=await tryOwnerCoverRequest(key,st,inbound);
         else if(step==='sharedCover')handled=await trySharedCoverRequest(key,st,inbound,event,quoteTargetIsSelf);
         else if(step==='drawing')handled=await tryDrawingCapabilityReply(key,st,inbound);
-        else if(step==='fast')handled=await tryFastReply(key,st,inbound,plainContent,event,receivedAtFast);
+        else if(step==='fast')handled=await tryFastReply(key,st,inbound,plainContent,event,receivedAtFast,route);
         else if(step==='bootstrap'){
           st.bootstrapSent=true;
           saveSocialV2State();
-          scheduleWakeV2(key,'bootstrap');
+          route.lane='dsh';route.outcome='scheduled';
+        scheduleWakeV2(key,'bootstrap');
           break;
         } else if(step==='wake'){
           const reason=evaluateWakeTriggerV2(key,st,event,kind,textContent,plainContent,quoteTargetIsSelf);
-          if(reason)scheduleWakeV2(key,reason);
+          if(reason){route.lane='dsh';route.outcome='scheduled';scheduleWakeV2(key,reason);}
           break;
         } else throw Error('unknown native step');
       }
@@ -454,7 +463,7 @@ function install(){
  process.env.TOKIO_WORKER_THREADS ??= '2';
  const sources=assemble(process.cwd());
  const core=createRequire(import.meta.url)(join(stock,'src/dafiyu-core.node'));
- check(core.Completion?.prototype.chat && core.FullEngine && core.PromptQueue && core.renderOnebot && core.wakePacket && core.coverDirected && core.coreVersion()==='4.6.0','native ABI');
+ check(core.Completion?.prototype.chat && core.FullEngine && core.PromptQueue && core.renderOnebot && core.wakePacket && core.coverDirected && core.coreVersion()==='4.8.0','native ABI');
  if(process.env.DAFIYU_TASK_ID||process.env.DAFIYU_CHECK_RESIDENT)check(core.dshRequest&&core.dshResponse,'DSH bindings');
  if(process.env.DAFIYU_TASK_ID)connect();
  registerHooks({load(url,context,next){

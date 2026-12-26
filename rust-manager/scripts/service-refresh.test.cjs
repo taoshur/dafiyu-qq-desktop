@@ -36,14 +36,14 @@ test('entry, unchanged status, startup, hide, restore and leave', async ()=>{
   c.syncServiceWatch(); await c.fire(0);
   assert.equal(c.checks,1);
   const count=c.renders;
-  await c.fire(2000);
+  await c.fire(800);
   assert.equal(c.renders,count);
   assert.ok(c.clock.textContent);
   assert.equal(c.slowChecks,1);
   c.api.serviceSnapshot=async()=>c.snapshot(3,'starting');
-  await c.fire(2000);
+  await c.fire(800);
   assert.equal(c.renders,count+1);
-  await c.fire(900);
+  await c.fire(450);
   c.document.hidden=true; c.syncServiceWatch();
   assert.equal(c.timers.size,0);
   c.document.hidden=false; c.syncServiceWatch(); c.syncServiceWatch(); await c.fire(0);
@@ -87,7 +87,7 @@ test('probe errors recover, slow task queries cannot block UI, failed commands r
   c.api.serviceSnapshot=async()=>{throw Error('offline');};
   await c.refresh(false);assert.match(c.state.error,/offline/);
   c.api.serviceSnapshot=async()=>c.snapshot(5);
-  await c.fire(2000);assert.equal(c.state.error,null);
+  await c.fire(800);assert.equal(c.state.error,null);
   await assert.rejects(c.runServiceAction('bridge','正在启动…',async()=>{throw Error('failed');}));
   assert.equal(c.state.serviceAction,null);
   await c.fire(0);
@@ -121,7 +121,7 @@ test('unchanged logs skip rendering and stale responses are ignored',async()=>{
 });
 
 test('performance refresh shares a request, breaks gaps and stops after navigation',async()=>{
- const live={innerHTML:''};let finish;let requests=0;
+ const live={innerHTML:'',querySelector:()=>null};let finish;let requests=0;
  const c={state:{page:'performance'},document:{hidden:false,addEventListener(){},getElementById(){return live}},
    setTimeout(){c.timer=true;return 1;},clearTimeout(){c.timer=false;},esc:String,
    api:{performanceReport(){requests++;return new Promise(r=>{finish=r})}}};
@@ -201,4 +201,46 @@ test('leaving service web page during load closes the pending child',async()=>{
   assert.deepEqual(calls,['snowluma','hide']);
   assert.equal(c.state.embed.result,null);
   assert.equal(c.state.embed.busy,false);
+});
+
+test('phase separates recovery, QQ login, queue activity and readiness',()=>{
+  const c=setup(),b={id:'bridge',state:'running'};
+  assert.equal(c.servicePhase({...b,recovering:true},{}),'恢复中');
+  assert.equal(c.servicePhase(b,{qq:{needsLogin:true}}),'等待登录');
+  assert.equal(c.servicePhase(b,{qq:{state:'offline'}}),'连接中');
+  assert.equal(c.servicePhase(b,{qq:{state:'ready'},residentEngine:{queuedWork:1}}),'忙碌');
+  assert.equal(c.servicePhase(b,{qq:{state:'ready'}}),'在线');
+});
+test('stop batch pauses before busy bridge, skips external services and checks ownership again',async()=>{
+  const c=setup();
+  const services=['snowluma','dsh','bridge'].map(id=>({id,name:id,state:'running',owned:id!=='dsh'}));
+  c.state.snap={services,plan:[]};
+  c.state.control.records={bridge:{pid:1,startMs:5},snowluma:{pid:2,startMs:6},dsh:{pid:3,startMs:7}};
+  c.toast=()=>{};
+  c.showModal=o=>{c.dialog=o};
+  const calls=[];
+  c.api.controlStop=async(id,force,confirmed)=>{
+    calls.push([id,force,confirmed]);
+    return confirmed?{ok:true}:{needsConfirm:true,reason:'busy'};
+  };
+  vm.runInNewContext(slice('function askStopManaged()', 'async function retryProfile()'),c);
+  c.askStopManaged();
+  await c.dialog.onConfirm();
+  assert.equal(calls.length,1);
+  assert.equal(c.dialog.confirmText,'仍然停止');
+  c.state.control.records.snowluma.startMs++;
+  await c.dialog.onConfirm();
+  assert.deepEqual(calls,[['bridge',false,false],['bridge',false,true]]);
+  assert.equal(c.state.batchStop,null);
+});
+test('migration and read errors cannot render as an empty memory database',()=>{
+  const c=setup();
+  vm.runInNewContext(fs.readFileSync(__dirname+'/../ui/pages/overview.js','utf8'),c);
+  const v={exists:true,counts:{facts:0,events:0,pending:0,messages:0}};
+  assert.match(c.overviewMemory(v,{state:'blocked'}),/迁移暂停/);
+  assert.match(c.overviewMemory({...v,error:'private'}),/读取失败/);
+  assert.match(c.overviewMemory({...v,exists:false}),/未连接/);
+  assert.match(c.overviewMemory(v),/未查到/);
+  assert.match(c.overviewMemory(null),/统计/);
+  assert.equal(c.migrationCounts({original:'SECRET',messages:3}).includes('SECRET'),false);
 });

@@ -40,6 +40,10 @@ fn scan(root: &Path, relative: &Path, project: bool, index: &mut Index) -> Resul
             continue;
         }
         let meta = regular(&item.path())?;
+        if name == "bridge.lock" && relative.as_os_str().eq_ignore_ascii_case("state") {
+            ensure!(meta.is_file(), "桥接锁不是普通文件，已暂停迁移");
+            continue;
+        }
         if meta.is_dir() {
             index.insert(path.clone(), (0, 0));
             scan(root, &path, project, index)?
@@ -122,20 +126,72 @@ fn snapshot(src: &Path, dst: &Path) -> Result<BTreeMap<String, i64>> {
     source.execute_batch("COMMIT;")?;
     Ok(expected)
 }
-fn check(repo: &Path) -> Result<()> {
+// Old bridge versions create this file exclusively and write String(process.pid).
+// A crash can leave it behind. Never delete it or inherit it in the new project.
+#[derive(Debug, PartialEq, Eq)]
+struct StaleLock {
+    pid: u32,
+    created: u64,
+    modified: u64,
+}
+fn inspect_lock(repo: &Path) -> Result<Option<StaleLock>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_INVALID_PARAMETER},
+        Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE},
+    };
+    let path = repo.join("state/bridge.lock");
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).context("无法读取桥接锁，请正常停止旧桥接并保留锁文件"),
+    };
+    let meta = file.metadata()?;
+    let invalid = "无法识别 state/bridge.lock，请保留文件并核对旧桥接状态";
+    ensure!(
+        meta.is_file() && meta.file_attributes() & 0x400 == 0 && (1..=10).contains(&meta.len()),
+        "{invalid}"
+    );
+    let mut value = String::new();
+    file.take(11).read_to_string(&mut value).context(invalid)?;
+    let pid = value
+        .parse::<u32>()
+        .ok()
+        .filter(|&n| n > 0 && n.to_string() == value)
+        .context(invalid)?;
+    // Access denied, PID reuse and all other inconclusive cases must block migration.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if !handle.is_null() {
+        unsafe { CloseHandle(handle) };
+        bail!("桥接锁记录的 PID {pid} 仍存在。请正常停止旧桥接，勿按 PID 强制结束进程");
+    }
+    ensure!(
+        unsafe { GetLastError() } == ERROR_INVALID_PARAMETER,
+        "无法确认桥接锁记录的 PID {pid} 已退出，请保留锁文件并核对旧桥接状态"
+    );
+    Ok(Some(StaleLock {
+        pid,
+        created: meta.creation_time(),
+        modified: meta.last_write_time(),
+    }))
+}
+fn check(repo: &Path) -> Result<Option<StaleLock>> {
     ensure!(repo.is_absolute() && repo.is_dir(), "旧项目目录不可用");
-    ensure!(
-        !repo.join("state/bridge.lock").try_exists()?,
-        "请停止桥接再迁移，保留现有锁文件"
-    );
+    let lock = inspect_lock(repo)?;
     let listeners = health::listeners()?;
-    ensure!(
-        !health::ports(repo)[3..]
-            .iter()
-            .any(|port| listeners.contains_key(port)),
-        "桥接或中继仍在运行，请先停止"
-    );
-    Ok(())
+    for port in &health::ports(repo)[3..] {
+        ensure!(
+            !listeners.contains_key(port),
+            "桥接或中继端口 {port} 仍被占用，请正常停止原服务后重试"
+        );
+    }
+    Ok(lock)
 }
 fn db_stamp(p: &Path) -> Result<Vec<(u64, u64)>> {
     [p.to_owned(), PathBuf::from(format!("{}-wal", p.display()))]
@@ -326,7 +382,7 @@ fn automatically(
     };
     let report = migrate_checked(home, bundle, parent, check_source)?;
     Ok(
-        json!({"state":"copied","files":report["files"],"databases":report["databases"],"destination":report["destination"]}),
+        json!({"state":"copied","verified":verified_counts(&report),"files":report["files"],"databases":report["databases"],"destination":report["destination"]}),
     )
 }
 fn lease(home: &Path) -> Result<fs::File> {
@@ -338,6 +394,97 @@ fn lease(home: &Path) -> Result<fs::File> {
         .custom_flags(0x04000000)
         .open(home.join("config/profile-migration.lock"))
         .context("另一个迁移任务正在运行或无法创建迁移锁")
+}
+// Only counts from a completed migration are exposed. Paths and tokens stay local.
+fn verified_counts(report: &Value) -> Value {
+    let mut counts = json!({});
+    for k in [
+        "files",
+        "databases",
+        "messages",
+        "facts",
+        "events",
+        "candidates",
+        "retryRows",
+        "roles",
+        "settings",
+        "persons",
+        "traits",
+        "relationships",
+        "diary",
+    ] {
+        if let Some(n) = report[k].as_u64() {
+            counts[k] = json!(n);
+        }
+    }
+    counts
+}
+
+pub fn summary(settings: &Value) -> Value {
+    let current = Path::new(txt(&settings["repoRoot"]));
+    let Some(parent) = current.parent() else {
+        return Value::Null;
+    };
+    if !settings["migrationOrigin"].is_string() || current.file_name() != Some("qq-bridge".as_ref())
+    {
+        return Value::Null;
+    }
+    let report = config::load(parent.join("verified.json"));
+    if report["destination"] != settings["repoRoot"]
+        || report["original"] != settings["migrationOrigin"]
+    {
+        return Value::Null;
+    }
+    verified_counts(&report)
+}
+
+pub fn retry(ctx: &Arc<Context>, request: &Value) -> Result<Value> {
+    let _writes = ctx.writes.lock().unwrap();
+    ensure!(
+        !ctx.test
+            && !ctx.exit.load(Ordering::SeqCst)
+            && ctx.writable()
+            && request["confirmed"] == true
+            && ctx.profile_startup.lock().unwrap()["state"] == "blocked",
+        "仅可重试本次已暂停的迁移"
+    );
+    let src = legacy_profile(&ctx.home)?.context("当前项目已变化，请重新打开管理器")?;
+    ensure!(
+        src == Path::new(txt(&request["source"])),
+        "当前项目已变化，请刷新"
+    );
+    ctx.worker.release_idle();
+    ensure!(ctx.worker.absent(), "请等待辅助任务结束再重试");
+    let parent = PathBuf::from(env::var_os("LOCALAPPDATA").context("缺少本机应用数据目录")?)
+        .join("DafiyuProfiles");
+    *ctx.profile_startup.lock().unwrap() = json!({"state":"checking"});
+    let outcome = automatically(&ctx.home, &parent, &resources().join("qq-bridge"), || {
+        !ctx.exit.load(Ordering::SeqCst)
+            && ctx.writable()
+            && service::watchdog_available()
+            && legacy_profile(&ctx.home).ok().flatten().as_ref() == Some(&src)
+    })
+    .and_then(|v| {
+        ensure!(v["state"] == "copied", "原项目已变更，未重新迁移");
+        Ok(v)
+    });
+    *ctx.snapshot.lock().unwrap() = None;
+    *ctx.profile_startup.lock().unwrap() = match &outcome {
+        Ok(value) => value.clone(),
+        Err(e) => json!({"state":"blocked","reason":files::redact(&format!("{e:#}"))}),
+    };
+    if outcome.is_ok() && !ctx.exit.load(Ordering::SeqCst) {
+        service::schedule(ctx.clone());
+    }
+    outcome
+}
+
+pub(super) fn lock_state(repo: &Path) -> &'static str {
+    match inspect_lock(repo) {
+        Ok(None) => "absent",
+        Ok(Some(_)) => "stale",
+        Err(_) => "unverified",
+    }
 }
 pub fn pending(ctx: &Context) -> bool {
     ctx.profile_startup.lock().unwrap()["state"] == "checking"
@@ -396,7 +543,7 @@ fn migrate_checked(
     let old = config::settings(home, false);
     verify()?;
     let src = Path::new(txt(&old["repoRoot"]));
-    check(src)?;
+    let original_lock = check(src)?;
     ensure!(
         src.join("package.json").is_file()
             && config::read(src.join("package.json"))?["name"] == "qq-bridge",
@@ -444,6 +591,7 @@ fn migrate_checked(
     let mut files = 0;
     let mut databases = 0;
     let mut tables = BTreeMap::new();
+    let mut extras = json!({});
     let initial = index(src, true)?;
     let mut mapped = None;
     let mut growth_dst = None;
@@ -459,6 +607,18 @@ fn migrate_checked(
         }
         if sql_file(&from)? {
             let data = snapshot(&from, &to)?;
+            if rel == Path::new("state/diary.db") {
+                if let Some(n) = data.get("diary_entries").or_else(|| data.get("diary")) {
+                    extras["diary"] = json!(n);
+                }
+            }
+            if Some(from.as_path()) == growth.as_deref() {
+                for k in ["traits", "relationships"] {
+                    if let Some(n) = data.get(k) {
+                        extras[k] = json!(n);
+                    }
+                }
+            }
             if let Some(g) = &growth {
                 if from.canonicalize()? == g.canonicalize()? {
                     growth_dst = Some(to.clone())
@@ -503,7 +663,12 @@ fn migrate_checked(
         }
         if growth_dst.is_none() {
             let copy = folder.join("original-growth.sqlite");
-            snapshot(g, &copy)?;
+            let growth_counts = snapshot(g, &copy)?;
+            for k in ["traits", "relationships"] {
+                if let Some(n) = growth_counts.get(k) {
+                    extras[k] = json!(n);
+                }
+            }
             growth_dst = Some(copy);
             databases += 1;
         }
@@ -553,9 +718,20 @@ fn migrate_checked(
         dst.join("src/bridge.js").is_file() && dst.join("scripts/start-bridge.mjs").is_file(),
         "随包桥接运行文件不完整"
     );
-    let report = json!({"original":src,"destination":dst,"files":files,"databases":databases,"retryRows":redirected,"messages":tables.get("messages"),"facts":tables.get("facts"),"events":tables.get("events"),"candidates":tables.get("memory_candidates")});
+    let mut report = json!({"original":src,"destination":dst,"files":files,"databases":databases,"retryRows":redirected,"messages":tables.get("messages"),"facts":tables.get("facts"),"events":tables.get("events"),"candidates":tables.get("memory_candidates")});
+    report["roles"] = json!(initial
+        .keys()
+        .filter(|p| p.starts_with("roles") && dst.join(p).is_file())
+        .count());
+    report["settings"] = json!(cfg.as_object().map_or(0, |obj| obj.len()));
+    for k in ["persons", "traits", "relationships", "diary"] {
+        if let Some(n) = extras.get(k) {
+            report[k] = n.clone();
+        } else if let Some(n) = tables.get(k) {
+            report[k] = json!(n);
+        }
+    }
     config::save(&folder.join("verified.json"), &report)?;
-    check(src)?;
     ensure!(
         stable(index(src, true)?) == stable(initial)
             && db_stamp(&mem)? == before
@@ -566,6 +742,10 @@ fn migrate_checked(
         "原数据在迁移期间发生变化，未切换"
     );
     verify()?;
+    ensure!(
+        check(src)? == original_lock,
+        "迁移期间桥接锁发生变化，未切换项目"
+    );
     ensure!(fs::read(&desktop)? == original, "桌面设置已变化，未切换");
     next["profileMigrationV1"] = json!(true);
     next["repoRoot"] = json!(dst);
@@ -626,12 +806,76 @@ fn run(home: &Path, expected: &str, undo: bool, parent: &Path, bundle: &Path) ->
         config::save(&file, &raw)?;
         return Ok(json!({"destination":original,"kept":current}));
     }
+    ensure!(
+        !raw["migrationOrigin"].is_string(),
+        "当前项目已迁移，不能重复复制"
+    );
     migrate(home, bundle, parent)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn exited_pid() -> String {
+        use std::os::windows::process::CommandExt;
+        let mut child = std::process::Command::new(env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .creation_flags(0x08000000)
+            .spawn()
+            .unwrap();
+        let pid = child.id().to_string();
+        assert!(child.wait().unwrap().success());
+        drop(child);
+        pid
+    }
+
+    #[test]
+    fn migration_lock_requires_confirmed_exit_and_idle_ports() {
+        let repo = env::temp_dir().join(format!(
+            "df-lock-{}",
+            windows::core::GUID::new().unwrap().to_u128()
+        ));
+        fs::create_dir_all(repo.join("state")).unwrap();
+        let lock = repo.join("state/bridge.lock");
+        assert_eq!(inspect_lock(&repo).unwrap(), None);
+        for value in [
+            "",
+            "0",
+            "01",
+            "123\n",
+            "+123",
+            "4294967296",
+            "12345678901",
+            "unknown",
+        ] {
+            fs::write(&lock, value).unwrap();
+            assert!(inspect_lock(&repo).is_err());
+            assert_eq!(fs::read_to_string(&lock).unwrap(), value);
+        }
+        fs::write(&lock, std::process::id().to_string()).unwrap();
+        assert!(inspect_lock(&repo)
+            .unwrap_err()
+            .to_string()
+            .contains("仍存在"));
+        let pid = exited_pid();
+        fs::write(&lock, &pid).unwrap();
+        assert_eq!(inspect_lock(&repo).unwrap().unwrap().pid.to_string(), pid);
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        for settings in [
+            json!({"consolePort":port}),
+            json!({"consolePort":61281,"dsh":{"baseUrl":format!("http://127.0.0.1:{port}")}}),
+        ] {
+            config::save(&repo.join("config.json"), &settings).unwrap();
+            assert!(check(&repo)
+                .unwrap_err()
+                .to_string()
+                .contains(&port.to_string()));
+        }
+        assert_eq!(fs::read_to_string(&lock).unwrap(), pid);
+        fs::remove_dir_all(&repo).unwrap();
+    }
     #[test]
     fn skip_non_legacy() {
         let home = env::temp_dir().join(format!(
@@ -713,6 +957,9 @@ mod tests {
             };
             let growth_db = Connection::open(&g).unwrap();
             growth_db.execute_batch("CREATE TABLE growth_probe(value TEXT); INSERT INTO growth_probe VALUES('preserved');").unwrap();
+            growth_db
+                .execute_batch("CREATE TABLE IF NOT EXISTS relationships(id INTEGER);")
+                .unwrap();
             drop(growth_db);
             settings["socialV2"]["growth"] = json!({"dbPath":g,"enabled":true});
             settings["allow"] = json!({"groups":[1111]});
@@ -755,8 +1002,55 @@ mod tests {
             fs::write(old.join("state/bridge.lock"), "test").unwrap();
             assert!(automatically(&home, &home.join("profiles"), &bundle, || true).is_err());
             assert_eq!(fs::read(&cfg).unwrap(), manager);
-            fs::remove_file(old.join("state/bridge.lock")).unwrap();
+            let lock = old.join("state/bridge.lock");
+            fs::write(&lock, std::process::id().to_string()).unwrap();
+            assert!(automatically(&home, &home.join("profiles"), &bundle, || true).is_err());
+            assert_eq!(fs::read(&cfg).unwrap(), manager);
+            fs::remove_file(&lock).unwrap();
+            let stale = if count % 2 == 0 {
+                // The short lock test covers a real exited process. Avoid PID reuse
+                // between successive checks during the longer copy fixtures.
+                Some("2147483644".to_owned())
+            } else {
+                None
+            };
+            if let Some(pid) = &stale {
+                if count == 0 {
+                    let passes = std::cell::Cell::new(0);
+                    let changed =
+                        migrate_checked(&home, &bundle, &home.join("changed-lock"), || {
+                            passes.set(passes.get() + 1);
+                            if passes.get() == 2 {
+                                fs::write(&lock, pid)?;
+                            }
+                            Ok(())
+                        });
+                    assert!(changed.unwrap_err().to_string().contains("桥接锁发生变化"));
+                    assert_eq!(fs::read(&cfg).unwrap(), manager);
+                }
+                fs::write(&lock, pid).unwrap();
+            }
             let parent = home.join("profiles");
+            if count == 0 {
+                // Fault at the final switch. A complete copy must not make it active.
+                let passes = std::cell::Cell::new(0);
+                let failed = migrate_checked(&home, &bundle, &home.join("interrupted"), || {
+                    passes.set(passes.get() + 1);
+                    ensure!(passes.get() < 2, "simulated write interruption");
+                    Ok(())
+                });
+                assert!(failed
+                    .unwrap_err()
+                    .to_string()
+                    .contains("simulated write interruption"));
+                assert_eq!(passes.get(), 2);
+                assert_eq!(fs::read(&cfg).unwrap(), manager);
+                assert_eq!(fs::read(&file).unwrap(), original);
+                let blocked = home.join("not-a-directory");
+                fs::write(&blocked, b"fixture").unwrap();
+                assert!(migrate_checked(&home, &bundle, &blocked, || Ok(())).is_err());
+                assert_eq!(fs::read(&cfg).unwrap(), manager);
+            }
             let released = || true;
             let locked = lease(&home).unwrap();
             assert!(automatically(&home, &parent, &bundle, released).is_err());
@@ -774,7 +1068,16 @@ mod tests {
             );
             assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
             let new = PathBuf::from(txt(&out["destination"]));
+            assert!(!new.join("state/bridge.lock").exists());
+            assert_eq!(fs::read_to_string(&lock).ok(), stale);
             assert_eq!(out["messages"], 1);
+            assert_eq!(status["verified"]["messages"], 1);
+            assert_eq!(status["verified"]["roles"], 1);
+            assert_eq!(status["verified"]["diary"], 1);
+            assert_eq!(status["verified"]["relationships"], 0);
+            assert_eq!(summary(&config::read(&cfg).unwrap()), status["verified"]);
+            assert!(status["verified"].get("original").is_none());
+            assert!(run(&home, new.to_str().unwrap(), false, &parent, &bundle).is_err());
             assert_eq!(
                 fs::read(new.join("assets/子目录/附件.bin")).unwrap(),
                 [0, 1, 2, 255]

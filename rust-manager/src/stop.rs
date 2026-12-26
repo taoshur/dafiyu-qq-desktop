@@ -140,19 +140,27 @@ pub fn bridge(
             && config::load(&keyfile) == launch,
         "桥接状态发生变化"
     );
-    let busy = if resident {
-        health::status(repo, ports[3])
-            .is_none_or(|s| s["nativeBusy"]==true || s["extracting"]==true || (s["adapterRunning"] != false && s["adapterBusy"] != false))
+    let activity = if resident {
+        health::status(repo, ports[3]).map(|s| {
+            s["nativeBusy"] == true
+                || s["extracting"] == true
+                || (s["adapterRunning"] != false && s["adapterBusy"] != false)
+        })
     } else if native {
         health::status(repo, ports[3])
-            .is_none_or(|s| s["fastStats"]["active"] != 0 || s["fastStats"]["queued"] != 0)
+            .map(|s| s["fastStats"]["active"] != 0 || s["fastStats"]["queued"] != 0)
     } else {
-        service::busy(repo) != "idle"
+        match service::busy(repo) {
+            "idle" => Some(false),
+            "busy" => Some(true),
+            _ => None,
+        }
     };
-    if !confirmed && busy {
-        return Ok(Some(
-            json!({"ok":false,"needsConfirm":true,"reason":"刚检测到新活动，请确认是否停止"}),
-        ));
+    if !confirmed && activity != Some(false) {
+        return Ok(Some(json!({"ok":false,"needsConfirm":true,
+                "busy":if activity.is_some() { "busy" } else { "unknown" },
+                "reasons":[if activity.is_some() { "桥接正在处理消息、工具或记忆任务" } else { "控制台暂时没有返回活动状态" }],
+                "reason":"停止前需要确认当前任务"})));
     }
     let pause = repo.join("state/watchdog.disabled");
     let marker = dir.join("watchdog-sentinel.json");
@@ -187,7 +195,7 @@ pub fn bridge(
             let _ = service::recover_pause(ctx, repo, ports[3]);
         }
         return Ok(Some(
-            json!({"ok":false,"needsForce":true,"reason":"桥接未确认退出，请检查正在运行的任务后重试"}),
+            json!({"ok":false,"needsForce":!native,"cooperativeOnly":native,"reason":"桥接未确认退出，请检查正在运行的任务后重试"}),
         ));
     }
     let path = dir.join("services.json");

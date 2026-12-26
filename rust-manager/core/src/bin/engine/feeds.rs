@@ -152,7 +152,11 @@ impl State {
             .open(&tmp)
             .map_err(err)?;
         let result = (|| {
-            serde_json::to_writer(&mut f, &value).map_err(err)?;
+            {
+                let mut out = std::io::BufWriter::with_capacity(16384, &mut f);
+                serde_json::to_writer(&mut out, &value).map_err(err)?;
+                std::io::Write::flush(&mut out).map_err(err)?;
+            }
             f.sync_all().map_err(err)?;
             drop(f);
             fs::rename(&tmp, &file).map_err(err)
@@ -358,4 +362,89 @@ mod tests {
             assert!(!supported(&json!({"snowluma":{"httpUrl":u}})));
         }
     }
+}
+
+// Write the delivery intent before moving the feed cursor. The adapter consumes
+// only its own account/owner files and records receipt before removing them.
+fn inbox(me: &str, owner: &str) -> Result<PathBuf> {
+    if [me, owner]
+        .iter()
+        .any(|id| id.parse::<u64>().unwrap_or(0) == 0 || !id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(err("invalid feed account"));
+    }
+    Ok(Path::new("state").join(format!("space-inbox-{me}-{owner}")))
+}
+pub(super) fn pending(me: &str, owner: &str) -> bool {
+    if inbox(me, owner).is_err() {
+        return false;
+    }
+    let ledger = Path::new("state").join(format!("space-pending-{me}-{owner}.json"));
+    if fs::symlink_metadata(&ledger).is_ok_and(|m| m.is_file() && m.len() < 1024 * 1024)
+        && fs::read(ledger)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<V>(&b).ok())
+            .is_some_and(|v| v["rows"].as_array().is_some_and(|a| !a.is_empty()))
+    {
+        return true;
+    }
+    inbox(me, owner)
+        .ok()
+        .and_then(|p| fs::read_dir(p).ok())
+        .is_some_and(|mut it| {
+            it.any(|x| x.is_ok_and(|f| f.path().extension().is_some_and(|v| v == "json")))
+        })
+}
+pub(super) fn stage_notice(p: &Poll) -> Result<()> {
+    if p.payload.is_null() {
+        return Ok(());
+    }
+    let dir = inbox(&p.me, &scalar(&p.payload["owner"]))?;
+    fs::create_dir_all(&dir).map_err(err)?;
+    if dir.canonicalize().map_err(err)?.parent()
+        != Some(Path::new("state").canonicalize().map_err(err)?.as_path())
+    {
+        return Err(err("invalid inbox path"));
+    }
+    if fs::read_dir(&dir).map_err(err)?.take(65).count() >= 64 {
+        return Err(err("inbox full"));
+    }
+    let mut notice = p.payload.clone();
+    notice["at"] = json!(now());
+    notice["account"] = json!(&p.me);
+    static TAGS: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?is)<[^>]*>|https?://\S+").unwrap());
+    for post in notice["posts"].as_array_mut().into_iter().flatten() {
+        let plain = TAGS
+            .replace_all(post["html"].as_str().unwrap_or(""), " ")
+            .chars()
+            .take(320)
+            .collect::<String>();
+        post["html"] = json!(plain);
+    }
+    for comment in notice["comments"].as_array_mut().into_iter().flatten() {
+        let plain = TAGS
+            .replace_all(comment["text"].as_str().unwrap_or(""), " ")
+            .chars()
+            .take(120)
+            .collect::<String>();
+        comment["text"] = json!(plain);
+    }
+    let dest = dir.join(format!("{}.json", nonce()?));
+    let tmp = dest.with_extension("tmp");
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(err)?;
+    use std::io::Write;
+    let result = f
+        .write_all(notice.to_string().as_bytes())
+        .and_then(|_| f.sync_all());
+    drop(f);
+    if let Err(e) = result.and_then(|_| fs::rename(&tmp, &dest)) {
+        let _ = fs::remove_file(tmp);
+        return Err(err(e));
+    }
+    Ok(())
 }

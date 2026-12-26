@@ -31,7 +31,11 @@ pub fn save(path: &Path, v: &Value) -> Result<()> {
         .create_new(true)
         .open(&tmp)?;
     let result = (|| -> Result<()> {
-        serde_json::to_writer_pretty(&mut f, v)?;
+        {
+            let mut out = std::io::BufWriter::new(&mut f);
+            serde_json::to_writer_pretty(&mut out, v)?;
+            out.flush()?;
+        }
         f.write_all(b"\n")?;
         f.sync_all()?;
         drop(f);

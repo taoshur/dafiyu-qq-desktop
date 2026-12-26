@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, lstatSync, existsSync, unlinkSync } from 'node:fs';
 
 export function createSpaceTools({
   stateDir, atomicWriteJson, appendActivity, canonicalV2Key, account, sessionFor, request,
@@ -138,7 +138,7 @@ export function queueSpaceItems(items, {
   if (items.posts.length) {
     for (const p of items.posts) {
       pendingQzonePosts.push({
-        uin: p.uin, nickname: p.nickname, tid: p.tid, time: p.time, abstime: p.time,
+        _notice: p._notice, uin: p.uin, nickname: p.nickname, tid: p.tid, time: p.time, abstime: p.time,
         text: extractQzoneText(p.html).slice(0, 160), images: extractQzoneImageUrls(p.html)
       });
     }
@@ -158,7 +158,8 @@ export function queueSpaceItems(items, {
 }
 
 // A wake is rendered twice. Commit only the snapshot actually accepted by DSH.
-export function prepareSpaceWake(key, cfg, pendingQzoneComments, pendingQzonePosts) {
+export function prepareSpaceWake(key, cfg, pendingQzoneComments, pendingQzonePosts, inbox) {
+  if(inbox && !inbox.valid())return {text:"",accept(){}};
   const owner = String(cfg.ownerQQ || '');
   const watch = cfg.socialV2?.qzone?.watch;
   const allowed = owner && key === 'private:' + owner && watch?.enabled !== false;
@@ -167,6 +168,7 @@ export function prepareSpaceWake(key, cfg, pendingQzoneComments, pendingQzonePos
   const posts = allowed ? pendingQzonePosts.slice() : [];
   const text = buildQzoneCommentLineV2(comments) + buildQzoneFeedLineV2(posts);
   return { text, accept() {
+    inbox?.accept([...comments,...posts]);
     for (const [queue, snapshot] of [[pendingQzoneComments, comments], [pendingQzonePosts, posts]]) {
       for (const item of snapshot) {
         const i = queue.indexOf(item);
@@ -198,4 +200,119 @@ function buildQzoneFeedLineV2(posts) {
     + '\n现在就处理，别只看一眼：有意思的用 qq_qzone_like 点个赞、qq_qzone_comment 留句话（短一点、像真人）；'
     + '不感兴趣就当没看见。想跟爸爸分享就挑一条说一句。看完了记得按「读过了」收尾。\n'
     + '【必须真的做】说“点了/评了”之前必须实际调用 qq_qzone_like / qq_qzone_comment，并确认返回 ok；没有回执不可声称成功，结果未确认时不要重试。\n\n';
+}
+
+// One private inbox for each bot/owner pair. Acknowledgements are independent
+// of the cursor and of the public-action ledger (which is never replayed).
+export function spaceInbox({stateDir, atomicWriteJson, account, owner, now=Date.now, warn=()=>{}}) {
+  const ttl=86400000;
+  let scope='', file, data, active, lastWake=0;
+  const cleanComment=text=>String(text??'').replace(/<[^>]*>|https?:\/\/\S+/gis,' ').slice(0,120);
+  const digest=(type,x)=>crypto.createHash('sha256').update(JSON.stringify(type==='post'
+    ? [type,String(x.uin),String(x.tid)]
+    : [type,String(x.tid),String(x.fromUin),Number(x.time),cleanComment(x.text)])).digest('hex');
+  function save(){
+    atomicWriteJson(file,data);
+  }
+  function current() {
+    const me=String(account()||''), to=String(owner()||'');
+    return [me,to].every(v=>/^[1-9]\d{0,19}$/.test(v)) ? me+'-'+to : '';
+  }
+  function drain(env, incoming) {
+    const id=current(), watch=env.cfg.socialV2?.qzone?.watch;
+    if(!id || id!==scope){
+      env.pendingQzoneComments.length=env.pendingQzonePosts.length=0;
+      scope=''; active=null;lastWake=0;
+    }
+    if(!id || env.socialV2.paused || env.cfg.socialV2?.enabled===false || watch?.enabled===false)return;
+    const [me,to]=id.split('-');
+    if(incoming && (incoming.owner!==to || (incoming.account && incoming.account!==me)))return;
+    try {
+      const dir=path.join(stateDir,'space-inbox-'+id);
+      if(scope!==id){
+        file=path.join(stateDir,'space-pending-'+id+'.json');
+        try{data=JSON.parse(readFileSync(file,'utf8'))}
+        catch(e){if(e.code!=='ENOENT')throw e;data={rows:[],seen:[],accepted:0,expired:0,overflow:0}}
+        if(!Array.isArray(data.rows)||!Array.isArray(data.seen))throw Error('invalid ledger');
+        scope=id;
+      }
+      const t=now(), batches=[], paths=[];
+      if(incoming)batches.push(incoming);
+      if(existsSync(dir) && !lstatSync(dir).isSymbolicLink()){
+        for(const name of readdirSync(dir).filter(n=>/^[a-f0-9-]+\.json$/i.test(n)).slice(0,64)){
+          const p=path.join(dir,name), stat=lstatSync(p);
+          if(!stat.isFile()||stat.size>512*1024)continue;
+          let batch;
+          try{batch=JSON.parse(readFileSync(p,'utf8'))}
+          catch{warn('空间提醒批次无法读取，已保留文件');continue}
+          if(batch.account!==me || batch.owner!==to || !Number.isSafeInteger(batch.at)||!Array.isArray(batch.posts)||!Array.isArray(batch.comments))continue;
+          batches.push(batch);paths.push(p);
+        }
+      }
+      data.seen=data.seen.filter(r=>r.at>t-ttl).slice(-512);
+      const known=new Set([...data.rows,...data.seen].map(r=>r.id));
+      const before=data.rows.length;
+      data.rows=data.rows.filter(r=>r.at>t-ttl && r.at<=t+60000);
+      data.expired+=before-data.rows.length;
+      for(const batch of batches){
+        const at=batch.at??t;
+        for(const [type,items] of [['post',batch.posts],['comment',batch.comments]]){
+          for(const item of items||[]){
+            if(!item?.tid || type==='comment'&&String(item.ownerUin)!==to)continue;
+            const key=digest(type,item);
+            if(known.has(key))continue;
+            known.add(key);
+            if(at<=t-ttl||at>t+60000){data.expired++;continue}
+            const row={tid:String(item.tid).slice(0,128),time:Number(item.time)||0};
+            if(type==='post')Object.assign(row,{uin:String(item.uin),nickname:String(item.nickname||'').slice(0,128),html:env.extractQzoneText(item.html).replace(/https?:\/\/\S+/gi,'').slice(0,160)});
+            else Object.assign(row,{ownerUin:to,fromUin:String(item.fromUin),fromName:String(item.fromName||'').slice(0,128),text:cleanComment(item.text)});
+            data.rows.push({id:key,at,type,row});
+          }
+        }
+      }
+      if(data.rows.length>128){
+        const dropped=data.rows.splice(128);
+        data.overflow+=dropped.length;
+        data.seen.push(...dropped.map(({id})=>({id,at:t})));
+        warn('空间提醒积压已达上限，已记录超限数量');
+      }
+      if(paths.length||batches.some(b=>b.posts?.length||b.comments?.length)||before!==data.rows.length){
+        save();
+        for(const p of paths)unlinkSync(p);
+      }
+      active=env;
+      const {pendingQzonePosts:posts,pendingQzoneComments:comments}=env;
+      for(const list of [posts,comments]){
+        for(let i=list.length-1;i>=0;i--)if(!data.rows.some(r=>r.id===list[i]._notice))list.splice(i,1);
+      }
+      const fill=(kind,list,max)=>data.rows.filter(r=>r.type===kind&&!list.some(x=>x._notice===r.id))
+          .slice(0,Math.max(0,max-list.length)).map(r=>({...r.row,_notice:r.id}));
+      const p=fill('post',posts,6).map(row=>{
+        const live=incoming?.posts?.find(item=>digest('post',item)===row._notice);
+        return live?{...row,html:live.html}:row;
+      }), c=watch?.comments===false?[]:fill('comment',comments,8);
+      if(p.length||c.length){
+        queueSpaceItems({owner:to,posts:p,comments:c},env);
+        lastWake=t;
+      }else if((posts.length||comments.length&&watch?.comments!==false)&&t-lastWake>=120000){
+        lastWake=t;
+        env.scheduleWakeV2('private:'+to,comments.length&&watch?.comments!==false?'qzoneComment':'qzoneFeed');
+      }
+    } catch {warn('空间待处理提醒读写失败，保留未确认批次')}
+  }
+  function accept(rows) {
+    if(!scope||current()!==scope||!active)return;
+    // Snapshots from a retired account must never acknowledge a new queue.
+    const live=new Set([...active.pendingQzonePosts,...active.pendingQzoneComments]);
+    const ids=new Set(rows.filter(x=>live.has(x)).map(x=>x._notice).filter(Boolean));
+    const removed=data.rows.filter(r=>ids.has(r.id));
+    if(!removed.length)return;
+    data.rows=data.rows.filter(r=>!ids.has(r.id));
+    data.accepted+=removed.length;
+    data.seen=[...data.seen,...removed.map(r=>({id:r.id,at:now()}))].slice(-512);
+    try{save()}catch{warn('空间提醒确认状态未写入，重启后可能再次提醒')}
+    if(data.rows.length)queueMicrotask(()=>{if(active)drain(active)});
+  }
+  return {drain,accept,valid:()=>!!scope && scope===current(),stats:()=>scope===current()&&data
+    ? {pending:data.rows.length,accepted:data.accepted,expired:data.expired,overflow:data.overflow}:null};
 }

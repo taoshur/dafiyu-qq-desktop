@@ -49,6 +49,13 @@ function memoryPage() {
     return `<div class="notice danger">记忆读取失败：${esc(m.error)}</div>`;
   }
   if (!status) return '<div class="log-empty" style="padding:30px">正在读取长期记忆…</div>';
+  if(status.error || (status.exists===false && m.mode==='prod')){
+    return `<div class="notice danger" role="alert">${status.error?'记忆库读取失败，请先核对原库和备份。':'未连接记忆库，请核对当前项目和磁盘路径。'}</div>
+      <div class="backup-toolbar"><button type="button" class="btn" id="memory-refresh">重试读取</button>
+      <button type="button" class="btn" data-open-page="config">核对路径</button>
+      <button type="button" class="btn" data-open-page="backups">查看备份</button>
+      ${m.mode==='test'?'<button class="btn" data-memory-mode="prod" type="button">返回真实记忆</button>':''}</div>`;
+  }
   const counts = status.counts || {};
   const modeTest = m.mode === 'test';
   const rows = m.list?.rows || [];
@@ -174,7 +181,7 @@ function memoryPage() {
           <td>${esc(memoryScopeLabel(row.conv_key))}</td>
           <td>${Number(row.messageCount) || 0}</td>
           <td>${Number(row.attempts) || 0}</td>
-          <td title="${esc(row.error || '')}">${esc(String(row.error || '—').slice(0, 50))}</td>
+          <td title="${esc(row.error || '')}">${esc(row.hint || String(row.error || "—").slice(0, 50))}</td>
           <td><button class="btn" data-memory-dead-retry="${esc(row.batch_key)}" type="button">重试</button></td>
         </tr>`).join('')}</tbody>
       </table></div>
@@ -256,7 +263,8 @@ function memoryPage() {
           <option value="rejected" ${m.statusFilter === 'rejected' ? 'selected' : ''}>已拒绝</option>
         </select>` : ''}
         <button class="btn primary" id="memory-apply-filters" type="button">筛选</button>
-        <button class="btn" id="memory-reset-filters" type="button">重置</button>
+        <button class="btn" id="memory-insights" type="button">记忆体检与整理</button>
+          <button class="btn" id="memory-reset-filters" type="button">重置</button>
         <button class="btn" id="memory-show-deleted" type="button">${m.showDeleted ? '隐藏已删除' : '显示已删除'}</button>
         <button class="btn" id="memory-add-fact" type="button">新增事实</button>
         <button class="btn" id="memory-add-event" type="button">新增事件</button>
@@ -280,4 +288,71 @@ function memoryPage() {
       <div class="section-title"><h3>这条记忆的详情</h3><span>${modeTest ? '可在练习副本中操作' : '真实记忆只读'}</span></div>
       ${detailHtml}
     </section>`;
+}
+
+async function openMemoryInsights() {
+  const m=state.memory, mode=m.mode, repo=state.settings?.repoRoot;
+  let data;
+  try { data=await api.memoryList({mode,type:'insights'}); }
+  catch(e){return toast('记忆体检失败 '+e.message)}
+  if (!data?.healthy || mode!==m.mode || repo!==state.settings?.repoRoot) return toast('无法确认当前数据库，请刷新');
+  normalizeMemoryReviewSession();
+  const unlocked=mode==='prod' && m.reviewUnlocked && !m.reviewBusy;
+  const labels={duplicate:'内容重复',similar:'内容相近',single:'单值变更',preference:'偏好变化'};
+  const source=(type,r)=>`<button type="button" class="btn ghost" data-source-id="${Number(r.id)}" data-source-type="${type}">查看依据</button><small data-evidence></small>`;
+  const fact=r=>`#${Number(r.id)} · ${esc(maskQq(r.subject_qq))} · ${esc(r.attr)}  ${esc(r.value)} <small>来源消息 ${esc(r.source_msg_id||'未知')} · ${esc(memoryDate(r))}</small> ${source("fact",r)}`;
+  const rows=data.pairs.map(({kind,newer,older})=>`<div class="growth-row"><div><b>${labels[kind]}</b>
+    <p>新 ${fact(newer)}</p><p>旧 ${fact(older)}</p></div>
+    ${unlocked?`<button class="btn" data-retire="${Number(older.id)}">隐藏旧条目</button>`:''}</div>`);
+  const root=$('modal-root');
+  root.innerHTML=`<div class="modal-mask"><div class="modal growth-modal" role="dialog" aria-modal="true">
+    <h3>记忆体检 · ${mode==='prod'?'生产库':'测试库'}</h3>
+    <p>快速完整性检查通过 · 检查了 ${data.scanned||0} 条短事实 · ${rows.length} 对建议${data.partial?'（部分结果）':''}。相似项仅供核对，不自动合并。</p>
+    ${data.unsupported.length?`<p>以下数据表缺失或结构不兼容，已跳过 ${esc(data.unsupported.join('、'))}</p>`:''}
+    <div class="growth-list">${rows.join('')||'未发现需核对的条目'}</div>
+    <h3>重要事件</h3><div class="growth-list">${data.events.map(e=>`<p>#${Number(e.id)} · ${esc(memoryDate(e))} · ${esc(e.summary)} ${source("event",e)}</p>`).join('')||'暂无'}</div>
+    <h3>最近待审候选 · 最多 60 条</h3>
+    <div class="growth-list">${data.pending.map(r=>`<label class="growth-row"><input type="checkbox" value="${Number(r.id)}" ${unlocked?'':'disabled'}> #${Number(r.id)} · ${esc(maskQq(r.subject_qq))} ${esc(r.attr||r.kind)} ${esc(r.value||r.summary||'')}</label>`).join('')||'暂无'}</div>
+    <div class="modal-actions">${unlocked?'<button class="btn" data-batch="reject">拒绝所选</button><button class="btn" data-batch="apply">批准所选</button>':'修改前请先解锁生产审核'}
+    <button class="btn" data-close>关闭</button></div></div></div>`;
+  root.querySelector('.modal-mask').onclick=async e=>{
+    if(e.target.matches('[data-close],.modal-mask')){root.innerHTML='';return}
+    if(e.target.dataset.sourceId){
+      const trigger=e.target, panel=trigger.nextElementSibling;
+      if(mode!==m.mode || repo!==state.settings?.repoRoot)return;
+      if(panel.textContent){panel.textContent='';return}
+      trigger.disabled=true;
+      try{
+        const data=await api.memorySource({mode,id:Number(trigger.dataset.sourceId),type:trigger.dataset.sourceType});
+        if(repo!==state.settings?.repoRoot||mode!==m.mode)return;
+        panel.textContent=(data?.evidence||[]).slice(0,6).map(msg=>
+          [fmtTime(msg.sent_at),maskQq(msg.sender_qq),String(msg.text||msg.media_note||'').slice(0,200)].join(' ')
+        ).join(' / ')||'未找到可核对的原始消息';
+      }catch{panel.textContent='原始消息读取失败'}finally{trigger.disabled=false}
+      return;
+    }
+    if(!unlocked || m.reviewBusy || normalizeMemoryReviewSession() || mode!==m.mode || repo!==state.settings?.repoRoot) return;
+    if(e.target.dataset.retire) return askConfirmedDelete('fact',Number(e.target.dataset.retire));
+    const action=e.target.dataset.batch;
+    if(!['apply','reject'].includes(action))return;
+    const ids=[...root.querySelectorAll('input:checked')].map(el=>Number(el.value));
+    if(!ids.length)return toast('请先选择候选');
+    const token=m.reviewToken;
+    showModal({title:`确认${action==='apply'?'批准':'拒绝'} ${ids.length} 条候选？`,
+      body:'按顺序逐条审核并记录审计，遇错停止，已完成的操作保留。候选编号 '+ids.join('、'),danger:true,
+      onConfirm:async()=>{
+        if(m.reviewBusy)return;
+        m.reviewBusy=true;
+        let done=0;
+        try{
+          for(const id of ids){
+            if(!m.reviewUnlocked||normalizeMemoryReviewSession()||token!==m.reviewToken||mode!==m.mode||repo!==state.settings?.repoRoot)throw Error('项目或审核授权已变化');
+            await api.memoryReview({mode,id,action,token,edit:null,requestId:Date.now()+'-'+id+'-'+Math.random().toString(16).slice(2),reason:'desktop batch '+action});
+            done++;
+          }
+          toast('已处理 '+done+' 条候选');
+        }catch(e){toast(`完成 ${done}/${ids.length}，已暂停。${e.message}`)}
+        finally{m.reviewBusy=false;m.selected=null;await refreshMemory()}
+      }});
+  };
 }

@@ -610,7 +610,7 @@ fn verify_bridge_scope(repo: &Path, resident: bool) -> Result<()> {
             let code = fs::read_to_string(entry)?;
             ensure!(
                 !code.contains("/api/mode") && !code.contains("let currentMode ="),
-                "当前项目仍包含旧消息路由，无法安全启动。请检查 Rust 托管服务或迁移到随包桥接。"
+                "旧版消息路由无法安全启动。请先查看总览的迁移提示，停止旧桥接后从托盘退出并重新打开管理器，或在设置中复制并迁移到新项目。"
             );
         }
     }
@@ -1635,7 +1635,9 @@ impl BridgeGuard {
             return Ok(());
         }
         config::save(&file, &b)?;
+        ctx.recovering.store(true,Ordering::SeqCst);
         let result = control(ctx, s, "control:start", json!({"id":"bridge"}));
+        ctx.recovering.store(false,Ordering::SeqCst);
         let ok = result
             .as_ref()
             .is_ok_and(|r| r["ok"] == true && r["starting"] != true);

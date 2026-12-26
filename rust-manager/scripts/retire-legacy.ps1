@@ -1,6 +1,6 @@
 # Invoked only after a successful per-user Rust install. Never run registry commands.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$RustRoot, [switch]$InspectOnly)
+param([Parameter(Mandatory)][string]$RustRoot, [switch]$InspectOnly, [switch]$WithBackup)
 $ErrorActionPreference = 'Stop'
 # A setup launched by pwsh can inherit a PSModulePath that omits Windows PowerShell.
 if ($MyInvocation.InvocationName -ne '.') {
@@ -207,6 +207,17 @@ function Invoke-LegacyRetirement {
             if ((Get-FileHash -LiteralPath $profilePath).Hash -ne (Get-FileHash -LiteralPath $backup).Hash) {return 12}
         } elseif (!(Test-PlainPath $backup)) {return 10}
     }
+    if ($WithBackup) {
+        . "$PSScriptRoot\backup-legacy.ps1"
+        Save-LegacyBackup $plan
+        # Recheck the source after the potentially long archive and hash pass.
+        $again = Get-LegacyRegistration
+        if (!$again -or $again.Location -ne $plan.Root -or (Get-RustInstallRoot) -ne $RustRoot) { return 12 }
+        $fresh = Get-LegacyPlan $again $RustRoot
+        if (Compare-Object $plan.Files $fresh.Files) { return 10 }
+        if (Test-LegacyInUse $fresh) { return 11 }
+        $plan = $fresh
+    }
     Remove-LegacyPayload $plan
     Remove-LegacyRegistration $reg $plan
     try { Remove-LegacyLinks $plan } finally { Remove-LegacyGuard $plan }
@@ -214,6 +225,11 @@ function Invoke-LegacyRetirement {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    try { exit (Invoke-LegacyRetirement) }
+    try {
+        $code = Invoke-LegacyRetirement
+        # powershell.exe itself can return 1 if the script failed to launch.
+        if ($code -eq 1 -and $WithBackup) { exit 20 }
+        exit $code
+    }
     catch { Write-Verbose $_.Exception.Message; exit 12 }
 }

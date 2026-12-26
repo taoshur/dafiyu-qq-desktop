@@ -278,6 +278,12 @@ pub fn memory(home: &Path, repo: &Path, ch: &str, p: &Value) -> Result<Value> {
     } else {
         location(repo)
     };
+    if ch == "memory:list" && p["type"] == "coverage" {
+        return Ok(files::coverage(repo));
+    }
+    if ch == "memory:list" && p["type"] == "insights" {
+        return insights::inspect(&file);
+    }
     if ch == "memory:status" {
         return Ok(status(
             &file,
@@ -295,6 +301,20 @@ pub fn memory(home: &Path, repo: &Path, ch: &str, p: &Value) -> Result<Value> {
             vec![]
         };
         for r in &mut data {
+            let error = txt(&r["error"]).to_lowercase();
+            r["hint"] = json!(if error.contains("timestamp") {
+                "缺时间，核对原消息"
+            } else if error.contains("429") {
+                "限流，稍后重试"
+            } else if error.contains("401") || error.contains("403") {
+                "检查模型授权"
+            } else if error.contains("locked") || error.contains("busy") {
+                "数据库占用，等待写入结束"
+            } else if error.contains("timeout") || error.contains("fetch") {
+                "检查网络及模型耗时"
+            } else {
+                "核对错误和原消息后处理"
+            });
             r["messageCount"] = json!(array(&r["message_ids"]).as_array().map(Vec::len));
         }
         return Ok(json!({"exists":exists,"rows":data}));

@@ -192,19 +192,47 @@ fn quit(app: &AppHandle, stop: bool) {
             if records["bridge"]["signature"] == "dafiyu-chat.exe" {
                 let s = ctx.settings();
                 let repo = Path::new(txt(&s["repoRoot"]));
-                if !matches!(stop::bridge(&ctx,repo,&health::ports(repo),&records["bridge"],true),Ok(Some(result)) if result["ok"]==true)
-                {
+                let ports = health::ports(repo);
+                let mut result = stop::bridge(&ctx, repo, &ports, &records["bridge"], false);
+                if matches!(&result,Ok(Some(v)) if v["needsConfirm"]==true) {
+                    let allow = rfd::MessageDialog::new()
+                        .set_title("停止托管服务并退出")
+                        .set_description("桥接正在处理任务或暂时无法确认是否空闲。继续可能中断回复或记忆写入。确定仍要停止吗？")
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show();
+                    if allow == rfd::MessageDialogResult::Yes {
+                        result = stop::bridge(&ctx, repo, &ports, &records["bridge"], true);
+                    }
+                }
+                if !matches!(result,Ok(Some(v)) if v["ok"]==true) {
                     ctx.exit.store(false, Ordering::SeqCst);
                     let _ = show(&app);
                     return;
                 }
             }
+            let records = health::records(&ctx.home);
             if ["bridge", "snowluma"]
                 .iter()
                 .any(|id| records[*id]["pid"].is_u64())
             {
                 // The controller rechecks the entire tree and shares its snapshot across both stops.
-                let _ = ctx.worker.call("@stopOwned", Value::Null);
+                if !ctx
+                    .worker
+                    .call("@stopOwned", Value::Null)
+                    .is_ok_and(|items| {
+                        items
+                            .as_array()
+                            .is_some_and(|a| a.iter().all(|item| item["ok"] == true))
+                    })
+                {
+                    ctx.exit.store(false, Ordering::SeqCst);
+                    let _ = show(&app);
+                    rfd::MessageDialog::new()
+                        .set_title("托管服务未全部停止")
+                        .set_description("请在服务页核对剩余实例。可重试停止，或选择仅退出管理器。")
+                        .show();
+                    return;
+                }
             }
         }
         ctx.worker.shutdown();

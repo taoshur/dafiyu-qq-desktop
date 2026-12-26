@@ -17,7 +17,7 @@
       report.overview=document.getElementById('view').innerText.slice(0,120);
       report.memory=state.memoryOverview?.counts?.messages;
       const panel=document.createElement('div');
-      panel.innerHTML=bridgeDiagnostics({nativeDispatch:true,nativeCore:'4.6.0',nativePrepareP95:12,adapterRunning:false,lastNativeReply:{total:89,gateway:4,memory:2},feedSaveFailures:1});
+      panel.innerHTML=bridgeDiagnostics({nativeDispatch:true,nativeCore:'4.8.0',nativePrepareP95:12,adapterRunning:false,lastNativeReply:{total:89,gateway:4,memory:2},feedSaveFailures:1});
       if(!panel.textContent.includes('89 ms')||!panel.textContent.includes('已释放')||!panel.textContent.includes('保存失败')||bridgeDiagnostics(null)) throw Error('桥接运行指标渲染失败');
       report.bridgePanel=true;
       if(sessionStorage.getItem('reopened')||localStorage.getItem('reopened')){
@@ -52,6 +52,11 @@
         for(let i=0;i<70 && state.snap.at===first;i++)await wait(80);
         if(state.snap.at===first)throw Error('服务状态未自动刷新');
         report.serviceRefreshMs=state.snap.at-first;
+        await diagnoseServices();
+        const checks=state.diagnosticReport?.items;
+        if(!checks?.length || !document.querySelector('#diagnosis [data-diagnostic-save]') ||
+           !checks.some(x=>x.code==='memory') || JSON.stringify(checks).includes(state.settings.repoRoot))throw Error('诊断中心或脱敏失败');
+        report.diagnostics=checks.length;
         await openPage('overview');
         if(serviceWatch.timer && servicesVisible())throw Error('离开服务页后仍在轮询');
       } finally { delete document.hidden; }
@@ -62,6 +67,18 @@
         const content=document.getElementById('view').textContent.trim();
         if(page==='performance'&&(!document.querySelector('#perf-live')||!perfView.data?.isolated))throw Error('性能页隔离检查失败');
         if(!content||state.page!==page)throw Error('页面渲染失败 '+page);
+        if(page==='memory'){
+          await openMemoryInsights();
+          if(!document.querySelector('#modal-root .growth-modal')?.textContent.includes('完整性检查通过'))throw Error('记忆体检不可用');
+          document.querySelector('#modal-root [data-close]').click();
+          report.insights=true;
+        }
+        if(page==='backups'){
+          await showBackupCoverage();
+          if(!document.querySelector('#modal-root .modal-body')?.textContent.includes('custom.db'))throw Error('自定义库未显示');
+          document.querySelector('#modal-root [data-modal-cancel]').click();
+          report.coverage=true;
+        }
         report.pages.push({page,ms:Math.round(performance.now()-start),length:content.length});
       }
       for(let i=0;i<50;i++){

@@ -16,6 +16,11 @@ use tauri::{AppHandle, Manager, Webview};
 mod bridge_abi;
 mod config;
 mod db;
+#[path = "../core/src/knowledge.rs"]
+mod knowledge;
+mod insights;
+#[path="../core/src/telemetry.rs"]
+mod telemetry;
 mod desktop;
 mod evidence;
 mod files;
@@ -27,6 +32,7 @@ mod stop;
 mod system;
 mod upgrade;
 mod migration;
+mod diagnostics;
 mod worker;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn txt(v: &Value) -> &str {
@@ -57,6 +63,7 @@ struct Context {
     writes: Mutex<()>,
     profile_startup: Mutex<Value>,
     exit: AtomicBool,
+    recovering: AtomicBool,
     performance: Mutex<performance::Monitor>,
     warm_generation: std::sync::atomic::AtomicU64,
     watch_generation: std::sync::atomic::AtomicU64,
@@ -87,6 +94,7 @@ impl Context {
             writes: Mutex::new(()),
             profile_startup: Mutex::new(Value::Null),
             exit: AtomicBool::new(false),
+            recovering: AtomicBool::new(false),
             performance: Default::default(),
             warm_generation: Default::default(),
             watch_generation: Default::default(),
@@ -179,13 +187,16 @@ impl Context {
             readonly || self.writable(),
             "只读保护中，请退出旧版后重开 Rust 管理器"
         );
+        if matches!(ch, "control:start"|"control:start-original") {
+            ensure!(self.profile_startup.lock().unwrap()["state"]!="blocked","迁移已暂停，请先到总览处理旧项目");
+        }
         let s = self.settings();
         let repo = Path::new(txt(&s["repoRoot"]));
         let sl = Path::new(txt(&s["snowlumaRoot"]));
         let home = &self.home;
         let result=match ch{
             "app:info"=>Ok(json!({"profileStartup":self.profile_startup.lock().unwrap().clone(),"name":"大肥鱼 · Rust 控制台","version":VERSION,"phase":"Windows x64","node":env!("DF_NODE"),"uptimeSec":self.start.elapsed().as_secs(),"mockMode":false,"backupEnabled":!self.safe,"restoreEnabled":false,"safeMode":self.safe,"reason":if self.legacy{"旧版管理器正在运行，当前只读。请从旧版托盘选择仅退出管理器，再重新打开 Rust 版。"}else{"安全模式已开启，服务控制和写入已暂停。"},"controlEnabled":s["controlEnabled"],"paths":{"userData":home,"config":home.join("config/config.json"),"logs":home.join("logs")}})),
-            "settings:get"=>{let mut view=s.clone();view["existingProfile"]=upgrade::info(home,&s);view["migrationOrigin"]=config::load(home.join("config/config.json"))["migrationOrigin"].clone();Ok(view)},
+            "settings:get"=>{let mut view=s.clone();view["existingProfile"]=upgrade::info(home,&s);view["migrationOrigin"]=config::load(home.join("config/config.json"))["migrationOrigin"].clone();view["migrationSummary"]=migration::summary(&view);Ok(view)},
             "settings:save"=>config::update(home,&p),
             "control:set-enabled"=>{let on=p["enabled"]==true;config::update(home,&json!({"controlEnabled":on}))?;Ok(json!({"enabled":on}))},
             "settings:find-installations"=>{
@@ -202,6 +213,7 @@ impl Context {
             "migration:apply" if matches!(txt(&p["action"]),"profile-copy"|"profile-return")=>{
                 self.worker.release_idle();
                 ensure!(!self.test && p["confirmed"]==true && self.worker.absent(),"需先关闭正在运行的辅助任务，稍后重试");
+                ensure!(p["action"]!="profile-copy" || self.profile_startup.lock().unwrap()["state"]!="blocked","请在总览重试自动迁移");
                 let result=migration::apply(home,txt(&p["source"]),p["action"]=="profile-return")?;
                 *self.profile_startup.lock().unwrap()=Value::Null;
                 Ok(result)
@@ -272,7 +284,11 @@ async fn dispatch(
         return Ok(json!(true));
     }
     tauri::async_runtime::spawn_blocking(move || {
-        if channel == "health:performance" {
+        if channel == "health:diagnostics" {
+            diagnostics::inspect(&ctx, payload["save"]==true)
+        } else if channel == "migration:apply" && payload["action"]=="profile-retry" {
+            migration::retry(&ctx, &payload)
+        } else if channel == "health:performance" {
             performance::report(&ctx)
         } else if channel.starts_with("embed:") {
             desktop::embed(&app, &ctx, &channel, &payload)

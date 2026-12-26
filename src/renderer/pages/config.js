@@ -15,6 +15,7 @@ function configPage(snapshot) {
     <div class="notice">这里可以修改桌面自身的称呼和路径；不会显示令牌/凭据，也不会直接改写 qq-bridge 的项目 config.json。</div>
     ${state.settings?.repoRoot ? `<section class="card panel" style="margin-top:14px;overflow-wrap:anywhere">
       <h3>数据与设置迁移</h3>
+      ${migrationCounts(state.settings?.migrationSummary)}
       <p class="service-detail">已接入的项目会沿用原配置和记忆库。首次启动时会自动迁移可确认的 1.x 项目，无需重复复制。</p>
       <p>当前项目　<code>${esc(state.settings.repoRoot)}</code></p>
       ${state.settings.migrationOrigin ? `<p>迁移前的项目　<code>${esc(state.settings.migrationOrigin)}</code></p>

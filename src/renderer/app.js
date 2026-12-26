@@ -127,7 +127,7 @@ function serviceCard(service) {
   return `<article class="card overview-service service-card" title="${esc(service.detail || '')}">
     <span class="service-icon ${icon}" aria-hidden="true">${iconFor(service.id)}</span>
     <div class="service-title"><h4>${esc(service.name)}</h4><p>${esc(service.role)}</p></div>
-    <span class="state-pill ${status}"><i class="dot"></i>${stateText(service.state)}</span>
+    <span class="state-pill ${status}"><i class="dot"></i>${servicePhase(service,state.snap)}</span>
   </article>`;
 }
 
@@ -508,7 +508,8 @@ async function runBackup() {
   render();
   try {
     const result = await api.backupCreate();
-    const verifyText = result.verify && result.verify.ok ? '校验通过' : '校验失败';
+    const missing = result.verify?.manifest?.databases?.filter(d=>!d.exists).map(d=>d.name) || [];
+    const verifyText = (result.verify?.ok ? '校验通过' : '校验失败') + (missing.length ? ' · 未找到 '+missing.join('、') : '');
     state.backupHint = `最近备份 ${new Date(result.createdAt).toLocaleString()} · ${result.files} 个文件 · ${verifyText}`;
     toast(`备份完成：${result.files} 个文件，${fmtSize(result.sizeBytes)}，${verifyText}\n${result.dir}`);
     await refreshBackups(false);
@@ -565,7 +566,7 @@ function askRestoreDrill(dir) {
   showModal({
     title: '恢复演练？',
     body: [
-      '只把备份中的 memory.db 复制到桌面 userData/state/restore-drill.db，并做完整性检查。',
+      '在临时目录逐库校验快照、记录数、主键及时间，结束后清理演练副本。',
       '不会覆盖生产 memory.db、WAL 或聊天记录；不会停止服务。',
       '这是验证备份可用性，不是生产恢复。'
     ].join('\n'),
@@ -573,7 +574,7 @@ function askRestoreDrill(dir) {
     onConfirm: async () => {
       try {
         const r = await api.backupRestoreDrill(dir);
-        toast(`恢复演练${r.ok ? '通过' : '未通过'}：integrity=${r.integrity}，facts=${r.counts.facts}，events=${r.counts.events}`);
+        toast(`恢复演练${r.ok ? '通过' : '未通过'}：${r.checked?.join('、') || r.integrity}`);
       } catch (error) {
         toast(`恢复演练失败：${error.message}`);
       }
@@ -611,7 +612,9 @@ function servicesVisible() {
 function serviceViewKey() {
   const snap = state.snap;
   return JSON.stringify([state.error, snap?.services, snap?.plan, snap?.qq?.label, state.control,
-    state.watchdog?.verdict, state.watchdog?.hint, state.startupStatus]);
+    state.watchdog?.verdict, state.watchdog?.hint, state.startupStatus,
+    Boolean(snap?.residentEngine?.nativeBusy || snap?.residentEngine?.extracting ||
+      snap?.residentEngine?.adapterBusy || snap?.residentEngine?.queuedWork>0)]);
 }
 
 function serviceCheckedAt() {
@@ -665,7 +668,9 @@ function refreshServices() {
     serviceWatch.request = null;
     if (!servicesVisible()) return;
     const starting = state.serviceAction || state.snap?.services?.some(item => item.state === 'starting');
-    serviceWatch.timer = setTimeout(refreshServices, starting ? 900 : 2000);
+    const interval=starting ? 450 : (state.settings?.resourceMode==='eco' ? 1800 : 800);
+    const scanMs=state.error ? 0 : Number(state.snap?.elapsedMs) || 0;
+    serviceWatch.timer=setTimeout(refreshServices,Math.max(300,interval-Math.max(0,scanMs)));
   });
   return serviceWatch.request;
 }
@@ -687,6 +692,7 @@ function syncServiceWatch() {
 async function runServiceAction(id, label, action) {
   if (!api.serviceSnapshot) return action();
   if (state.serviceAction) throw new Error('请等待当前操作完成');
+  state.diagnosticReport=null;
   state.serviceAction = { id, label };
   if (servicesVisible()) render();
   try {
@@ -721,6 +727,83 @@ async function refreshAll() {
   render();
 }
 
+async function diagnoseServices(save=false) {
+  if (state.diagnosing || !api.diagnostics) return;
+  state.diagnosing=true;
+  state.diagnosticError='';
+  state.diagnosticReport=null;
+  if(state.page==='services') render();
+  try {
+    const report=await api.diagnostics(save);
+    state.diagnosticReport=report;
+    if(save) toast(report.exported?'已导出脱敏诊断报告':'已取消导出');
+  } catch(e) { state.diagnosticError='本次检查未完成，'+e.message; }
+  finally {
+    state.diagnosing=false;
+    if(state.page==='services') render();
+  }
+}
+
+function askStopManaged(){
+  const targets=managedStopTargets(state.snap,state.control);
+  if(!targets.length || state.batchStop || state.serviceAction) return;
+  showModal({
+    title:'停止全部托管服务？',
+    body:'将依次停止 '+targets.map(t=>t.name).join('、')+'。遇到活动任务或身份变化会暂停，外部启动的服务保持运行。',
+    confirmText:'开始停止',danger:true,onConfirm:()=>stopManaged(targets)
+  });
+}
+async function stopManaged(targets,confirmed=false) {
+  if(state.batchStop || state.serviceAction || !targets.length)return;
+  const [first,...rest]=targets;
+  state.batchStop={id:first.id,label:'正在停止…'};
+  try {
+    const control=await api.controlState();
+    const record=control?.records?.[first.id];
+    if(!control?.enabled || !record || record.pid!==first.pid || record.startMs!==first.startMs) {
+      toast('托管记录已变化，已停止本次操作');
+      return;
+    }
+    const result=await runServiceAction(first.id,'正在停止…',()=>api.controlStop(first.id,false,confirmed));
+    if(!result.ok){
+      if(result.needsConfirm && !confirmed){
+        showModal({title:first.name+' 需要确认',body:(result.reason||'可能有任务正在进行')+'。继续停止可能中断回复或记忆写入，取消后将保留剩余服务。',confirmText:'仍然停止',danger:true,onConfirm:()=>stopManaged(targets,true)});
+      }else toast(first.name+' 未停止，后续服务已保留。'+(result.reason||'请单独核对服务状态'));
+      return;
+    }
+  } catch(e){toast('已暂停批量停止。'+e.message);return;}
+  finally {state.batchStop=null; if(servicesVisible())render();}
+  if(rest.length) return stopManaged(rest);
+  toast('已停止所选托管服务');
+  await refreshAll();
+}
+
+async function retryProfile() {
+  const source=state.settings?.repoRoot;
+  if(profileBusy||!source||state.info?.profileStartup?.state!=='blocked')return;
+  profileBusy=true;
+  state.diagnosticReport=null;
+  state.info.profileStartup={state:'checking'};
+  state.memoryOverview=null;
+  serviceWatch.revision++;
+  render();
+  try {
+    const job=await api.migrationApply({source,action:'profile-retry',confirmed:true});
+    state.info.profileStartup=job;
+    state.settings=await api.settingsGet();
+    toast('迁移已完成，已按原设置恢复启动策略');
+  } catch(e) {
+    if(state.info.profileStartup?.state!=='copied')state.info.profileStartup={state:'blocked',reason:e.message};
+    toast(e.message);
+  } finally {
+    profileBusy=false;
+    state.info=await api.info().catch(()=>state.info);
+    state.settings=await api.settingsGet().catch(()=>state.settings);
+    render();
+    await refresh(true);
+  }
+}
+
 async function startService(id, env = {}) {
   if (!state.control.enabled) { toast('真实控制未启用：请先在服务页开启'); return; }
   toast('正在启动，等待健康检查…');
@@ -746,8 +829,8 @@ async function stopService(id, { force = false, thenStart = false, confirmBusy =
       if (thenStart) await startService(id);
       return;
     }
-    if (result.needsConfirm && result.busy) {
-      const reasons = (result.reasons || []).join('\n· ');
+    if (result.needsConfirm && !confirmBusy) {
+      const reasons = (result.reasons?.length ? result.reasons : [result.reason || '请确认是否有未完成的任务']).join('\n· ');
       showModal({
         title: result.busy === 'busy' ? '检测到正在活动' : '无法确认是否空闲',
         body: [
@@ -765,7 +848,7 @@ async function stopService(id, { force = false, thenStart = false, confirmBusy =
       });
       return;
     }
-    if (result.needsForce) {
+    if (result.needsForce && !result.cooperativeOnly && !force) {
       const pids = (result.alive || []).map((item) => item.pid).join(', ');
       showModal({
         title: '正常退出超时',
@@ -791,10 +874,10 @@ function askStop(id) {
     body: [
       `PID：${record.pid}`,
       `启动时间：${new Date(record.startMs).toLocaleString()}`,
-      `可执行文件：${record.exe}`,
+      `托管状态：${service.owned ? "已确认归属" : "等待复核"}`,
       '',
       id === 'bridge'
-        ? '停止 qq-bridge 会同时停掉 supervisor 及其子进程，并临时写入 state\\watchdog.disabled，避免 watchdog 在 5 分钟内把它拉起来。'
+        ? '将请求桥接保存状态并停止。停止意图会阻止管理器自动恢复该服务。'
         : '只会停止由本软件启动的这个实例；外部启动的进程不会被触碰。',
       '',
       '优先尝试正常退出；超时后再由你确认是否强制结束。'
@@ -820,9 +903,16 @@ function askRestart(id) {
 async function startAllServices() {
   if (!state.control?.enabled) { toast('请先启用真实控制'); return; }
   const targets = startAllTargets(state.snap);
+  if(state.info?.profileStartup?.state==='blocked')return toast('请在总览先重试迁移');
   if (!targets.length) { toast('没有需要启动的服务'); return; }
   for (const item of targets) {
     try {
+      if(item.id==='bridge' && api.serviceSnapshot){
+        const fresh=await api.serviceSnapshot();
+        if(fresh.services?.find(s=>s.id==='snowluma')?.state!=='running'){
+          toast('网关尚未就绪，请核对 QQ 登录后继续启动桥接');break;
+        }
+      }
       const result = await runServiceAction(item.id, '正在启动…', () => api.controlStart(item.id));
       if (!result.ok && !result.starting) {
         toast(`${item.name} 启动失败：${result.reason || '未知错误'}`);
@@ -1033,6 +1123,7 @@ async function discoverDesktopPaths(chooseFolder = false) {
 
 let profileBusy=false;
 function migrateProfile(back) {
+  if(!back && state.info?.profileStartup?.state==='blocked')return retryProfile();
   const source=state.settings?.repoRoot;
   if(!source||profileBusy)return;
   showModal({
@@ -1814,7 +1905,7 @@ async function refresh(showSpin = true) {
   const controls = initialOverview ? api.controlState().then(value=>({value}),()=>null) : null;
   const watchdog = initialOverview ? api.watchdogStatus().catch(()=>null) : null;
   const initialMemory = initialOverview
-    ? api.memoryStatus('prod').catch(()=>null) : null;
+    ? api.memoryStatus('prod').catch(()=>({error:true})) : null;
   if (showSpin) $('refresh-btn').classList.add('is-spinning');
   try {
     try {
@@ -1845,7 +1936,7 @@ async function refresh(showSpin = true) {
       checks.push(api.startupStatus().then((value) => { state.startupStatus = value; }, () => { state.startupStatus = null; }));
     }
     if (state.page === 'overview' || state.page === 'memory') {
-      checks.push((initialMemory || api.memoryStatus('prod')).then((value) => { if(revision===serviceWatch.revision) state.memoryOverview = value; }, () => { if(revision===serviceWatch.revision) state.memoryOverview = null; }));
+      checks.push((initialMemory || api.memoryStatus('prod')).then((value) => { if(revision===serviceWatch.revision) state.memoryOverview = value; }, () => { if(revision===serviceWatch.revision) state.memoryOverview = {error:true}; }));
     }
     try { await Promise.all(checks); } finally { if(progressive!==null)clearTimeout(progressive); }
     if(initialOverview && revision!==serviceWatch.revision)return;
@@ -2723,7 +2814,7 @@ function bind() {
     if (state.guide.open) renderGuide(state);
   }, true);
 
-  document.addEventListener('click', (event) => {
+  document.addEventListener('click', async (event) => {
     const preview = event.target.closest('[data-singing-preview]');
     if (preview) {
       api.singingPreview(preview.dataset.singingPreview).catch((error) => toast(error.message));
@@ -2783,6 +2874,21 @@ function bind() {
       state.logs.data = null;
     }
     if (event.target.closest('#overview-guide')) { startGuide(); return; }
+    if(event.target.closest('[data-diagnostic-login]'))state.embed.service='snowluma';
+    if(event.target.closest('[data-diagnose]')){
+      if(state.page!=='services') await openPage('services');
+      await diagnoseServices();return;
+    }
+    if(event.target.closest('[data-diagnostic-save]')){await diagnoseServices(true);return;}
+    if(event.target.closest('[data-diagnostic-copy]')){
+      if(state.diagnosticReport)try{
+        await api.copyText(JSON.stringify(state.diagnosticReport,null,2));
+        toast('已复制脱敏诊断报告');
+      }catch{toast('无法访问剪贴板，请导出报告');}
+      return;
+    }
+    if(event.target.closest('[data-retry-profile]')){await retryProfile();return;}
+    if(event.target.closest('#control-stop-all')){askStopManaged();return;}
     const openPageBtn = event.target.closest('[data-open-page]');
     if (openPageBtn) { openPage(openPageBtn.dataset.openPage); return; }
     const installBtn = event.target.closest('[data-env-install]');
@@ -2947,7 +3053,9 @@ function bind() {
     }
     const reviewBtn = event.target.closest('[data-memory-review]');
     if (reviewBtn) { askMemoryReview(reviewBtn.dataset.memoryReview, Number(reviewBtn.dataset.memoryId)); return; }
-    if (event.target.closest('[data-memory-growth]')) { openGrowthDetail(); return; }
+    if (event.target.closest('#memory-insights')) { openMemoryInsights(); return; }
+  if (event.target.closest('#backup-coverage')) { showBackupCoverage(); return; }
+  if (event.target.closest('[data-memory-growth]')) { openGrowthDetail(); return; }
     const growthApply = event.target.closest('[data-growth-apply]');
     if (growthApply) { reviewGrowthCandidateAction(Number(growthApply.dataset.growthApply), 'apply'); return; }
     const growthReject = event.target.closest('[data-growth-reject]');
