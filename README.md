@@ -2,19 +2,20 @@
 
 大肥鱼管理器让你在 Windows 上管理 **SnowLuma、QQ Bridge 和 DeepSeek Harness（DSH）**。从启动机器人、检查 QQ 连接，到查看长期记忆、翻阅日记和配置点歌翻唱，都可以在同一个窗口里完成。
 
-**当前源码为 4.6.0。** 项目从 1.x 的 Electron 桌面端迁到 Rust 和 Tauri 2，沿用原来的页面和操作方式，并逐步把 QQ Bridge 的常用消息处理移到 Rust。下方安装包对应已发布的 2.1.0，不含 4.6.0 的改动。
+**4.6.0 标准完整版** 沿用 1.x 的页面和操作方式，桌面端使用 Rust 和 Tauri 2。现在由管理器自动选择适合当前项目的桥接方式。收发消息、查看记忆和调整设置都不需要手动切换引擎。
 
-**[下载 v2.1.0 标准完整版 · Windows x64](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v2.1.0/Dafiyu-Rust-Setup.exe)**　[发布页与校验文件](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v2.1.0)　[版本说明](docs/RELEASE-2.1.0.md)　[配置文件清单](docs/CONFIG-INVENTORY.md)　[翻唱配置](engines/singing/README.md)
+**[下载 v4.6.0 标准完整版 · Windows x64](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.6.0/Dafiyu-Rust-Setup.exe)**　[发布页与校验文件](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v4.6.0)　[版本说明](docs/RELEASE-4.6.0.md)　[配置文件清单](docs/CONFIG-INVENTORY.md)　[翻唱配置](engines/singing/README.md)
 
 [本次重构](#changes) · [安装包内容](#download) · [接入已有机器人](#existing) · [全新安装](#fresh) · [功能详解](#features) · [常见问题](#faq) · [项目架构](#architecture) · [开发与构建](#build)
 
 <a id="changes"></a>
 
-## 4.6.0 源码有哪些变化
+## 4.6.0 有哪些变化
 
 - **消息收发**　管理器提供一套桥接入口。内置 QQ Bridge 保留二代仿真，移除了聊天模式、封闭 Agent 和一代仿真的切换入口。Rust 负责连接和常用文字回复，复杂媒体、工具与 DSH 仍可按需调用 Node。
 - **控制台**　总览优先读取当前页面需要的数据，切到后台时暂停聊天页轮询，回到前台立即刷新。模拟测试中，总览首次打开的本机请求从 16 次降到 4 次。
 - **QQ 空间**　两条读取通道共用提醒队列和防重逻辑。同一轮同时发现动态和评论时，合并为一次评论提醒。
+- **停止服务**　检查进程树时同时核对启动时间，避免 Windows 重用进程号后，把更早启动的程序误认成桥接子进程。
 - **旧数据**　设置和记忆迁移独立于消息处理。首次正常启动会自动复制并核验符合条件的 1.x 项目。原目录保留，可在「数据与设置迁移」中切回。两份项目后续产生的消息不会自动合并。
 
 旧版或自定义项目不满足新版接入条件时沿用原启动方式。已启动的桥接发生故障时，管理器不会同时拉起第二套桥接。详见[管理器说明](rust-manager/README.md)和[迁移验收记录](rust-manager/RESIDENT_AND_MIGRATION.md)。
@@ -64,11 +65,14 @@ Windows x64 版本在完整桥接之外新增独立 Rust 文字引擎。默认�
 
 管理器在高性能模式下可短时保留主窗口。节能和均衡模式收起后仍释放窗口。日志跟随复用已有行，设置、日志、日记、备份和关于页按需加载。新桥接在托管启动时由 Rust 负责子进程拉起与退出等待，手动启动和旧部署保留兼容路径。
 
-上方下载链接仍对应已发布的 2.1.0。原样接入会保留原目录和独立桥接版本，单独更新管理器不会替换桥接内核。详见[管理器说明](rust-manager/README.md)和[桥接原生模块](rust-manager/core/README.md)。
+原样接入会保留原目录和独立桥接版本，单独更新管理器不会替换桥接内核。详见[管理器说明](rust-manager/README.md)和[桥接原生模块](rust-manager/core/README.md)。
 
 </details>
 
-## 从 1.x 到 2.1.0，改了什么
+<details>
+<summary>从 1.x 到 2.1.0 的 Rust 重构</summary>
+
+[2.1.0 发布说明](docs/RELEASE-2.1.0.md) · [旧版安装包](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v2.1.0)
 
 ### 管理器换成 Rust 后
 
@@ -93,6 +97,8 @@ Windows x64 版本在完整桥接之外新增独立 Rust 文字引擎。默认�
 - 向导保留「全新安装」和「接入已有机器人」。SnowLuma 和 QQ Bridge 可以分别选择目录，也可以放在不同盘。
 - 管理器和 QQ Bridge 都已移除在线更新。向导里的「备份并升级」也已移除，常规数据备份仍然可用。
 - 今后可从 [GitHub Releases](https://github.com/taoshur/dafiyu-qq-desktop/releases) 手动下载版本。如需试用随包桥接，请另选空目录部署，保留原环境，核对配置和数据后再切换。
+
+</details>
 
 <details>
 <summary>查看 1.3.0 及更早版本的更新记录</summary>
@@ -138,18 +144,18 @@ Windows x64 版本在完整桥接之外新增独立 Rust 文字引擎。默认�
 
 <a id="download"></a>
 
-## 下载 2.1.0 安装包
+## 下载 4.6.0 安装包
 
 | 文件 | 用途 |
 | --- | --- |
-| [Dafiyu-Rust-Setup.exe](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v2.1.0/Dafiyu-Rust-Setup.exe) | Windows x64 标准完整版，100,456,333 字节，约 95.8 MiB。普通用户下载这一项。 |
-| [SHA256SUMS.txt](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v2.1.0/SHA256SUMS.txt) | 核对安装包是否完整。 |
-| [Source code](https://github.com/taoshur/dafiyu-qq-desktop/tree/v2.1.0) | 对应版本的项目源码。第三方运行包和构建依赖需按[构建说明](docs/WINDOWS-BUILD.md)另行准备。 |
+| [Dafiyu-Rust-Setup.exe](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.6.0/Dafiyu-Rust-Setup.exe) | Windows x64 标准完整版，104,175,120 字节，约 99.3 MiB。普通用户下载这一项。 |
+| [SHA256SUMS.txt](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.6.0/SHA256SUMS.txt) | 核对安装包是否完整。 |
+| [Source code](https://github.com/taoshur/dafiyu-qq-desktop/tree/v4.6.0) | 对应版本的项目源码。第三方运行包和构建依赖需按[构建说明](docs/WINDOWS-BUILD.md)另行准备。 |
 
 安装包尚未签名，Windows 可能提示未知发布者。在下载目录打开 PowerShell，运行 `Get-FileHash .\Dafiyu-Rust-Setup.exe -Algorithm SHA256`，核对结果与下方或发布页清单是否一致。
 
 ```text
-BE9BDBFD267509BADEA99D214EBBC3FECC2EB4248A295B854FAE19884FBCC266
+01CD0EAF6FBDD9DCBF0E5ECB2C0C216D9112FEE954C133DA08617CCC97DB752C
 ```
 
 ### 安装包里有什么
@@ -167,9 +173,13 @@ BE9BDBFD267509BADEA99D214EBBC3FECC2EB4248A295B854FAE19884FBCC266
 
 <a id="setup"></a>
 
-## 第一次打开 2.1.0 选哪一项
+## 升级与首次启动
 
-![2.1.0 安装与迁移向导，提供全新安装和接入已有机器人](docs/images/setup-210.png)
+**覆盖安装前**，先在服务页停止桥接和托管服务，退出托盘中的管理器。备份配置、角色和记忆库。使用自定义记忆路径时，请单独备份该数据库。安装器支持选择安装位置，管理器目录应与 QQ Bridge、SnowLuma 的数据目录分开。
+
+- **从 1.x 迁移**　另选管理器目录，停用旧桥接的自动拉起任务。4.6.0 首次正常启动会检查已保存的路径和版本。符合条件时，先复制并校验，再切换到新项目。请核对记忆数量和近期会话，保留原项目供回退。[查看迁移条件和设置位置](docs/CONFIG-INVENTORY.md#migration-460)。
+- **已有 Rust 管理器**　建议沿用原管理器安装目录。已有独立桥接仍保留原代码和配置。想使用随包桥接时，可在设置中检查「数据与设置迁移」是否可用。
+- **没有自动识别到项目**　打开安装与迁移向导，按下表操作。SnowLuma 和 QQ Bridge 可以在不同盘。
 
 | 你的情况 | 选择 | 确认后会做什么 |
 | --- | --- | --- |
@@ -306,7 +316,7 @@ QQ Bridge 的聊天逻辑和部分管理器兼容功能仍需 Node.js。启用�
 
 | 要改什么 | 看哪个文件 | 需要核对什么 |
 | --- | --- | --- |
-| 管理器路径、称呼、主题 | `%APPDATA%\dafiyu-desktop\config\config.json` | `repoRoot`、`snowlumaRoot`、`dshExe`、`controlEnabled` |
+| 管理器路径、主题、资源和工具权限 | `%APPDATA%\dafiyu-desktop\config\config.json` | `repoRoot`、`snowlumaRoot`、`dshExe`、`controlEnabled`、`resourceMode`、`residentTools` |
 | QQ 连接、好友、群和模型 | `<QQ Bridge>\config.json` | `snowluma`、`dsh`、`ownerQQ`、`allow`、`socialV2.fastPath` |
 | 角色设定 | `<QQ Bridge>\roles\*.md` | 先确认当前正在使用的角色卡，修改前保留副本。 |
 | 提取、自动审核和召回 | `<QQ Bridge>\config.json` | `socialV2.memory`，详见[记忆与其他设置](docs/CONFIG-INVENTORY.md#memory-controls)。 |
@@ -354,7 +364,7 @@ QQ Bridge 的聊天逻辑和部分管理器兼容功能仍需 Node.js。启用�
 ├─ Rust / Tauri 2  窗口、托盘、进程检测、SQLite 查询和备份
 └─ Node.js         兼容原有功能，协调安装与扩展任务
 
-QQ ↔ SnowLuma ↔ QQ Bridge（Node.js + Rust 原生模块）
+QQ ↔ SnowLuma ↔ QQ Bridge（Rust 驻留服务 + 按需调用的 Node.js 组件）
                     ├─ 快速通道 → 已配置的模型接口
                     ├─ DSH → 会话和 MCP 工具
                     └─ SQLite → 记忆、证据与日记
@@ -365,7 +375,7 @@ QQ ↔ SnowLuma ↔ QQ Bridge（Node.js + Rust 原生模块）
 | 管理器如何复用原页面 | [原有页面](src/renderer) · [构建时适配](rust-manager/scripts/prepare.cjs) · [桌面命令](rust-manager/src/main.rs) |
 | 为什么关闭窗口后还能继续聊天 | [窗口与托盘](rust-manager/src/desktop.rs) · [服务管理](rust-manager/src/service.rs) · [运行状态](rust-manager/src/health.rs) |
 | 如何读取原来的记忆和备份 | [数据库查询](rust-manager/src/db.rs) · [记忆来源](rust-manager/src/evidence.rs) · [文件与备份](rust-manager/src/files.rs) |
-| 消息如何进入快速通道和 DSH | [QQ Bridge](vendor/qq-bridge/src/bridge.js) · [Rust 原生模块](rust-manager/core/README.md) · [Node.js 适配层](rust-manager/core/adapter/native.js) |
+| 消息如何进入快速通道和 DSH | [Rust 驻留服务](rust-manager/core/src/bin/engine/resident.rs) · [QQ Bridge](vendor/qq-bridge/src/bridge.js) · [Rust 原生模块](rust-manager/core/README.md) · [Node.js 适配层](rust-manager/core/adapter/native.js) |
 
 ### Memory V3 + V4
 

@@ -132,21 +132,7 @@ pub fn service_tree(home: &Path) -> Result<Vec<Value>> {
     }
     let wmi = wmi::WMIConnection::new()?;
     let all:Vec<Proc>=wmi.raw_query("SELECT Name, ProcessId, ParentProcessId, ExecutablePath, CommandLine, CreationDate FROM Win32_Process")?;
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for proc in &all {
-        children
-            .entry(proc.parent_process_id)
-            .or_default()
-            .push(proc.process_id);
-    }
-    let mut queue: Vec<_> = ids.iter().copied().collect();
-    while let Some(pid) = queue.pop() {
-        for &child in children.get(&pid).into_iter().flatten() {
-            if ids.insert(child) {
-                queue.push(child);
-            }
-        }
-    }
+    collect_descendants(&all, &mut ids);
     Ok(all
         .iter()
         .filter(|p| ids.contains(&p.process_id))
@@ -155,6 +141,55 @@ pub fn service_tree(home: &Path) -> Result<Vec<Value>> {
             "exe":p.path(),"cmdline":p.cmd(),"startMs":p.start()})
         })
         .collect())
+}
+
+// Windows retains the numeric parent PID after the parent exits. When that PID
+// is reused, an older process and its subtree do not belong to the new parent.
+// Keep unverifiable children in the tree so they still block a direct stop.
+fn collect_descendants(all: &[Proc], ids: &mut std::collections::HashSet<u32>) {
+    let mut children: HashMap<u32, Vec<&Proc>> = HashMap::new();
+    let mut by_pid = HashMap::with_capacity(all.len());
+    for proc in all {
+        by_pid.insert(proc.process_id, proc);
+        children.entry(proc.parent_process_id).or_default().push(proc);
+    }
+    let mut queue: Vec<_> = ids.iter().copied().collect();
+    while let Some(pid) = queue.pop() {
+        let parent_start = by_pid.get(&pid).map_or(0, |p| p.start());
+        for child in children.get(&pid).into_iter().flatten() {
+            let start = child.start();
+            if start > 0 && start < parent_start {
+                continue;
+            }
+            if ids.insert(child.process_id) {
+                queue.push(child.process_id);
+            }
+        }
+    }
+}
+
+#[test]
+fn reused_parent_pid_excludes_older_subtree_but_keeps_unknown_children() {
+    let proc = |process_id, parent_process_id, date: &str| Proc {
+        process_id,
+        parent_process_id,
+        creation_date: Some(date.into()),
+        ..Default::default()
+    };
+    let parent = "20261226191133.000000+480";
+    let later = "20261226191134.000000+480";
+    let all = [
+        proc(1, 0, parent),
+        proc(2, 1, "20261226184554.000000+480"),
+        proc(3, 2, later),
+        proc(4, 1, parent),
+        proc(5, 4, later),
+        proc(6, 1, ""),
+        proc(7, 1, "invalid"),
+    ];
+    let mut ids = std::collections::HashSet::from([1]);
+    collect_descendants(&all, &mut ids);
+    assert_eq!(ids, std::collections::HashSet::from([1, 4, 5, 6, 7]));
 }
 
 pub fn legacy() -> bool {

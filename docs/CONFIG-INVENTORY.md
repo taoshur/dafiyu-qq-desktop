@@ -1,8 +1,8 @@
 # 大肥鱼桌面端配置文件清单（Agent 修改指南）
 
-适用于 v2.1.0 Rust 标准完整版 的桌面功能和内置 QQ Bridge `0.2.0-r4-custom.10`。接入旧版或定制版时，先核对运行目录下的 `package.json` 和实际配置。旧版可能不认识新字段。
+适用于 **大肥鱼管理器 4.6.0 Rust 标准完整版** 和随包 QQ Bridge（基础版本 `0.2.0-r4-custom.10`，集成 Rust 4.6.0）。接入旧版或定制版时，先核对运行目录下的 `package.json` 和实际配置。旧版可能不认识新字段。
 
-[接入与备份](#setup-and-backup) · [抖音](#douyin) · [翻唱](#singing) · [绘图](#drawing) · [记忆与自动操作](#memory-controls) · [配置示例](../vendor/qq-bridge/config.example.json)
+[4.6.0 迁移与设置](#migration-460) · [接入与备份](#setup-and-backup) · [抖音](#douyin) · [翻唱](#singing) · [绘图](#drawing) · [记忆与自动操作](#memory-controls) · [配置示例](../vendor/qq-bridge/config.example.json)
 
 > 先从「设置 → 常用设置」核对当前目录。只修改用户指定的配置项，保留其他字段。
 >
@@ -12,6 +12,24 @@
 ---
 
 程序默认安装到 `%LOCALAPPDATA%\Programs\Dafiyu Rust`，可自选。下表中的组件目录为示例，实际以管理器保存的路径为准。全新部署使用[随包配置模板](../vendor/qq-bridge/config.example.json)，接入已有机器人请保留原配置。
+
+<a id="migration-460"></a>
+
+## 4.6.0 升级后，先确认正在使用哪个项目
+
+1. 打开「设置 → 常用设置」，核对 `repoRoot` 和 `snowlumaRoot`。两个目录可以在不同盘。桌面配置仍在 `%APPDATA%\dafiyu-desktop\config\config.json`。
+2. 对已保存完整桌面配置、路径有效且使用 `0.2.0-r4` 或 `0.2.0-r4-custom.1` 至 `.9` 的 1.x 项目，管理器首次正常启动时会检查迁移条件。退出旧管理器、停止桥接并停用旧自动拉起任务。通过检查后，管理器复制并核验数据，成功后才切换到新目录。详见[迁移判断](../rust-manager/src/migration.rs)。
+3. 如果已迁移，在新项目里修改配置。选择「原样接入」时继续修改原项目。打开「设置 → 数据与设置迁移」可以检查或切回原项目。两边之后产生的消息各自保留。
+4. 在当前项目的 `config.json` 核对 `socialV2.memory.dbPath`，默认记忆库为 `state\memory.db`。先在记忆页核对数量和最近记录。单独导入数据库会替换目标库，不能合并两份记录。
+
+| 你想调整的功能 | 应检查的字段或文件 |
+| --- | --- |
+| 节能、均衡或高性能 | 桌面设置 `resourceMode`。不影响迁移，也不切换消息引擎。 |
+| 主人私聊点歌、画图 | 桌面设置 `residentTools`，并核对桥接的 `ownerQQ` 和对应工具权限。 |
+| 回复、快速通道和 DSH | 桥接的 `socialV2.enabled`、`socialV2.fastPath` 和 `socialV2.agentPreset`。随包预设为 `qq-chat-v2`。 |
+| QQ 空间提醒与防重 | 沿用 `socialV2.qzone.watch`。保留 `state/feed-progress-*.json` 和 `state/qzone-actions.json`。清除进度或回执可能导致重复处理。 |
+
+无需新增引擎选择字段。旧配置中的 `nativeText`、`nativeFull`、`nativeResident` 等标记可以原样保留。手动修改前先备份，避免整份覆盖，尤其要保留自定义路径和工具权限。
 
 ## 0. 修改前必须遵守的规则
 
@@ -113,7 +131,7 @@ DSH_PROFILE = %USERPROFILE%\.dsh\profiles\desktop
 
 **保留现有环境**
 
-- 2.1.0 不检查或下载管理器、QQ Bridge 更新，也不提供向导内的代码替换。接入只保存路径，原版桥接继续使用原来的功能和配置。需要新版桥接时可在独立空目录全新部署。
+- 4.6.0 不检查或下载管理器、QQ Bridge 更新，也不提供向导内的代码替换。接入只保存路径，原版桥接继续使用原来的功能和配置。需要新版桥接时可在独立空目录全新部署。
 - 旧版本创建的 `component-backup-*` 属于历史备份，保留到确认无需恢复为止。新版本的常规数据备份与旧版升级备份范围不同。
 - 处理 SQLite 时优先使用一致性快照。运行中的 `-wal` 可能含尚未合入主库的提交。勿单独复制正在写入的 `.db` 作为完整备份。备份目录可能包含账号、密钥、私聊内容和私人音色，禁止公开分享。
 
@@ -177,8 +195,8 @@ rust-manager/installer.nsi -> dist/Dafiyu-Rust-Setup.exe
 | `botAutostart` | boolean | 否 | 管理器启动时是否拉起 SnowLuma/qqbridge |
 | `autoRecovery` | boolean | 否 | SnowLuma 异常自动恢复开关 |
 | `residentTools` | boolean | 否 | 主人私聊的本地命令权限，默认关闭。迁移副本保留此设置，手动改绑其他项目时重置。仍需检查用户身份、工具配置与调用频率 |
-| `resourceMode` | string | 否 | 2.6.0 本地版新增，`eco` 节能、`balanced` 均衡（默认）、`performance` 高性能。调整管理器采样、刷新和辅助进程空闲回收。3.0.0 高性能模式下普通主窗口关闭可保留 30 秒 |
-| `bridgeRecovery` | boolean | 否 | 2.3.0 本地版新增，默认关闭。需开启真实控制且原 watchdog 已禁用或不存在，仅恢复确认过归属的托管桥接 |
+| `resourceMode` | string | 否 | `eco` 节能、`balanced` 均衡（默认）、`performance` 高性能。调整管理器采样、刷新和辅助进程空闲回收。高性能模式下普通主窗口关闭可保留 30 秒 |
+| `bridgeRecovery` | boolean | 否 | 默认关闭。需开启真实控制且原 watchdog 已禁用或不存在，仅恢复确认过归属的托管桥接 |
 
 ### 修改注意
 
@@ -203,7 +221,9 @@ rust-manager/installer.nsi -> dist/Dafiyu-Rust-Setup.exe
   "managerAutostart": false,
   "botAutostart": false,
   "autoRecovery": false,
-  "bridgeRecovery": false
+  "bridgeRecovery": false,
+  "resourceMode": "balanced",
+  "residentTools": false
 }
 ```
 
@@ -252,12 +272,10 @@ Rust 版的 `cookie-rust.dpapi`、旧版的 `cookie.bin` 和临时文件 `douyin
 | `snowluma` | object | SnowLuma 地址和 token | 是 |
 | `ownerQQ` | number | 主人 QQ 号 | 是 |
 | `sessionCwd` | string | DSH 工作目录；空为默认 | 否 |
-| `agentPreset` | string | 默认预设，如 `qq-chat` | 否 |
 | `workspaceTitle` | string | DSH 工作区标题 | 否 |
 | `allow` | object | 私聊/群白名单 | 是 |
 | `deny` | object | 私聊/群黑名单 | 是 |
 | `allowAllWhenEmpty` | boolean | 白名单为空时是否放行；建议 `false` | 是 |
-| `ackMessage` | string | 收到消息的自动确认，可为空 | 否 |
 | `sendDelayMs` | number | 发送间隔基础值 | 否 |
 | `questionTimeoutMs` | number | 提问等待超时 | 否 |
 | `consolePort` | number | 本地控制台端口，默认 `3100` | 否 |
@@ -265,7 +283,6 @@ Rust 版的 `cookie-rust.dpapi`、旧版的 `cookie.bin` 和临时文件 `douyin
 | `pricing` | object | 模型价格表 | 否 |
 | `security` | object | 安全拦截提示 | 否 |
 | `slang` | object | 黑话学习 | 否 |
-| `social` | object | 一代社交参数（旧） | 否 |
 | `socialV2` | object | 二代仿真主配置 | 部分 |
 | `webSearch` | object | 搜索服务配置 | 是 |
 
@@ -294,7 +311,8 @@ Rust 版的 `cookie-rust.dpapi`、旧版的 `cookie.bin` 和临时文件 `douyin
 |---|---|
 | `wsUrl` | OneBot WebSocket，通常 `ws://127.0.0.1:3001` |
 | `httpUrl` | OneBot HTTP，通常 `http://127.0.0.1:3000` |
-| `accessToken` | SnowLuma 访问 token；敏感 |
+| `accessToken` | SnowLuma 访问令牌，敏感 |
+| `wsAccessToken` | 本机 WS 单独使用的令牌，未设置时沿用 `accessToken`，敏感 |
 | `followDiscoveredEndpoint` | 是否跟随自动发现端点 |
 | `silenceWarnMs` | 静默告警阈值 |
 | `launcherPath` | SnowLuma 启动器路径 |
@@ -331,7 +349,7 @@ Rust 版的 `cookie-rust.dpapi`、旧版的 `cookie.bin` 和临时文件 `douyin
 
 | 字段 | 说明 |
 |---|---|
-| `enabled` | 是否启用二代仿真 |
+| `enabled` | 回复总开关，设为 `false` 会关闭回复 |
 | `autoReplyCheckMs` | 自动回复检查间隔 |
 | `agentPreset` | 使用哪个 DSH 预设，默认 `qq-chat-v2` |
 | `provideRecommendations` | 是否向模型提供推荐值 |
@@ -609,33 +627,9 @@ proactive 只是给模型一个主动机会
 
 不要把 key 文件内容注入模型，只处理路径。
 
-## 3.6 `social`（旧版）
+## 3.6 旧版配置
 
-仍保留兼容字段，主要包括：
-
-```text
-enabled
-maxReplyChars
-mustReplyKeywords
-contextWindow
-triggerProbability
-activeCheckMinMs / activeCheckMaxMs
-idleWindowMs
-proactiveEnabled
-proactiveIdleThresholdMs
-proactiveCheckMinMs / MaxMs
-proactiveProbability
-activeReplyDelayMinMs / MaxMs
-activeDurationEnabled / MinMs / MaxMs
-skipProbability
-idleRetryWaitMs
-burstEnabled
-burstIntervalMinMs / MaxMs
-longGapProbability
-longGapMinMs / MaxMs
-```
-
-新功能优先改 `socialV2`；不要同时把两套主动参数改成完全冲突的值。
+4.6.0 内置桥接只使用二代仿真。旧版 `social` 和顶层 `agentPreset` 不用于选择运行模式。原样接入旧项目时请保留这些字段，按该项目的版本文档操作。
 
 ## 3.7 `slang`
 
@@ -938,7 +932,7 @@ Agent 不应该：
 
 可在桥接配置的 `socialV2.fastPath.stream` 中用布尔值指定流式接收。省略时，默认 DeepSeek 地址使用流式接收，自定义服务保留普通 JSON。兼容服务不支持流式用量回报时可设为 `false`。不需要更换 API 密钥、模型或原有角色。
 
-### 4.0.0 独立文字引擎
+### 4.0.0 独立文字引擎（历史记录）
 
 - `snowluma.wsAccessToken` 可选，仅供本机独立文字引擎连接本机 WS。若不提供则沿用 `snowluma.accessToken`。两者均为敏感设置，不应提交。
 - `state/text-engine.sqlite` 保存以账号、会话、消息键区分的文字记录和待入库消息。已处理的旧记录按 30 天期限分批清理，待写入内容保留。该文件与 `state/memory-pending.sqlite`、WAL、日志及备份均为私人数据。

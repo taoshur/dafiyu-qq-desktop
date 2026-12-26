@@ -1,4 +1,5 @@
 Unicode true
+!define DAFIYU_VERSION "4.6.0"
 !include MUI2.nsh
 !include FileFunc.nsh
 !include LogicLib.nsh
@@ -7,14 +8,14 @@ RequestExecutionLevel user
 AllowSkipFiles off
 !ifdef FULL
 SetCompressor zlib
-Name "大肥鱼管理器 4.4 · Rust 完整版"
+Name "大肥鱼管理器 ${DAFIYU_VERSION} · Rust 完整版"
 !else ifdef STANDARD
 SetCompressor zlib
-Name "大肥鱼管理器 4.4 · Rust 标准完整版"
+Name "大肥鱼管理器 ${DAFIYU_VERSION} · Rust 标准完整版"
 !else
 SetCompressor /SOLID lzma
 SetCompressorDictSize 32
-Name "大肥鱼管理器 4.4 · Rust"
+Name "大肥鱼管理器 ${DAFIYU_VERSION} · Rust"
 !endif
 !ifndef OUTPUT_FILE
 !define OUTPUT_FILE "dist\Dafiyu-Rust-Setup.exe"
@@ -23,10 +24,10 @@ OutFile "${OUTPUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\Dafiyu Rust"
 Icon "icon.ico"
 UninstallIcon "icon.ico"
-VIProductVersion "4.6.0.0"
+VIProductVersion "${DAFIYU_VERSION}.0"
 VIAddVersionKey "ProductName" "Dafiyu Rust"
 VIAddVersionKey "FileDescription" "大肥鱼管理器 · Rust"
-VIAddVersionKey "FileVersion" "4.6.0"
+VIAddVersionKey "FileVersion" "${DAFIYU_VERSION}"
 VIAddVersionKey "LegalCopyright" "Dafiyu"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DafiyuRust"
 InstallDirRegKey HKCU "${KEY}" "InstallLocation"
@@ -36,7 +37,7 @@ Var LegacyNote
 !ifdef FULL
 !define MUI_WELCOMEPAGE_TEXT "本程序为当前用户安装 Windows x64 完整版，保留已有配置。$\r$\n$\r$\n重新安装前请先停止使用内置 Node 的桥接服务，再从托盘退出 Rust 管理器。$\r$\n$\r$\n系统缺少 WebView2 时将调用内置安装程序。首次部署请在管理器中确认许可并安装 SnowLuma 和 QQ Bridge。完成页可选装 DeepSeek Harness。"
 !else ifdef STANDARD
-!define MUI_WELCOMEPAGE_TEXT "欢迎安装大肥鱼管理器 4.4 Rust 标准完整版。$\r$\n$\r$\n已内置 SnowLuma 2.4.0、QQ Bridge、Node 和 Python。缺少 WebView2 或 DeepSeek Harness 时会提示联网安装。$\r$\n$\r$\n安装前请从托盘退出新旧管理器。覆盖安装前请停止桥接。1.x 用户请另选管理器目录。首次启动会自动复制并校验原配置、会话和记忆库，保留原项目。"
+!define MUI_WELCOMEPAGE_TEXT "欢迎安装大肥鱼管理器 ${DAFIYU_VERSION} Rust 标准完整版。$\r$\n$\r$\n已内置 SnowLuma 2.4.0、QQ Bridge、Node 和 Python。缺少 WebView2 或 DeepSeek Harness 时会提示联网安装。$\r$\n$\r$\n安装前请从托盘退出新旧管理器。覆盖安装前请停止桥接。1.x 用户请另选管理器目录。首次启动会自动复制并校验符合条件的旧项目配置、会话和记忆库，保留原项目。"
 !else
 !define MUI_WELCOMEPAGE_TEXT "本程序为当前用户安装 Rust 版大肥鱼管理器，保留已有配置。$\r$\n$\r$\n安装前请退出已运行的 Rust 管理器。请先从托盘退出旧版。$\r$\n$\r$\n需 Windows x64 和 Microsoft Edge WebView2。已有抖音登录需要在新版重新扫码。"
 !endif
@@ -181,6 +182,12 @@ webReady:
   ClearErrors
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   IfErrors registrationFailed
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\retire-bridge-files.cjs" "scripts\retire-bridge-files.cjs"
+  nsExec::ExecToLog '"$INSTDIR\resources\SnowLuma\node.exe" "$PLUGINSDIR\retire-bridge-files.cjs" "$INSTDIR"'
+  Pop $0
+  StrCmp $0 0 +2
+    DetailPrint "部分旧桥接文件未清理，请核对原安装目录。"
   ; The former @snowluma/mcp test dependency is absent in 3.0.
   ; Retire only the named package files from a prior program installation.
   IfFileExists "$INSTDIR\resources\qq-bridge\node_modules\@snowluma\mcp\package.json" 0 oldMcpDone
@@ -205,7 +212,7 @@ oldMcpDone:
   CreateShortcut "$DESKTOP\大肥鱼管理器 Rust.lnk" "$INSTDIR\dafiyu-rs.exe"
   CreateShortcut "$SMPROGRAMS\大肥鱼管理器 Rust.lnk" "$INSTDIR\dafiyu-rs.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "大肥鱼管理器 Rust"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "4.6.0"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "${DAFIYU_VERSION}"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\dafiyu-rs.exe"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

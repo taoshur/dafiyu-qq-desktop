@@ -17,6 +17,7 @@ function Invoke-TestProcess([string]$File,[string]$Parameters,[int]$Seconds) {
 if ($PreviousInstaller) {
   $prev=(Resolve-Path -LiteralPath $PreviousInstaller).Path
   $baseline=switch ((Get-FileHash -LiteralPath $prev).Hash) {
+    'BE9BDBFD267509BADEA99D214EBBC3FECC2EB4248A295B854FAE19884FBCC266' { '2.1.0-standard' } # GitHub v2.1.0
     '0BE1C83FF6A0E01FFEB4DA4DBD0FD0562DF71FB7FDD50BBBED1B0E219AA3169B' { '2.1' }
     '6784C0FA5DBB3EA76822800F6BCA4D1AB9DF9981FBF907B46CD6546E09D5F8FE' { '2.3' }
     '5DDAA5F1E3F43DB394209218F9D2B3CF2E76249B055FCBE5EC621AF4103ADD21' { '2.6' }
@@ -26,8 +27,9 @@ if ($PreviousInstaller) {
   }
   $null=Invoke-TestProcess $prev "/S /ISOLATED /D=$target" 180
   if (!(Test-Path "$target\isolated.install") -or (($baseline -eq "2.1") -eq (Test-Path "$target\resources\offline"))) {throw 'Baseline failed'}
+  if ($baseline -eq '2.1.0-standard' -and !(Test-Path "$target\resources\offline\dsh-setup.cjs")) {throw 'Missing 2.1.0 standard bootstrapper'}
   Set-Content "$target\user-owned-test.txt" 'Keep me'
-  "Installed $baseline standard baseline"
+  "Installed $baseline baseline"
 }
 $null=Invoke-TestProcess $installer "/S /ISOLATED /D=$target" 270
 if (!(Test-Path -LiteralPath "$target\isolated.install")) {throw 'Isolated installation failed'}
@@ -35,6 +37,10 @@ if (!(Test-Path -LiteralPath "$target\Uninstall.exe")) {throw 'No uninstaller'}
 if ($PreviousInstaller -and (Get-Content "$target\user-owned-test.txt") -ne 'Keep me') {throw 'Lost baseline data'}
 Set-Content "$target\user-owned-test.txt" 'Keep me'
 if (Test-Path -LiteralPath "$target\resources\qq-bridge\node_modules\@snowluma\mcp\package.json"){throw "Retired test dependency still present"}
+if ($PreviousInstaller -and $baseline -eq '2.1.0-standard') {
+  & "$target\resources\SnowLuma\node.exe" -e "const {retired}=require('./scripts/retire-bridge-files.cjs');for(const name of Object.keys(retired))if(require('node:fs').existsSync(require('node:path').join(process.argv[1],name)))throw Error(name)" "$target\resources\qq-bridge"
+  if ($LASTEXITCODE) { throw 'Retired bridge files still present' }
+}
 "First full install passed"
 $null=Invoke-TestProcess $installer "/S /ISOLATED /D=$target" 270
 if ((Get-Content "$target\user-owned-test.txt") -ne 'Keep me') { throw 'Upgrade touched unowned files' }
@@ -52,7 +58,7 @@ if (Test-Path "$target\resources\python\python.exe") {
 $qa=Invoke-TestProcess $exe '--self-test' 120
 $fixture=Get-ChildItem $env:TEMP -Directory -Filter "df-rust-qa-$qa-*" | Sort-Object CreationTime -Descending | Select-Object -First 1
 $data=Get-Content -LiteralPath "$($fixture.FullName)\report.json" -Raw | ConvertFrom-Json
-if (!$data.ok -or $data.channels -ne 101 -or !$data.service.stop -or !$data.service.textOwned -or !$data.service.hostOwned -or $data.taskErrors.Count -gt 0) {throw 'Service or data tests failed'}
+if (!$data.ok -or $data.channels -ne 101 -or !$data.service.stop -or !$data.service.unifiedOwned -or !$data.service.hostOwned -or $data.taskErrors.Count -gt 0) {throw 'Service or data tests failed'}
 $data.PSObject.Properties.Remove('fixture')
 $data | ConvertTo-Json -Depth 10 | Set-Content "$report\backend.json"
 $bench=python scripts/bench.py $exe

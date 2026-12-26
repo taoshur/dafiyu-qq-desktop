@@ -1,6 +1,6 @@
 # Windows x64 构建与验收
 
-## 4.5.0 本地开发验收
+## 4.6.0 标准完整版验收
 
 使用干净的独立目录准备管理器、桥接、随包 Node 和配套原生模块，运行[驻留和迁移测试](../rust-manager/RESIDENT_AND_MIGRATION.md)。本地验证目录可执行文件与安装器的验证分开记录。不要将用户的配置、原数据库、测试副本或日志打进安装包。
 
@@ -38,9 +38,17 @@ npm run test:rust
 node rust-manager/core/tests/loopback.mjs
 npm run verify:build
 python rust-manager/scripts/test-directory.py
+node rust-manager/core/tests/cleanup.mjs
+node rust-manager/core/tests/qzone.mjs
 ```
 
 `npm run build` 调用 [build.ps1 -Standard](../rust-manager/scripts/build.ps1)，编译桥接与管理器，测试原生模块，生成 `rust-manager/dist/Dafiyu-Rust-Setup.exe` 和 `SHA256SUMS.txt`。`verify:build` 通过 `/ISOLATED` 检查安装文件、组件部署、模拟数据、WebView 页面和卸载。仅发布安装包与校验清单，不上传私有构建目录、测试结果、独立 SnowLuma 文件或旧版更新清单。
+
+验证从 GitHub 版 2.1.0 覆盖安装时，可将旧安装包保存在单独的目录，用绝对路径运行下列命令。脚本校验旧包摘要，在隔离目录安装旧版、覆盖安装新版并验证卸载时保留用户文件。
+
+```powershell
+pwsh -File rust-manager/scripts/verify.ps1 -PreviousInstaller 'D:\Dafiyu-2.1.0\Dafiyu-Rust-Setup.exe'
+```
 
 ## 从旧版控制中心切换到 Rust 版
 
