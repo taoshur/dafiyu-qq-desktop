@@ -37,9 +37,10 @@ const warm=!direct&&resident&&!baseline&&['balanced','performance'].includes(pol
 const outbox=[],rpc=[],requests=[],receipts=[];
 function record(message){receipts.push(performance.now());outbox.push(message)}
 let modelCalls=0,extracts=0;
+const notePrompts=[];
 const latency=direct&&!matrix&&process.env.DF_LATENCY==='1';
 const soakSeconds=Number(process.env.DF_SOAK_SECONDS||0);
-if(soakSeconds)assert.ok(direct&&chatTest&&!matrix&&!latency&&soakSeconds>0&&soakSeconds<=72*3600);
+if(soakSeconds)assert.ok(direct&&chatTest&&!matrix&&!latency&&soakSeconds>0&&soakSeconds<=168*3600);
 let soakCount=0;
 const watch=direct&&!matrix&&process.env.DF_FEEDS==='1';
 let polls=0,commentPages=0;
@@ -76,7 +77,8 @@ async function endpoint(){
    let payload='';for await(const chunk of req)payload+=chunk;
    if(notes&&JSON.parse(payload).temperature===.3){
      const body=JSON.parse(payload);
-     const content=body.response_format?JSON.stringify({topic:'测试话题',users:[{name:'私聊',traits:['友善','友善']},{name:'我',traits:['错误归属']}]}):'本地摘要测试';
+     notePrompts.push(body.messages[0].content);
+      const content=body.response_format?JSON.stringify({summary:'本地摘要测试',follow:'下次核对计划',mood:'',topic:'测试话题',users:[{name:'私聊',traits:['友善','友善']},{name:'我',traits:['错误归属']}]}):'本地摘要测试';
      res.writeHead(200,{'content-type':'application/json'});
      res.end(JSON.stringify({choices:[{message:{content}}]}));return;
    }
@@ -139,16 +141,19 @@ try{
  for(const f of ['scripts','src','package.json','roles','public','node_modules']){
    // Older projects have no space-tools.js. Resolve it from the paired bundle only.
    fs.cpSync(path.join(source,f),path.join(cwd,f),{recursive:true,
-     filter:file=>!(full && process.env.DF_PREVIOUS_FIXTURE && file===path.join(source,'src/space-tools.js'))});
+     filter:file=>!(full && process.env.DF_PREVIOUS_FIXTURE && process.env.DF_FROM48!=='1' && file===path.join(source,'src/space-tools.js'))});
  }
  if(full && process.env.DF_PREVIOUS_FIXTURE) {
    // Only copy released code into the synthetic fixture, never config or state.
    for(const name of ['src/bridge.js','src/native.js','public/console.html']){
      fs.copyFileSync(path.join(process.env.DF_PREVIOUS_FIXTURE,'resources/qq-bridge',name),path.join(cwd,name));
    }
-   assert.ok(!fs.existsSync(path.join(cwd,'src/space-tools.js')));
+   assert.equal(fs.existsSync(path.join(cwd,'src/space-tools.js')),process.env.DF_FROM48==='1');
    const priorHtml=fs.readFileSync(path.join(cwd,'public/console.html'),'utf8');
-   if(process.env.DF_FROM47==='1'){
+   if(process.env.DF_FROM48==='1'){
+     assert.doesNotMatch(priorHtml,/function usageBreakdown/);
+     assert.match(fs.readFileSync(path.join(cwd,'src/native.js'),'utf8'),/4\.8\.0/);
+   }else if(process.env.DF_FROM47==='1'){
   assert.ok(priorHtml.includes('metricReply'));
   assert.match(fs.readFileSync(path.join(cwd,'src/native.js'),'utf8'),/4\.7\.0/);
  }else if(process.env.DF_FROM46==='1'){
@@ -166,7 +171,7 @@ try{
    assert.ok(legacy.includes('import bundledPackage')&&legacy.includes('bridgeVersion: bundledPackage.version'));
    fs.writeFileSync(bridge,legacy);
    const loader=path.join(cwd,'src/native.js');
-   fs.writeFileSync(loader,fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.8.0'","core.coreVersion() !== '4.1.0'"));
+   fs.writeFileSync(loader,fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.9.0'","core.coreVersion() !== '4.1.0'"));
  }
  if(matrix){
    if(!process.env.DF_PREVIOUS_FIXTURE)fs.appendFileSync(path.join(cwd,'src/bridge.js'),'\n// compatible local customization\n');
@@ -234,7 +239,7 @@ try{
  if(status&&hits>last)break;
  }
  assert.ok(status&&hits>last,'bridge readiness: '+child.exitCode+' '+log);
- assert.equal(status.nativeCore,native?(baseline?'4.1.0':previous?'4.2.0':official46?'4.6.0':process.env.DF_BASELINE47==='1'?'4.7.0':'4.8.0'):null);
+ assert.equal(status.nativeCore,native?(baseline?'4.1.0':previous?'4.2.0':official46?'4.6.0':process.env.DF_BASELINE47==='1'?'4.7.0':process.env.DF_BASELINE48==='1'?'4.8.0':'4.9.0'):null);
  if(full) assert.equal(status.fullEngine?.engine,resident?'rust-resident':'rust-full');
  assert.equal(status.fastStats.queued,0);
  assert.equal(status.fastStats.active,0);
@@ -256,7 +261,7 @@ try{
    sample.startupMs=snap.adapterStartupMs;
  }
  if(chatTest){
-   const [socket]=gateway.w.clients;
+   let [socket]=gateway.w.clients;
    if(resident){
      for(const route of ['status','socialV2/activity']){
        const dest='http://127.0.0.1:'+consolePort+'/api/'+route;
@@ -318,7 +323,13 @@ try{
         const saved=JSON.parse(fs.readFileSync(path.join(cwd,'state/social-v2.json'))).conversations['private:66666'];
         assert.equal(saved.summary,'本地摘要测试');assert.equal(saved.activeTopics[0].text,'测试话题');
         assert.deepEqual(saved.memberImpressions['私聊'].traits,['友善']);assert.equal(saved.memberImpressions['我'],undefined);
-        sample.notes=true;
+        assert.equal(notePrompts.length,1);
+        assert.match(notePrompts[0],/测试消息101/);
+        const shape=JSON.parse(notePrompts[0].split('只输出 JSON：')[1].split('。保留约定')[0]);
+        assert.equal(shape.users[0].name,'私聊');
+       assert.equal(saved.dialogWork.follow,'下次核对计划');
+       assert.equal(saved.dialogWork.key,'private:66666');
+       sample.notes=true;
      }
    }
    assert.equal(modelCalls,2);
@@ -423,7 +434,7 @@ try{
      socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',sub_type:'friend',message_id:103,user_id:66666,raw_message:text,font:0,message:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
      for(let i=0;i<60&&outbox.length!==3;i++)await delay(100);
      sample.wakeMs=Math.round(receipts[2]-repeatAt);
-     if(notes){assert.match(JSON.stringify(requests[2]),/本地摘要测试/);assert.match(JSON.stringify(requests[2]),/测试话题/)}
+     if(notes){assert.match(JSON.stringify(requests[2]),/下次核对计划/);assert.match(JSON.stringify(requests[2]),/本地摘要测试/);assert.match(JSON.stringify(requests[2]),/测试话题/)}
      if(!baseline)assert.equal((await state()).adapterStarts,direct?0:policy==='performance'?1:timed?3:2);
      if(direct&&timed){assert.equal((await state()).nativeExtracted,2);assert.match(JSON.stringify(requests[2]),/喜欢黄桃/);assert.doesNotMatch(JSON.stringify(requests[2]),/喜欢香蕉/)}
      await delay(360);assert.equal(outbox.length,3);assert.equal(modelCalls,3);
@@ -434,7 +445,27 @@ try{
         assert.ok(idle.friendPollAt);assert.equal(idle.adapterStarts,0);
         sample.idlePoll=true;
      }
-     if(soakSeconds){
+     if(notes){
+       const text='第四条追问';
+       socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',sub_type:'friend',message_id:104,user_id:66666,raw_message:text,font:0,message:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
+       for(let i=0;i<70&&(await state()).nativeSummaries!==2;i++)await delay(80);
+       assert.equal(outbox.length,4);
+       assert.equal((await state()).nativeDigests,2);
+       assert.equal(notePrompts.length,2);
+       assert.match(notePrompts[1],/本地摘要测试/);
+       assert.match(notePrompts[1],/唤醒第三条/);
+       assert.match(notePrompts[1],/第四条追问/);
+       assert.doesNotMatch(notePrompts[1],/测试消息10[12]|收到第[12]条/);
+       sample.incremental=true;
+     }
+     if(direct&&process.env.DF_RECONNECT==='1'){
+   const old=socket, before=hits;old.terminate();
+   for(let i=0;i<130&&hits===before;i++)await delay(100);
+   [socket]=gateway.w.clients;
+   assert.ok(hits>before&&socket&&socket!==old&&socket.readyState===1,'login after gateway reconnect');
+   sample.reconnected=true;
+ }
+ if(soakSeconds){
        // Only the same synthetic, localhost-only test account as the short tests.
        const report=path.resolve(process.env.DF_SOAK_LOG);
        assert.ok(!fs.existsSync(report));
@@ -448,6 +479,21 @@ try{
          emit({phase:'started',pid:child.pid,seconds:soakSeconds});
          while(Date.now()<end&&!fs.existsSync(report+'.stop')){
            if(Date.now()>=next){
+           // A sleeping system invalidates the old server-side socket. Test the new login
+           // before injecting the next message. Never replay an already submitted message.
+           const gap=Date.now()-next;
+           if(gap>15000||socket.readyState!==1){
+             emit({phase:'resuming',gap});
+             if(gap>15000)await delay(3500);
+             for(let tries=0;tries<150;tries++){
+               const [current]=gateway.w.clients;
+               if(current?.readyState===1 && (await state()).snowluma?.accountOnline){
+                 socket=current;break;
+               }
+               await delay(100);
+             }
+             assert.ok(socket.readyState===1 && gateway.w.clients.has(socket) && (await state()).snowluma?.accountOnline,'no live gateway after sleep');
+           }
              const id=104+soakCount,text='本地持续测试'+id;
              const begin=performance.now();
              socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',sub_type:'friend',message_id:id,user_id:66666,raw_message:text,message:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
@@ -629,6 +675,10 @@ try{
      assert.equal(consolePage.status,200);
      const html=await consolePage.text();
      assert.match(html,/聊天与行为/);
+     if(process.env.DF_FROM48==='1'){
+       assert.match(html,/function usageBreakdown/);
+       assert.doesNotMatch(fs.readFileSync(path.join(cwd,'public/console.html'),'utf8'),/function usageBreakdown/);
+     }
      assert.doesNotMatch(html,/modeRow|closedPreset|social-v1/);
      for(const [route,method] of [['mode','POST'],['presets','GET'],['social','GET'],['social/state','POST'],['social/flush','POST']]){
        const denied=await fetch(url+route,{method,headers:{'x-console-token':config.consoleToken,'content-type':'application/json'},body:method==='POST'?'{}':undefined});
@@ -668,7 +718,7 @@ try{
    const db=new DatabaseSync(path.join(cwd,'state/memory.db'),{readOnly:true});
    try{
    sample.memoryRows=db.prepare('SELECT conv_key,seq,text,media_note,is_owner,sender_qq FROM messages ORDER BY id').all();
-   assert.equal(sample.memoryRows.length,latency?100:edge?12:matrix?10:3+soakCount);
+   assert.equal(sample.memoryRows.length,latency?100:edge?12:matrix?10:notes?4:3+soakCount);
    if(matrix)assert.deepEqual(sample.memoryRows.slice(-2).map(r=>r.text),['切换请求被拒后正常私聊','切换请求被拒后正常群聊']);
    if(edge)assert.deepEqual(sample.memoryRows.slice(-5).map(r=>r.text),['我想听你唱《示例》','就选第二个吧','我想听你唱《示例》','取消点歌','模拟模型故障']);
    if(timed)assert.equal(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE extracted=1').get().n,2);

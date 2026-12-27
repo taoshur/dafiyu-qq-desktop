@@ -319,7 +319,7 @@ impl Turn {
             });
         if command.is_none()
             && (!shared::fast_eligible(text.clone(), limit)
-                || text.encode_utf16().count() > 200
+                || text.encode_utf16().count() > if group { 200 } else { 512 }
                 || EXTRA.is_match(&text))
         {
             return Ok(None);
@@ -409,8 +409,19 @@ impl Turn {
             (String::new(), 0)
         } else {
             let memory_start = Instant::now();
-            let old = fallback_memory(st, &people);
-            let retrieved = archive::recall(db.as_ref(), &cfg, &key, st)?;
+            let casual = !group && crate::dialog::small(&text);
+            let old = if group {
+                fallback_memory(st, &people)
+            } else if casual {
+                String::new()
+            } else {
+                fallback_memory(st, &V::Null)
+            };
+            let retrieved = if casual {
+                String::new()
+            } else {
+                archive::recall(db.as_ref(), &cfg, &key, st)?
+            };
             let memory_ms = memory_start.elapsed().as_millis() as u64;
             let memory = if retrieved.is_empty() {
                 old
@@ -419,33 +430,57 @@ impl Turn {
                     .split_once("【对群友的印象】")
                     .map(|(a, _)| a.trim())
                     .unwrap_or(old.trim());
-                format!("{keep}\n{retrieved}").trim().to_string()
+                if group {
+                    format!("{keep}\n{retrieved}")
+                } else {
+                    format!("{retrieved}\n{keep}")
+                }
+                .trim()
+                .to_string()
             };
-            let history = st["recentMessages"].as_array().unwrap();
-            let n = fast["historyCount"].as_u64().unwrap_or(10).clamp(1, 200) as usize;
-            let history = history
-                .iter()
-                .skip(history.len().saturating_sub(n))
-                .map(|m| {
-                    format!(
-                        "{}：{}",
-                        if m["isSelf"] == true {
-                            "我"
-                        } else {
-                            m["sender"].as_str().unwrap_or("群友")
-                        },
-                        m["text"].as_str().or(m["plain"].as_str()).unwrap_or("")
-                    )
+            let context = if !group {
+                crate::dialog::prepare(crate::dialog::Input {
+                    st,
+                    fast,
+                    text: &text,
+                    seq,
+                    now: at,
+                    owner,
+                    card: &card,
+                    memory: &memory,
+                    me,
+                    key: &key,
                 })
-                .collect::<Vec<_>>()
-                .join("\n");
+            } else {
+                let history = st["recentMessages"].as_array().unwrap();
+                let n = fast["historyCount"].as_u64().unwrap_or(10).clamp(1, 200) as usize;
+                let history = history
+                    .iter()
+                    .skip(history.len().saturating_sub(n))
+                    .map(|m| {
+                        format!(
+                            "{}：{}",
+                            if m["isSelf"] == true {
+                                "我"
+                            } else {
+                                m["sender"].as_str().unwrap_or("群友")
+                            },
+                            m["text"].as_str().or(m["plain"].as_str()).unwrap_or("")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                json!({"card":clip(&card,fast["roleChars"].as_u64().unwrap_or(4000) as usize),
+                   "memory":clip(&memory,fast["memoryChars"].as_u64().unwrap_or(800) as usize),
+                   "summary":clip(&scalar(&st["summary"]),400),"history":history})
+            };
             let stream = fast["stream"].as_bool().unwrap_or_else(|| {
                 fast["baseUrl"].as_str().is_none_or(|s| {
                     url::Url::parse(s).is_ok_and(|u| u.host_str() == Some("api.deepseek.com"))
                 })
             });
             let body = shared::chat_body(
-                json!({"model":fast["model"].as_str().unwrap_or("deepseek-chat"),"stream":stream,"role":role["role"],"card":clip(&card,fast["roleChars"].as_u64().unwrap_or(4000) as usize),"owner":owner,"memory":clip(&memory,fast["memoryChars"].as_u64().unwrap_or(800) as usize),"summary":clip(&scalar(&st["summary"]),400),"history":history,"text":text,"sender":nick}),
+                json!({"model":fast["model"].as_str().unwrap_or("deepseek-chat"),"stream":stream,"role":role["role"],"card":context["card"],"private":!group,"owner":owner,"memory":context["memory"],"summary":context["summary"],"history":context["history"],"text":text,"sender":nick}),
             );
             (body, memory_ms)
         };
@@ -766,6 +801,9 @@ impl Direct {
                 job.abort.abort()
             }
         }
+        if found && key.starts_with("private:") && st["dialogWork"].is_object() {
+            st["dialogWork"] = V::Null;
+        }
         found && save(FILE, &session).is_ok()
     }
     pub async fn answer(
@@ -997,12 +1035,14 @@ fn finish(
     if !st.is_object() {
         return Err(err("会话已更新"));
     }
+    let mut trivial = false;
     for m in st["recentMessages"]
         .as_array_mut()
         .into_iter()
         .flatten()
         .filter(|m| m["messageId"] == t.mid)
     {
+        trivial = crate::dialog::small(m["text"].as_str().unwrap_or_default());
         m["answeredBy"] = json!("fast")
     }
     if let Some(a) = st["unread"].as_array_mut() {
@@ -1036,6 +1076,9 @@ fn finish(
         if s[setting]["enabled"] == false {
             continue;
         }
+        if t.kind == "private" && (trivial || t.command.is_some()) {
+            continue;
+        }
         inc(st, count);
         if st[count].as_u64().unwrap_or_default()
             >= s[setting][every].as_u64().unwrap_or(default).clamp(2, 200)
@@ -1049,6 +1092,13 @@ fn finish(
         }
     }
     save(FILE, &session)?;
+    if t.kind == "private" {
+        if jobs.keys().any(|(conv, _)| conv == &t.key) {
+            due.clear()
+        } else if due.contains(&false) {
+            due.retain(|&is_digest| !is_digest)
+        }
+    }
     for digest in due {
         let key = (t.key.clone(), digest);
         if jobs.len() < 8 && !jobs.contains_key(&key) {

@@ -1,5 +1,5 @@
 Unicode true
-!define DAFIYU_VERSION "4.8.0"
+!define DAFIYU_VERSION "4.9.0"
 !include MUI2.nsh
 !include FileFunc.nsh
 !include LogicLib.nsh

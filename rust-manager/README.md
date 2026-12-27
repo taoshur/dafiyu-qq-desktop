@@ -1,7 +1,9 @@
-# 大肥鱼管理器 4.8.0
+# 大肥鱼管理器 4.9.0
 
-[4.8.0 发布说明](../docs/RELEASE-4.8.0.md) · [迁移和诊断](../docs/CONFIG-INVENTORY.md#diagnostics-480)
+[4.9.0 发布说明](../docs/RELEASE-4.9.0.md) · [迁移和诊断](../docs/CONFIG-INVENTORY.md#diagnostics-480)
 
+- **私聊上下文**　[dialog.rs](core/src/dialog.rs) 为 Rust 常驻桥接和兼容入口的快速回复选择近期聊天、工作记忆和角色片段。[notes.rs](core/src/bin/engine/notes.rs) 负责常驻模式的增量摘要。可查看[配置字段与作用范围](../docs/CONFIG-INVENTORY.md#context-490)。
+- **离线对照**　在本目录完成标准版构建后，运行 `node core/tests/context-quality.mjs`。设置 `DF_BASELINE48` 指向含 `resources` 的 4.8.0 构建目录，可对比两版合成请求的正文字符数。脚本不调用模型，输出不代表实际 token 数或账单。
 - **服务与诊断**　从总览重试暂停的迁移，在服务页核对账号、连接和记忆库状态。批量停止会复核每项服务的进程归属。
 - **消息与记忆**　Rust 常驻桥接在后台补写消息，保留异常记录。性能页显示匿名处理记录，备份页可核对外置数据库。
 

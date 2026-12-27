@@ -140,7 +140,7 @@ pub fn recall(conn: Option<&TurnDb>, c: &V, key: &str, st: &V) -> Result<String>
     for m in history
         .iter()
         .skip(history.len().saturating_sub(12))
-        .filter(|m| m["isSelf"] != true)
+        .filter(|m| m["isSelf"] != true && m["recalled"] != true)
     {
         let id = label(m, "userId");
         if speakers.len() < 4
@@ -159,10 +159,22 @@ pub fn recall(conn: Option<&TurnDb>, c: &V, key: &str, st: &V) -> Result<String>
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|t| {
+            t["expiresAt"]
+                .as_i64()
+                .is_none_or(|at| at == 0 || at > now())
+        })
         .map(|t| label(t, "text"))
         .collect();
     let last = |xs: &[String]| xs[xs.len().saturating_sub(3)..].join(" ");
-    let text = clip(&format!("{} {}", last(&texts), last(&topics)), 260);
+    let text = if key.starts_with("private:") {
+        let latest = texts.last().map(String::as_str).unwrap_or_default();
+        let query = crate::dialog::related_query(&clip(latest, 120));
+        let prior = &texts[..texts.len().saturating_sub(1)];
+        clip(&format!("{} {} {}", query, last(&topics), last(prior)), 260)
+    } else {
+        clip(&format!("{} {}", last(&texts), last(&topics)), 260)
+    };
     let time = now();
     let db = &conn.ok_or_else(|| err("missing turn database"))?.db;
     let range = texts

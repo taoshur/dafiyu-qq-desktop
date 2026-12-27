@@ -99,7 +99,7 @@ change('memory/db.js',[add('core','..'),['const scores = new Map();', [
 ].join('\n')]]);
 require('./adapter/relay.cjs')({change,desktop});
 require('./adapter/integrate.cjs')({change,desktop,link,fs,path,root});
-for (const suite of ['full','qzone','cleanup']) {
+for (const suite of ['full','qzone','cleanup','context-quality']) {
   run(node,[path.join(__dirname,'tests',suite+'.mjs')],{cwd:root,env:{...process.env,DF_TEST_BUILD:path.join(root,'stage')}});
 }
 run(node,['--test','--test-timeout=15000',path.join(__dirname,'tests/core.test.mjs')],{cwd:root});

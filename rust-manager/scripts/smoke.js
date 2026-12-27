@@ -17,7 +17,7 @@
       report.overview=document.getElementById('view').innerText.slice(0,120);
       report.memory=state.memoryOverview?.counts?.messages;
       const panel=document.createElement('div');
-      panel.innerHTML=bridgeDiagnostics({nativeDispatch:true,nativeCore:'4.8.0',nativePrepareP95:12,adapterRunning:false,lastNativeReply:{total:89,gateway:4,memory:2},feedSaveFailures:1});
+      panel.innerHTML=bridgeDiagnostics({nativeDispatch:true,nativeCore:'4.9.0',nativePrepareP95:12,adapterRunning:false,lastNativeReply:{total:89,gateway:4,memory:2},feedSaveFailures:1});
       if(!panel.textContent.includes('89 ms')||!panel.textContent.includes('已释放')||!panel.textContent.includes('保存失败')||bridgeDiagnostics(null)) throw Error('桥接运行指标渲染失败');
       report.bridgePanel=true;
       if(sessionStorage.getItem('reopened')||localStorage.getItem('reopened')){

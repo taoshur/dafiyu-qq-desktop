@@ -467,11 +467,10 @@ pub(crate) fn search_rows(
 ) -> Result<Vec<V>> {
     use rusqlite::{params_from_iter, types::Value};
     let scope = if conv.starts_with("private:") {
-        "visibility IN ('private','group','global')"
+        "((scope='global' AND visibility='global') OR (scope=? AND visibility IN ('private','group','global')))"
     } else {
-        "visibility IN ('group','global')"
+        "visibility IN ('group','global') AND (scope='global' OR scope=?)"
     };
-    let scope = format!("{scope} AND (scope='global' OR scope=?)");
     let active = format!("status='active' AND {scope}");
     let visible = format!("retracted_at IS NULL AND {scope}");
     let limit = i64::from(limit.clamp(1, 4096));

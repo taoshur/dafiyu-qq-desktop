@@ -401,7 +401,7 @@ async function requestOnce(url, addresses, limit, binary = false, extraHeaders =
     if (remaining <= 250) break;
     const budget = list.length === 1
       ? totalBudget
-      : Math.min(binary === 'audio' ? 25000 : ATTEMPT_TIMEOUT_MS, remaining);
+      : Math.min(binary === 'audio' ? 25000 : binary === 'face' ? 1200 : ATTEMPT_TIMEOUT_MS, remaining);
     const outcome = await attemptOnce(url, list[i], limit, binary, budget, extraHeaders);
     if (outcome.ok) return outcome.result;
     lastError = outcome.error;
@@ -458,7 +458,8 @@ export function looksLikeImageBuffer(buf) {
  * 所以直接当图片校验必然失败。这里做一个最小 ZIP 读取：只认第一个图片条目，
  * 支持 stored(0) 和 deflate(8)，返回图片 Buffer；不是 zip 或里面没有图片就返回 null。
  */
-export function unzipSingleImage(buf) {
+export function unzipSingleImage(buf, maxBytes = 2 * 1024 * 1024) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) return null;
   if (!buf || buf.length < 30) return null;
   if (!(buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 3 || buf[2] === 5) && (buf[3] === 4 || buf[3] === 6))) return null;
   let eocd = -1;
@@ -473,6 +474,7 @@ export function unzipSingleImage(buf) {
     if (buf.readUInt32LE(off) !== 0x02014b50) return null;
     const method = buf.readUInt16LE(off + 10);
     const compSize = buf.readUInt32LE(off + 20);
+    const size = buf.readUInt32LE(off + 24);
     const nameLen = buf.readUInt16LE(off + 28);
     const extraLen = buf.readUInt16LE(off + 30);
     const commentLen = buf.readUInt16LE(off + 32);
@@ -484,30 +486,53 @@ export function unzipSingleImage(buf) {
     const lNameLen = buf.readUInt16LE(localOff + 26);
     const lExtraLen = buf.readUInt16LE(localOff + 28);
     const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    if (size > maxBytes || dataStart + compSize > buf.length) return null;
     const data = buf.subarray(dataStart, dataStart + compSize);
-    if (method === 0) return data;
+    if (method === 0) return data.length === size ? data : null;
     if (method === 8) {
-      try { return zlib.inflateRawSync(data); } catch { return null; }
+      try {
+        const image = zlib.inflateRawSync(data, { maxOutputLength: maxBytes });
+        return image.length === size ? image : null;
+      } catch { return null; }
     }
     return null;
   }
   return null;
 }
 
+function isSystemFace(url) {
+  return url.origin === 'https://wa.qq.com' &&
+    /^\/qgif-web-permanent\/sysemoji\/v1\/singleres\/\d+_base_\d+\.zip$/.test(url.pathname);
+}
+
 async function fetchBinary(urlString, maxBytes, options, kind) {
   validateLimit(maxBytes, 'maxBytes');
   const MAX_REDIRECTS = 5;
-  let { url, addresses } = await validateFetchUrl(urlString, options);
+  // A missing face can fall back to its label. Share a short deadline across DNS,
+  // redirects and retries so a small emoji cannot hold up the entire turn.
+  const face = kind === 'face';
+  const end = Date.now() + Math.min(4500, Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 4500);
+  const remaining = () => {
+    const ms = end - Date.now();
+    if (ms <= 0) throw new Error('系统表情下载超时');
+    return ms;
+  };
+  const validate = raw => {
+    if (!face) return validateFetchUrl(raw, options);
+    const ms = remaining();
+    return withTimeout(validateFetchUrl(raw, options), ms, '系统表情解析');
+  };
+  let { url, addresses } = await validate(urlString);
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     const headers = kind === 'audio'
       ? sanitizeExtraHeaders({ accept: options.accept, 'user-agent': options.userAgent,
         range: options.fullRange ? 'bytes=0-' : undefined, referer: options.referer })
       : buildRequestHeaders(url, options.headers);
-    const result = await requestOnce(url, addresses, maxBytes, kind, headers, options.timeoutMs);
+    const result = await requestOnce(url, addresses, maxBytes, kind, headers, face ? remaining() : options.timeoutMs);
     if ([301, 302, 303, 307, 308].includes(result.statusCode)) {
       if (!result.redirect) throw new Error(`重定向缺少 Location: ${result.statusCode}`);
       const next = new URL(result.redirect, url).toString();
-      ({ url, addresses } = await validateFetchUrl(next, options));
+      ({ url, addresses } = await validate(next));
       continue;
     }
     if (result.statusCode < 200 || result.statusCode >= 300) {
@@ -521,6 +546,13 @@ async function fetchBinary(urlString, maxBytes, options, kind) {
     if (kind === 'audio' && result.statusCode === 206 &&
         result.contentRange !== `bytes 0-${result.buffer.length - 1}/${result.buffer.length}`) {
       throw new Error('音源只返回了部分字节');
+    }
+    if (face && isSystemFace(url) && !looksLikeImageBuffer(result.buffer)) {
+      const image = unzipSingleImage(result.buffer, Math.min(maxBytes, 2 * 1024 * 1024));
+      if (looksLikeImageBuffer(image)) {
+        result.buffer = image;
+        result.contentType = { 137: 'image/png', 255: 'image/jpeg', 71: 'image/gif', 82: 'image/webp' }[image[0]];
+      }
     }
     if (kind !== 'audio' && !looksLikeImageBuffer(result.buffer)) {
       const error = new Error(`抓取内容不是有效图片（PNG/JPEG/GIF/WebP）`);
@@ -536,6 +568,10 @@ async function fetchBinary(urlString, maxBytes, options, kind) {
 
 /** 抓取图片字节并验证图片签名。 */
 export function safeFetchBuffer(urlString, maxBytes = 8 * 1024 * 1024, options = {}) {
+  const url = URL.parse(urlString);
+  if (url && isSystemFace(url)) {
+    return fetchBinary(url.href, maxBytes, { ...options, httpsOnly: true }, 'face');
+  }
   return fetchBinary(urlString, maxBytes, options, true);
 }
 

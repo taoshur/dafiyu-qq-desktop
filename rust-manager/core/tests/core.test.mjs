@@ -36,7 +36,7 @@ test('entrypoint imports resolve, no bridge or MCP startup',async()=>{
  }
 });
 test('ACL and bounded conversation deduplication',()=>{
- assert.equal(core.coreVersion(),'4.8.0');
+ assert.equal(core.coreVersion(),'4.9.0');
  assert.equal(core.allowed('1',['1'],['1'],true),false);
  assert.equal(core.allowed('1',[],[],false),false);
  const d=new core.Dedup();
@@ -544,4 +544,23 @@ test('image metadata uses encoded dimensions without decoding the payload',()=>{
  const oversized=Buffer.from(png);oversized.writeUInt32BE(1000000,16);
  assert.ok(core.imageDimensions(oversized).width*600>64000000);
  assert.equal(core.imageDimensions(Buffer.from('not an image')),null);
+});
+
+test('private recall excludes superseded values, other sessions and nonpublic global rows', t=>{
+  const file=path.join(temporary(t),'test.db'),db=data.openMemoryDb(file);
+  try{
+    const add=db.prepare("INSERT INTO facts(subject_qq,attr,value,scope,visibility,status,created_at,updated_at) VALUES('123456','偏好',?,?,?,?,1,1)");
+    add.run('当前事实','private:123456','private','active');
+    add.run('其他会话','private:777777','private','active');
+    add.run('群内信息','group:7','group','active');
+    add.run('旧事实','private:123456','private','superseded');
+    add.run('已撤回','private:123456','private','retracted');
+    add.run('未公开','global','private','active');
+    add.run('公开事实','global','global','active');
+    add.run('群内全局','global','group','active');
+    const search=key=>JSON.parse(core.search(file,key,['123456'],'偏好',40,Date.now())).map(x=>x.row.value).sort();
+    assert.deepEqual(search('private:123456'),['当前事实','公开事实'].sort());
+    assert.deepEqual(search('private:777777'),['其他会话','公开事实'].sort());
+    assert.deepEqual(search('group:7'),['群内信息','群内全局','公开事实'].sort());
+  }finally{db.close()}
 });

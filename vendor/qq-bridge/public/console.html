@@ -2356,7 +2356,7 @@ button:active:not(:disabled) {
         <div class="metric"><span>缓存命中率</span><strong id="metricUsageHitRate">—</strong><small id="metricUsageHitHint">命中输入 ÷ 总输入</small></div>
         <div class="metric"><span>平均每轮</span><strong id="metricUsagePerTurn">—</strong><small id="metricUsagePerTurnHint">按已归属回合</small></div>
       </div>
-      <div class="meta" id="metricUsageChannelHint">读取通道用量…</div>
+      <div class="meta" id="metricUsageChannelHint" style="white-space:pre-line;line-height:1.9">读取通道用量…</div>
       <div class="row usage-controls">
         <button id="usageRefresh" class="small">刷新</button>
         <button id="usageClear" class="small danger">清空账本</button>
@@ -4610,6 +4610,40 @@ function renderUsagePrices(pt) {
   box.innerHTML = html;
 }
 
+function usageBreakdown(report, sym) {
+  const rows = report.conversations || [];
+  const t = report.totals || {};
+  const labels = [['agent','智能体'],['fast-reply','快速回复'],['fast-summary','摘要（含合并整理）'],['fast-digest','单独整理']];
+  const describe = (totals) => {
+    const channels = totals.byChannel || {};
+    const cost = Number(totals.cost) || 0;
+    const entries = labels.map(([key, name]) => [name, channels[key] || {}]);
+    const other = Object.entries(channels).filter(([key]) => !labels.some(([id]) => id === key));
+    if (other.length) entries.push(['其他',other.reduce((a,[,r])=>({
+      cost:a.cost+(Number(r.cost)||0),totalTokens:a.totalTokens+(Number(r.totalTokens)||0)
+    }),{cost:0,totalTokens:0})]);
+    return entries.filter(([,r]) => r.cost || r.totalTokens).map(([name,r]) =>
+      name+' '+usageMoney(r.cost,sym)+(cost>0?' ('+usagePct((Number(r.cost)||0)/cost)+')':'')+
+        ' · '+usageNum(r.totalTokens)+' token').join(' ｜ ') || '暂无用量';
+  };
+  const priv = rows.filter(c => String(c.key).startsWith('private:'));
+  const lines = ['全局估算　'+describe(t)];
+  if (priv.length) {
+    const subtotal = {cost:0,byChannel:Object.create(null)};
+    for (const c of priv) {
+      subtotal.cost += Number(c.cost)||0;
+      for (const [key,r] of Object.entries(c.byChannel || {})) {
+        const v = subtotal.byChannel[key] ||= {cost:0,totalTokens:0};
+        v.cost += Number(r.cost)||0;
+        v.totalTokens += Number(r.totalTokens)||0;
+      }
+    }
+    const suffix = Number(t.conversations)>rows.length?'，仅统计本页':'';
+    lines.push('私聊估算（'+priv.length+' 个会话'+suffix+'）　'+describe(subtotal));
+  }
+  return lines.join('\n');
+}
+
 async function refreshUsage() {
   const msg = document.getElementById('usageMsg');
   try {
@@ -4620,14 +4654,7 @@ async function refreshUsage() {
     document.getElementById('metricUsageCost').textContent = usageMoney(t.cost, sym);
     document.getElementById('metricUsageCostHint').textContent =
       `高峰 ${usageMoney(t.byTier?.peak, sym)} ｜ 空闲 ${usageMoney(t.byTier?.off, sym)}`;
-    const channels = t.byChannel || {};
-    const fast = Object.entries(channels).filter(([channel]) => channel.startsWith('fast-'))
-      .reduce((sum, [, row]) => ({
-        cost: sum.cost + (Number(row.cost) || 0),
-        totalTokens: sum.totalTokens + (Number(row.totalTokens) || 0)
-      }), { cost: 0, totalTokens: 0 });
-    document.getElementById('metricUsageChannelHint').textContent =
-      `智能体 ${usageMoney(channels.agent?.cost, sym)} / ${usageNum(channels.agent?.totalTokens)} token ｜ 快通道 ${usageMoney(fast.cost, sym)} / ${usageNum(fast.totalTokens)} token`;
+    document.getElementById('metricUsageChannelHint').textContent = usageBreakdown(r, sym);
     document.getElementById('metricUsageTokens').textContent = usageNum(t.totalTokens);
     document.getElementById('metricUsageTokensHint').textContent =
       `输入 ${usageNum(t.inputTokens)} ｜ 输出 ${usageNum(b.output)}`;

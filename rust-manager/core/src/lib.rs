@@ -6,6 +6,8 @@ use std::{
     sync::Mutex,
     time::Duration,
 };
+#[allow(dead_code)]
+mod dialog;
 mod shared;
 mod bindings;
 mod approval;

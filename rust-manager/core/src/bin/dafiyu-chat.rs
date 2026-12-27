@@ -8,6 +8,8 @@ mod bridge_abi;
 mod memory;
 #[path = "../outbox.rs"]
 mod outbox;
+#[path = "../dialog.rs"]
+mod dialog;
 #[path = "../shared.rs"]
 mod shared;
 #[path = "engine/supervisor.rs"]

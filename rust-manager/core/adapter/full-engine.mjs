@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 // The user's files, module resolution for tools and the compatibility launch are untouched.
 import {registerHooks,createRequire} from 'node:module';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {readFileSync,realpathSync} from 'node:fs';
+import {existsSync,readFileSync,realpathSync} from 'node:fs';
 import {adapt,connect} from './resident.mjs';
 import {join} from 'node:path';
 const here=fileURLToPath(new URL('.',import.meta.url));
@@ -26,6 +26,11 @@ const previousEntries=new Set([
   '43bee0ef15f259b86d1de966a43f4fff804e2c06b1960e88416ee5a9aa4789a8',
   'e2609c827bd063bf2ba8f1f867993f97dbf5c99a7ecd064c1e78a2a899fe1004'
 ]);
+// These legacy fetchers reject QQ's ZIP before the face handler can decode it.
+const legacyFaceFetchers=new Set([
+ 'f4b994565087034c092ae08796455be5c04a41ac98852ac9ce1b97eb9b41395b',
+ 'd5fe68552007253b7d51d8ecab9b4d628179409d1b5a2218b90338ae09f3367f',
+]);
 export function assemble(root){
  const original=read(stock,bridge);
  let source=read(root,bridge);
@@ -35,7 +40,7 @@ export function assemble(root){
  const addon=join(stock,'src/dafiyu-core.node');
  const binding=read(stock,native);
  const local=read(root,native);
- check(local===binding||['4.1.0','4.2.0','4.3.0','4.4.0','4.5.0','4.6.0','4.7.0'].some(v=>local===binding.replace("core.coreVersion() !== '4.8.0'","core.coreVersion() !== '"+v+"'")),'bindings');
+ check(local===binding||['4.1.0','4.2.0','4.3.0','4.4.0','4.5.0','4.6.0','4.7.0','4.8.0'].some(v=>local===binding.replace("core.coreVersion() !== '4.9.0'","core.coreVersion() !== '"+v+"'")),'bindings');
  check(read(root,'scripts/start-bridge.mjs')===read(stock,'scripts/start-bridge.mjs'),'launcher');
  // Never discard a user's edits to a function that will be replaced.
  for(const [a,b] of [
@@ -102,13 +107,29 @@ export function assemble(root){
  replace('  const fastQueue = fastCore?.ReplyQueue ? new fastCore.ReplyQueue() : null;','');
  replace('      admitted = true;','');
  replace('  let fastTicket = 0;','');
- block('      const relationLine =','      const modelStart =','      const memoryText = memoryTextForPrompt(key, st);\n','  async function runFastReply(');
+ for(const obj of ['val','st']){
+   const marker='turnsSinceSummary: Number('+obj+'.turnsSinceSummary) || 0,';
+   if(source.includes(marker)) replace(marker,marker+'\n          dialogWork: '+obj+'.dialogWork ?? null,');
+ }
+ replace('const history = fastCore?.fastHistory &&','const history = isPrivate && Number.isSafeInteger(inbound.seq) ? "" : fastCore?.fastHistory &&');
+replace('st.summary = text.slice(0, maxChars);','st.summary = text.slice(0, maxChars); st.dialogWork = null;');
+replace('m.recalled = true;', 'm.recalled = true; st.dialogWork = null;');
+replace("String(roleRawContent() || '').slice(0, Number(conf.roleChars) || 4000)", "String(roleRawContent() || '').slice(0, isPrivate && Number.isSafeInteger(inbound.seq) ? 65536 : Number(conf.roleChars) || 4000)");
+block('      const relationLine =','      const modelStart =','      const memoryText = memoryTextForPrompt(key, st);\n','  async function runFastReply(');
  block('      const body = JSON.stringify({','      let traceModel, resp;',`      const params = {
-        model:conf.model||'deepseek-chat',stream:!!streaming,role:roleName||'',card:roleCard,owner:isOwner,
+        model:conf.model||'deepseek-chat',stream:!!streaming,role:roleName||'',card:roleCard,owner:isOwner,private:isPrivate,
         memory:memoryText?memoryText.slice(0,Number(conf.memoryChars)||800):'',
         summary:st.summary?String(st.summary).slice(0,400):'',
         history,text,sender:event?.sender?.card||event?.sender?.nickname||'群友'
       };
+      if(isPrivate && Number.isSafeInteger(inbound.seq)) {
+        const recentMessages=(st.recentMessages||[]).slice(-60).map(({seq,isSelf,text,plain,recalled,time})=>({seq,isSelf:!!isSelf,text,plain,recalled:!!recalled,time}));
+        const limits={historyCount:conf.historyCount,roleChars:conf.roleChars,memoryChars:conf.memoryChars};
+        Object.assign(params,core.privateContext({state:{recentMessages,summary:st.summary,dialogWork:st.dialogWork,
+            memberImpressions:{'私聊':{traits:st.memberImpressions?.['私聊']?.traits||[]}}},
+          limits,text,key,account:String(event?.self_id||selfUserId||''),seq:inbound.seq,now:Date.now(),
+          owner:isOwner,card:roleCard,memory:String(memoryText||'').split('【对群友的印象】')[0]}));
+      }
       const body = native ? undefined : engine.completionBody(params);
 `,'  async function runFastReply(');
  replace('          traceModel=await request.request(baseUrl,conf.apiKey,body,deadline);',
@@ -395,7 +416,18 @@ async function segmentsToText(segments,options={}){
  if(process.env.DAFIYU_TASK_ID||process.env.DAFIYU_CHECK_RESIDENT)source=adapt(source);
  // Serve the console paired with the running engine even for an older data directory.
  if(prior)replace("from './space-tools.js'",'from '+JSON.stringify(pathToFileURL(join(stock,'src/space-tools.js')).href));
- if(prior)replace("path.join(ROOT, 'public', 'console.html')",JSON.stringify(join(stock,'public/console.html')));
+ const oldConsole = existsSync(join(root,'public/console.html')) &&
+    createHash('sha256').update(read(root,'public/console.html')).digest('hex')==='7a81eebab17969440b14e2fa8ea6bddd30532a547c44270fb71b52d8379bb97c';
+if(prior || oldConsole)replace("path.join(ROOT, 'public', 'console.html')",JSON.stringify(join(stock,'public/console.html')));
+ // Keep local media customizations and every other downloader unchanged.
+ const helper='src/safe-fetch.js';
+ const faceBlock=stockSection('  async function fetchFaceMedia(media) {','  async function resolveMediaList(mediaList) {');
+ if(source.includes(faceBlock) && existsSync(join(root,helper)) &&
+    legacyFaceFetchers.has(createHash('sha256').update(read(root,helper)).digest('hex'))){
+   const loader=JSON.stringify(pathToFileURL(join(stock,helper)).href);
+   replace(faceBlock,faceBlock.replace('await safeFetchBuffer(String(face.url)',
+     'await (await import('+loader+')).safeFetchBuffer(String(face.url)'));
+ }
  const target=realpathSync(join(root,bridge));
  const bound=realpathSync(join(root,native));
  const nativeSource=binding.replace("fileURLToPath(new URL('./dafiyu-core.node', import.meta.url))",()=>JSON.stringify(addon));
@@ -463,7 +495,7 @@ function install(){
  process.env.TOKIO_WORKER_THREADS ??= '2';
  const sources=assemble(process.cwd());
  const core=createRequire(import.meta.url)(join(stock,'src/dafiyu-core.node'));
- check(core.Completion?.prototype.chat && core.FullEngine && core.PromptQueue && core.renderOnebot && core.wakePacket && core.coverDirected && core.coreVersion()==='4.8.0','native ABI');
+ check(core.privateContext && core.Completion?.prototype.chat && core.FullEngine && core.PromptQueue && core.renderOnebot && core.wakePacket && core.coverDirected && core.coreVersion()==='4.9.0','native ABI');
  if(process.env.DAFIYU_TASK_ID||process.env.DAFIYU_CHECK_RESIDENT)check(core.dshRequest&&core.dshResponse,'DSH bindings');
  if(process.env.DAFIYU_TASK_ID)connect();
  registerHooks({load(url,context,next){

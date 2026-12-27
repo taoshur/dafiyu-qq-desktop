@@ -75,6 +75,17 @@
       "maxCharsPrivate": 160,
       "maxChars": 120
     },
+    "summary": {
+      "enabled": true,
+      "everyTurnsPrivate": 5,
+      "everyTurns": 20,
+      "maxInputMessages": 40,
+      "maxChars": 800
+    },
+    "memoryDigest": {
+      "enabled": true,
+      "everyTurns": 10
+    },
     "enabled": true,
     "autoReplyCheckMs": 30000,
     "agentPreset": "qq-chat-v2",

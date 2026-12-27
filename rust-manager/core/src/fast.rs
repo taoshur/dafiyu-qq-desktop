@@ -3,7 +3,26 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 #[napi]
-pub fn fast_eligible(text:String,limit:f64)->bool{crate::shared::fast_eligible(text,limit)}
+pub fn fast_eligible(text: String, limit: f64) -> bool {
+    crate::shared::fast_eligible(text, limit)
+}
+#[napi]
+pub fn private_context(input: V) -> V {
+    let text = |k: &str| input[k].as_str().unwrap_or_default();
+    crate::dialog::prepare(crate::dialog::Input {
+        st: &input["state"],
+        fast: &input["limits"],
+        text: text("text"),
+        seq: crate::dialog::sequence(&input["seq"]).unwrap_or_default(),
+        now: crate::memory::safe_integer(&input["now"]).unwrap_or_default(),
+        owner: input["owner"] == true,
+        card: text("card"),
+        memory: text("memory"),
+        me: text("account"),
+        key: text("key"),
+    })
+}
+
 // Bounded samples only. No message, credential, or conversation identifiers.
 #[napi]
 pub struct FastMetrics(Mutex<VecDeque<[u32; 9]>>);

@@ -4,9 +4,9 @@
 
 在 Windows 上，你可以用同一个窗口管理 **SnowLuma、QQ Bridge 和 DeepSeek Harness（DSH）**，检查 QQ 连接、查看长期记忆、翻阅日记和配置点歌翻唱。
 
-**[下载 v4.8.0 标准完整版 · Windows x64](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.8.0/Dafiyu-Rust-Setup.exe)**　[发布页与校验文件](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v4.8.0)　[版本说明](docs/RELEASE-4.8.0.md)　[配置文件清单](docs/CONFIG-INVENTORY.md)　[翻唱配置](engines/singing/README.md)
+**[下载 v4.9.0 标准完整版 · Windows x64](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.9.0/Dafiyu-Rust-Setup.exe)**　[发布页与校验文件](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v4.9.0)　[版本说明](docs/RELEASE-4.9.0.md)　[配置文件清单](docs/CONFIG-INVENTORY.md)　[翻唱配置](engines/singing/README.md)
 
-[Rust 重构与 4.8.0 变化](#changes) · [安装包内容](#download) · [接入已有机器人](#existing) · [全新安装](#fresh) · [功能详解](#features) · [常见问题](#faq) · [项目架构](#architecture) · [开发与构建](#build)
+[Rust 重构与 4.9.0 变化](#changes) · [安装包内容](#download) · [接入已有机器人](#existing) · [全新安装](#fresh) · [功能详解](#features) · [常见问题](#faq) · [项目架构](#architecture) · [开发与构建](#build)
 
 <a id="changes"></a>
 
@@ -14,9 +14,18 @@
 
 **桌面管理器**的窗口、托盘、服务进程检测、SQLite 记忆查询和数据备份都由 Rust 处理。原有页面通过系统 WebView2 显示。在节能和均衡模式下，关闭主窗口后可以释放窗口占用的内存，托盘和已启动的服务继续运行。
 
-### 4.8.0 标准完整版
+### 4.9.0 标准完整版 · 私聊上下文和记忆
 
-从 4.6 升级的用户可以直接安装 4.8，包内已包含 4.7 的改动。桌面管理器和常驻消息桥接都由 Rust 驱动。已有机器人继续使用原配置，数据迁移独立于消息引擎。
+**4.6、4.7 和 4.8 用户可以直接安装 4.9。** 先备份配置、角色和数据，停止托管服务并退出托盘中的管理器。已有机器人沿用原配置，无需重选引擎或重新导入记忆。[查看升级步骤](#setup)
+
+- **私聊能接着上次的话题聊。** Rust 快通道收到「在吗」这类问候时最多带 3 条近聊，不带摘要和长期记忆。收到「刚才说的第二个呢」这类追问时最多回看 22 条。问起旧事时，优先检索相关人物、日期和偏好。当前来信单独放在末尾，已撤回的近聊不再选入。
+- **整理摘要时少重复处理历史。** 常驻 Rust 桥接记录当前话题、待跟进事项和当时的情绪，按账号和私聊会话隔离，工作记忆有效期 24 小时。下一次整理优先处理新增消息。摘要和人物印象同时到期时共用一次模型请求。
+- **减少普通聊天误触发工具。** 「我有点想念你」「今天看了动画」可以走快通道。明确的朗读、画图和点歌请求仍交给相应工具。QQ 系统表情资源加载失败时保留文字说明。
+- **分开看每个通道的花费。** 在「服务 → 服务网页 → QQ Bridge 控制台」打开用量页，查看智能体、快速回复、摘要和单独整理的 token 用量与估算费用。追问和情绪交流可能需要更多上下文，实际扣费以模型服务商账单为准。
+
+原角色卡可以继续使用。可选角色片段、私聊窗口上限和整理周期见[配置清单](docs/CONFIG-INVENTORY.md#context-490)。
+
+### 同包提供的 4.8 改进
 
 - **旧项目迁移**　自动迁移暂停后，先正常停止旧桥接，再从总览重试。设置页可以核对角色、消息、记忆、关系和日记等数据的迁移数量。
 - **服务控制**　服务页区分等待登录、连接中、忙碌和恢复中。点「停止托管服务」会依次核对并停止本管理器启动的实例。正在处理消息或无法确认是否空闲时会请求确认。
@@ -164,18 +173,18 @@ Windows x64 版本在完整桥接之外新增独立 Rust 文字引擎。默认�
 
 <a id="download"></a>
 
-## 下载 4.8.0 安装包
+## 下载 4.9.0 安装包
 
 | 文件 | 用途 |
 | --- | --- |
-| [Dafiyu-Rust-Setup.exe](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.8.0/Dafiyu-Rust-Setup.exe) | Windows x64 标准完整版，104,271,841 字节，约 99.44 MiB。普通用户下载这一项。 |
-| [SHA256SUMS.txt](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.8.0/SHA256SUMS.txt) | 核对安装包是否完整。 |
-| [Source code](https://github.com/taoshur/dafiyu-qq-desktop/tree/v4.8.0) | 对应版本的项目源码。第三方运行包和构建依赖需按[构建说明](docs/WINDOWS-BUILD.md)另行准备。 |
+| [Dafiyu-Rust-Setup.exe](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.9.0/Dafiyu-Rust-Setup.exe) | Windows x64 标准完整版，104,301,547 字节，约 99.47 MiB。普通用户下载这一项。 |
+| [SHA256SUMS.txt](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.9.0/SHA256SUMS.txt) | 核对安装包是否完整。 |
+| [Source code](https://github.com/taoshur/dafiyu-qq-desktop/tree/v4.9.0) | 对应版本的项目源码。第三方运行包和构建依赖需按[构建说明](docs/WINDOWS-BUILD.md)另行准备。 |
 
 安装包尚未签名，Windows 可能提示未知发布者。在下载目录打开 PowerShell，运行 `Get-FileHash .\Dafiyu-Rust-Setup.exe -Algorithm SHA256`，核对结果与下方或发布页清单是否一致。
 
 ```text
-75CE8BEB4D4EC343DEDF733232DF3CA774D4DACE034BDC20A27C4CD6F799DE35
+C62908EAB1F3E14229879E5784BDDE8DB906AC639D81B9EE01EBFA1A9FE5C2FF
 ```
 
 ### 安装包里有什么
@@ -197,7 +206,7 @@ Windows x64 版本在完整桥接之外新增独立 Rust 文字引擎。默认�
 
 **覆盖安装前**，先在服务页停止桥接和托管服务，退出托盘中的管理器。备份配置、角色和记忆库。使用自定义记忆路径时，请单独备份该数据库。安装器支持选择安装位置，管理器目录应与 QQ Bridge、SnowLuma 的数据目录分开。
 
-- **从 1.x 迁移**　另选管理器目录，停用旧桥接的自动拉起任务。4.8.0 首次正常启动会检查已保存的路径和版本。符合条件时，先复制并校验，再切换到新项目。请核对记忆数量和近期会话，保留原项目供回退。[查看迁移条件和设置位置](docs/CONFIG-INVENTORY.md#migration-480)。
+- **从 1.x 迁移**　另选管理器目录，停用旧桥接的自动拉起任务。4.9.0 首次正常启动会检查已保存的路径和版本。符合条件时，先复制并校验，再切换到新项目。请核对记忆数量和近期会话，保留原项目供回退。[查看迁移条件和设置位置](docs/CONFIG-INVENTORY.md#migration-490)。
 - **已有 Rust 管理器**　建议沿用原管理器安装目录。已有独立桥接仍保留原代码和配置。想使用随包桥接时，可在设置中检查「数据与设置迁移」是否可用。
 - **没有自动识别到项目**　打开安装与迁移向导，按下表操作。SnowLuma 和 QQ Bridge 可以在不同盘。
 
@@ -336,7 +345,7 @@ QQ Bridge 可向 DSH 提供 QQ 会话、日记、QQ 空间、安卓模拟器、�
 
 **只备份 memory.db 就够了吗？**
 
-记忆库不包含日记、角色、登录数据和模型。常规备份使用 SQLite 一致性快照并生成校验清单。在 4.8 的备份页面，按清单核对自定义记忆库和独立成长库，并用副本演练恢复。使用旧版时建议另外备份这两项。运行中的数据库可能还有尚未合入主文件的 WAL 数据，避免直接复制单个 `.db` 文件作为完整备份。
+记忆库不包含日记、角色、登录数据和模型。常规备份使用 SQLite 一致性快照并生成校验清单。在「数据备份」页面，按清单核对自定义记忆库和独立成长库，并用副本演练恢复。使用旧版时建议另外备份这两项。运行中的数据库可能还有尚未合入主文件的 WAL 数据，避免直接复制单个 `.db` 文件作为完整备份。
 
 ## 配置文件清单（Agent 修改指南）
 
