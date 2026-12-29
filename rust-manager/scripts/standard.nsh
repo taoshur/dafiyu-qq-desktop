@@ -16,6 +16,7 @@
 stdWebFailed:
   MessageBox MB_OK|MB_ICONEXCLAMATION "WebView2 安装未完成。请在打开管理器前运行安装目录下的 resources\offline\MicrosoftEdgeWebview2Setup.exe。" /SD IDOK
 stdDsh:
+!ifndef HARNESS
   DetailPrint "正在检测 DeepSeek Harness…"
   nsExec::ExecToLog '"$INSTDIR\resources\SnowLuma\node.exe" "$INSTDIR\resources\offline\dsh-setup.cjs" detect'
   Pop $0
@@ -34,4 +35,5 @@ stdDsh:
 stdDshFailed:
   MessageBox MB_YESNO|MB_ICONEXCLAMATION "DeepSeek Harness 下载、签名验证或安装未完成。是否打开官网下载页？" /SD IDNO IDNO stdReady
   ExecShell "open" "https://deepseek.com/harness/"
+!endif
 stdReady:

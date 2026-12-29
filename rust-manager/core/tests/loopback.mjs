@@ -6,7 +6,7 @@ import path from 'node:path';
 import {once} from 'node:events';
 import {spawn,execFile,execFileSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {WebSocketServer} from 'ws';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -28,6 +28,7 @@ const matrix=process.env.DF_MATRIX==='1';
 const resident=process.env.DF_RESIDENT==='1';
 const full=resident||process.env.DF_FULL==='1';
 const chatTest=process.env.DF_TEST_FAST==='1';
+const harness=process.env.DF_HARNESS==='1';
 const policy=process.env.DF_TEST_POLICY||'eco';
 const official46=process.env.DF_BASELINE46==='1';
 const baseline=process.env.DF_BASELINE41==='1';
@@ -47,6 +48,15 @@ let polls=0,commentPages=0;
 const stickers=direct&&!matrix&&process.env.DF_STICKERS==='1';
 const stickerOut=[];
 const edge=direct&&!matrix&&process.env.DF_EDGE==="1";
+const diaryRun=direct&&process.env.DF_DIARY==='1';
+const faceRun=direct&&process.env.DF_FACE==='1';
+const socialRun=direct&&process.env.DF_SOCIAL||'';
+const socialWrites=[];
+const pokeRun=direct&&process.env.DF_POKE==='1';
+const fixedPoke=pokeRun&&process.env.DF_FIXED==='1';
+const rotatePoke=pokeRun&&process.env.DF_ROTATE==='1';
+const failedPoke=pokeRun&&process.env.DF_POKE_FAIL==='1';
+let reflexes=0;
 const notes=direct&&!matrix&&process.env.DF_NOTES==='1';
 const timed=resident&&!matrix&&process.env.DF_TIMED==='1';
 async function endpoint(){
@@ -56,14 +66,15 @@ async function endpoint(){
    let body='';req.setEncoding('utf8');
    for await(const part of req)body+=part;
    const {rpcId}=JSON.parse(body);
-   if(matrix||edge) rpc.push(JSON.parse(body));
+   if(matrix||edge||pokeRun||socialRun) rpc.push(JSON.parse(body));
    res.writeHead(200,{'content-type':'application/json'});
-   res.end(JSON.stringify({type:'server-response',rpcId,result:{ok:true,value:{namespaces:[],presets:matrix||edge?[{id:'qq-chat-v2'}]:[],workspace:{workspaceId:'fixture-workspace'},sessionId:'fixture-session'}}}));
+    res.end(JSON.stringify({type:'server-response',rpcId,result:{ok:true,value:{namespaces:[],presets:matrix||edge||pokeRun||socialRun?[{id:'qq-chat-v2'}]:[],workspace:{workspaceId:'fixture-workspace'},sessionId:'fixture-session'}}}));
    return;
  }
  if(watch&&req.url==='/get_qzone_feeds'){
    assert.equal(req.headers.authorization,'Bearer test');
    polls++;
+   if(polls===1){res.writeHead(503);res.end();return}
    const feeds=[{key:'baseline',uin:66666,html:'text'},{key:'advertisement-1',uin:88888}];
    res.writeHead(200,{'content-type':'application/json'});
    res.end(JSON.stringify({status:'ok',retcode:0,data:{feeds}}));return;
@@ -93,12 +104,17 @@ async function endpoint(){
    assert.equal(JSON.parse(payload).stream,true);
    if(matrix||direct)requests.push(JSON.parse(payload));
    modelCalls++;
+   if(failedPoke&&modelCalls===4){res.writeHead(503);res.end('offline');return}
+   if(pokeRun&&modelCalls===5)await delay(3500);
    if(edge&&modelCalls===4)await delay(400);
    if(edge&&modelCalls===6){res.writeHead(503);res.end('offline');return}
    if(matrix && modelCalls===4) await delay(300);
    if(matrix && modelCalls===5){ res.writeHead(503);res.end('fixture unavailable');return; }
    res.writeHead(200,{'content-type':'text/event-stream'});
    for(const content of ['收到第',modelCalls+'条'])res.write('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n');
+   if(process.env.DF_USAGE==='1'&&modelCalls===1){
+     res.write('data: '+JSON.stringify({choices:[],usage:{prompt_tokens:422,completion_tokens:15,prompt_cache_hit_tokens:0}})+'\n\n');
+   }
    res.end('data: [DONE]\n\n');
    return;
  }
@@ -119,6 +135,8 @@ try{
  gateway.w.on('connection',s=>{
  s.on('message',raw=>{
  const q=JSON.parse(raw);if(q.action==='get_login_info')hits++;
+ if(socialRun&&['set_qq_profile','send_qzone_msg'].includes(q.action))socialWrites.push(q.action);
+ if(pokeRun&&q.action==='send_poke')reflexes++;
  if(stickers&&q.action==='fetch_custom_face_detail'){
    return s.send(JSON.stringify({echo:q.echo,retcode:0,status:'ok',data:[{emoji_id:'face1',url:'https://invalid.invalid/img.png',desc:'fixture'}]}));
  }
@@ -141,16 +159,19 @@ try{
  for(const f of ['scripts','src','package.json','roles','public','node_modules']){
    // Older projects have no space-tools.js. Resolve it from the paired bundle only.
    fs.cpSync(path.join(source,f),path.join(cwd,f),{recursive:true,
-     filter:file=>!(full && process.env.DF_PREVIOUS_FIXTURE && process.env.DF_FROM48!=='1' && file===path.join(source,'src/space-tools.js'))});
+     filter:file=>!(full && process.env.DF_PREVIOUS_FIXTURE && process.env.DF_FROM48!=='1' && process.env.DF_FROM49!=='1' && file===path.join(source,'src/space-tools.js'))});
  }
  if(full && process.env.DF_PREVIOUS_FIXTURE) {
    // Only copy released code into the synthetic fixture, never config or state.
    for(const name of ['src/bridge.js','src/native.js','public/console.html']){
      fs.copyFileSync(path.join(process.env.DF_PREVIOUS_FIXTURE,'resources/qq-bridge',name),path.join(cwd,name));
    }
-   assert.equal(fs.existsSync(path.join(cwd,'src/space-tools.js')),process.env.DF_FROM48==='1');
+   assert.equal(fs.existsSync(path.join(cwd,'src/space-tools.js')),process.env.DF_FROM48==='1'||process.env.DF_FROM49==='1');
    const priorHtml=fs.readFileSync(path.join(cwd,'public/console.html'),'utf8');
-   if(process.env.DF_FROM48==='1'){
+   if(process.env.DF_FROM49==='1'){
+     assert.doesNotMatch(priorHtml,/function dailyComparison/);
+     assert.match(fs.readFileSync(path.join(cwd,'src/native.js'),'utf8'),/4[.]9[.]0/);
+   }else if(process.env.DF_FROM48==='1'){
      assert.doesNotMatch(priorHtml,/function usageBreakdown/);
      assert.match(fs.readFileSync(path.join(cwd,'src/native.js'),'utf8'),/4\.8\.0/);
    }else if(process.env.DF_FROM47==='1'){
@@ -171,7 +192,7 @@ try{
    assert.ok(legacy.includes('import bundledPackage')&&legacy.includes('bridgeVersion: bundledPackage.version'));
    fs.writeFileSync(bridge,legacy);
    const loader=path.join(cwd,'src/native.js');
-   fs.writeFileSync(loader,fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.9.0'","core.coreVersion() !== '4.1.0'"));
+   fs.writeFileSync(loader,fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.13.0'","core.coreVersion() !== '4.1.0'"));
  }
  if(matrix){
    if(!process.env.DF_PREVIOUS_FIXTURE)fs.appendFileSync(path.join(cwd,'src/bridge.js'),'\n// compatible local customization\n');
@@ -196,6 +217,16 @@ try{
    config.socialV2.autoSticker={enabled:true,probability:1};
    fs.writeFileSync(path.join(cwd,'state/stickers.json'),JSON.stringify([{id:'face1',source:'qq',noteScope:'private:66666',localNote:'本地注释',useCount:2}]));
  }
+ if(pokeRun){
+   if(rotatePoke){
+     fs.writeFileSync(path.join(cwd,'state/current-role.json'),JSON.stringify({role:'fixture',mode:'active'}));
+     fs.writeFileSync(path.join(cwd,'roles/fixture.md'),'fixture-role-marker');
+     fs.writeFileSync(path.join(cwd,'state/initial-prompts.json'),JSON.stringify({'private:66666':{text:'fixture-initial-marker'}}));
+   }
+   config.socialV2.wake={batchWindowMs:1000,recommendedPoke:true,defaultInfinite:true};
+   config.socialV2.pokeBack={enabled:true,delayMinMs:200,delayMaxMs:220,cooldownMs:500};
+   if(fixedPoke)Object.assign(config.socialV2.pokeBack,{message:'戳回来啦',delayMinMs:650,delayMaxMs:700});
+ }
  if(latency||soakSeconds){
     Object.assign(config.socialV2.memory,{retrieval:true});
     config.socialV2.summary={enabled:false};
@@ -209,11 +240,29 @@ try{
    try{growth.exec(fs.readFileSync(new URL('../src/bin/engine/growth_test.sql',import.meta.url),'utf8'))}finally{growth.close()}
  }
  if(resident)config.residentIdleSeconds=matrix?30:3;
+ const harnessDeadline=Date.now()+3600000;
+ if(harness){
+   assert.ok(chatTest && direct && !edge && !matrix);
+   config.socialV2.fastPath.baseUrl='https://api.deepseek.com';
+   // Close the model path for this test. The dedicated harness/verify.py
+   // exercises actual requests exclusively with a local simulated model.
+   config.socialV2.enabled=false;
+   config.socialV2.growth={enabled:false};
+   config.socialV2.memory={enabled:false,extract:false};
+   config.socialV2.qzone={watch:{enabled:false}};
+   config.socialV2.fastPath.apiKey='fixture-invalid-do-not-send';
+   config.socialV2.proactive={enabled:true,probability:0};
+   fs.writeFileSync(path.join(cwd,'state/social-v2.json'),JSON.stringify({conversations:{'private:66666':{}}}));
+   fs.writeFileSync(path.join(cwd,'state/resident-timers.json'),JSON.stringify({'private:66666':harnessDeadline}));
+   config.socialV2.summary={enabled:false};
+   fs.writeFileSync(path.join(cwd,'state/sessions.json'),'{"sessions":{"old":"preserve"}}');
+ }
  if(edge){
    config.socialV2.summary={enabled:false};
    config.socialV2.memoryDigest={enabled:false};
    config.socialV2.singing={enabled:true};
-   config.socialV2.voice={maxPerMinute:1};
+   config.socialV2.voice={enabled:true,maxPerMinute:1};
+   config.socialV2.tools={sendVoice:true};
    fs.mkdirSync(path.join(cwd,'audio'));
  }
  if(notes)Object.assign(config.socialV2,{summary:{enabled:true,everyTurnsPrivate:2},memoryDigest:{enabled:true,everyTurns:2}});
@@ -224,7 +273,7 @@ try{
  const begin=performance.now();const last=hits;
  const hosted=native && process.env.DF_HOST==='1';
  const child=spawn(path.join(resources,full?'dafiyu-chat.exe':hosted?'dafiyu-host.exe':'SnowLuma/node.exe'),[path.join(cwd,resident?'config.json':'scripts/start-bridge.mjs')],{cwd,stdio:['ignore','pipe','pipe'],windowsHide:true,env:{
- DAFIYU_OWNER_TOOLS:edge?'1':'0',DAFIYU_DIRECT:direct?'1':'0',DAFIYU_CHAT_POLICY:policy,DAFIYU_RESIDENT:resident?'1':'0',SystemRoot:process.env.SystemRoot,PATH:process.env.SystemRoot+'\\System32',DSH_PROXY_TARGET:String(dsh.server.address().port),...(native?{DAFIYU_BRIDGE_STOP_KEY:stopKey}:{DSH_PROXY_PORT:String(relay)}),TEMP:cwd,TMP:cwd,APPDATA:cwd,LOCALAPPDATA:cwd,USERPROFILE:cwd,HOME:cwd,DSH_HOME:path.join(cwd,'dsh'),DAFIYU_NATIVE:native?'1':'0'
+ ...(harness?{DAFIYU_HARNESS_HOME:path.join(cwd,'harness')} : {}),DAFIYU_OWNER_TOOLS:edge?'1':'0',DAFIYU_DIRECT:direct?'1':'0',DAFIYU_CHAT_POLICY:policy,DAFIYU_RESIDENT:resident?'1':'0',SystemRoot:process.env.SystemRoot,PATH:process.env.SystemRoot+'\\System32',DSH_PROXY_TARGET:String(dsh.server.address().port),...(native?{DAFIYU_BRIDGE_STOP_KEY:stopKey}:{DSH_PROXY_PORT:String(relay)}),TEMP:cwd,TMP:cwd,APPDATA:cwd,LOCALAPPDATA:cwd,USERPROFILE:cwd,HOME:cwd,DSH_HOME:path.join(cwd,'dsh'),DAFIYU_NATIVE:native?'1':'0'
  }});
  const closed=once(child,'exit');
  let log='';for(const stream of [child.stdout,child.stderr])stream.on('data',b=>log=(log+b.toString()).slice(-1800));
@@ -239,11 +288,83 @@ try{
  if(status&&hits>last)break;
  }
  assert.ok(status&&hits>last,'bridge readiness: '+child.exitCode+' '+log);
- assert.equal(status.nativeCore,native?(baseline?'4.1.0':previous?'4.2.0':official46?'4.6.0':process.env.DF_BASELINE47==='1'?'4.7.0':process.env.DF_BASELINE48==='1'?'4.8.0':'4.9.0'):null);
+ assert.equal(status.nativeCore,native?(baseline?'4.1.0':previous?'4.2.0':official46?'4.6.0':process.env.DF_BASELINE47==='1'?'4.7.0':process.env.DF_BASELINE48==='1'?'4.8.0':'4.13.0'):null);
+ if(resident && status.nativeCore==='4.13.0'){
+   assert.equal(typeof status.activity,'string');
+   const probe=await fetch('http://127.0.0.1:'+consolePort+'/api/status',{headers:{'x-console-token':config.consoleToken,'x-dafiyu-status':'metrics'}});
+   const metrics=await probe.json();
+   assert.equal(metrics.nativeCore,status.nativeCore);
+   assert.equal(metrics.activity,undefined);
+   assert.equal(metrics.boundAccount,undefined);
+   const unauthorized=await fetch('http://127.0.0.1:'+consolePort+'/api/status',{headers:{'x-dafiyu-status':'metrics'}});
+   assert.equal(unauthorized.status,403);
+ }
  if(full) assert.equal(status.fullEngine?.engine,resident?'rust-resident':'rust-full');
  assert.equal(status.fastStats.queued,0);
  assert.equal(status.fastStats.active,0);
  assert.equal(status.fastTimings?.samples??0,0);
+ if(harness){
+   assert.equal(status.embeddedHarness,true);
+   assert.equal(status.adapterStarts,0);
+   const url='http://127.0.0.1:'+consolePort;
+   const headers={'x-console-token':config.consoleToken,'content-type':'application/json'};
+   const state=async()=>await (await fetch(url+'/api/status',{headers,signal:AbortSignal.timeout(3000)})).json();
+   const until=async(check,seconds)=>{
+     const end=Date.now()+seconds*1000;
+     let snap;
+     do{snap=await state();if(check(snap))return snap;await delay(250)}while(Date.now()<end);
+     throw Error('harness timeout '+JSON.stringify([snap.adapterRunning,snap.adapterReady,snap.dshReady,snap.adapterInitFailures]));
+   };
+   const verifyDeadline=()=>{
+     const timers=JSON.parse(fs.readFileSync(path.join(cwd,'state/resident-timers.json'),'utf8'));
+     assert.equal(timers['private:66666'],harnessDeadline,'adapter reset the original deadline');
+   };
+   const harnessIndex=path.join(cwd,'state/sessions-harness.json');
+   fs.writeFileSync(harnessIndex,JSON.stringify({sessions:{'private:66666':'test-id'}}));
+   const consoleOnly=await fetch(url+'/',{headers,signal:AbortSignal.timeout(25000)});
+   assert.equal(consoleOnly.status,200);await consoleOnly.text();
+   const rotate=(id,extra={})=>fetch(url+'/api/harness/rotate',{method:'POST',headers:{...headers,...extra},body:JSON.stringify({key:'private:66666',id})});
+   assert.equal((await rotate('test-id',{'x-agent-call':'1'})).status,403);
+   assert.equal((await rotate('outdated')).status,409);
+   assert.equal((await rotate('test-id')).status,200);
+   assert.equal(JSON.parse(fs.readFileSync(harnessIndex)).sessions['private:66666'],undefined);
+   assert.ok(JSON.parse(fs.readFileSync(path.join(cwd,'state/social-v2.json'))).conversations['private:66666']);
+   const slept=await until(s=>s.adapterStarts===1&&!s.adapterRunning,24);
+   assert.equal(slept.snowluma.connected,true);
+   assert.equal(fs.existsSync(path.join(cwd,'harness')),false,'console started the host');
+   verifyDeadline();
+   for(let cycle=1;cycle<=2;cycle++){
+     const page=await fetch(url+'/',{headers,signal:AbortSignal.timeout(78000)});
+     assert.equal(page.status,200);await page.text();
+     const idle=await until(s=>s.adapterReady===true,5);
+     assert.equal(idle.dshReady,false);
+     assert.notEqual(idle.harnessStarting,true);
+     assert.equal((await fetch(url+'/api/harness/probe',{method:'POST',headers:{...headers,'x-agent-call':'1'}})).status,403);
+     const beginWake=performance.now();
+     // A simultaneous probe must await the same complete host initialization.
+     const checkPreset=async()=>{
+       const probe=await fetch(url+'/api/harness/probe',{method:'POST',headers,signal:AbortSignal.timeout(75000)});
+       assert.equal(probe.status,200);
+       assert.deepEqual(await probe.json(),{ok:true,preset:true});
+     };
+     await Promise.all(cycle===1?[checkPreset(),checkPreset()]:[checkPreset()]);
+     const on=await until(s=>s.dshReady===true,18);
+     const wakeMs=Math.round(performance.now()-beginWake);
+     assert.equal(on.adapterStarts,cycle+1);
+     assert.ok(on.harnessPid>0 && on.harnessWakeMs>0);
+     const off=await until(s=>!s.adapterRunning,24);
+     assert.equal(off.snowluma.connected,true);
+     assert.equal(off.dshReady,false);
+     assert.equal(fs.readFileSync(path.join(cwd,'state/sessions.json'),'utf8'),'{"sessions":{"old":"preserve"}}');
+     assert.ok(fs.existsSync(path.join(cwd,'state/sessions-harness.json')));
+     verifyDeadline();
+     samples.push({cycle,wakeMs,adapterMs:on.adapterStartupMs,asleep:!off.adapterRunning});
+   }
+   const addon=require(path.join(source,'src/dafiyu-core.node'));
+   assert.ok(await addon.requestBridgeStop(child.pid,stopKey));
+   await closed;assert.equal(child.exitCode,0);
+   continue;
+ }
  const ready=Math.round(performance.now()-begin);
  await delay(700);
  const r=await fetch('http://127.0.0.1:'+relay+'/check',{signal:AbortSignal.timeout(1500)});assert.equal(r.status,200);
@@ -291,6 +412,16 @@ try{
    if(resident&&!baseline&&!previous&&!official46){
    const confirmed=status.routes.filter(row=>row.outcome==='confirmed');
    assert.equal(confirmed.length,2);
+   if(process.env.DF_USAGE==='1'){
+     for(const row of confirmed){
+       for(const key of ['cardChars','historyChars','memoryChars','summaryChars']){
+         assert.ok(Number.isSafeInteger(row[key])&&row[key]>=0,JSON.stringify(row));
+       }
+       assert.ok(!Object.values(row).some(v=>String(v).includes('测试消息')));
+     }
+     assert.equal(confirmed.filter(r=>r.inputTokens===422&&r.outputTokens===15&&r.cachedTokens===0).length,1);
+     assert.equal(confirmed.filter(r=>!('inputTokens' in r)&&!('outputTokens' in r)&&!('cachedTokens' in r)).length,1);
+   }
    assert.ok(confirmed.every(row=>row.engine===(direct?'rust':'adapter')&&row.lane==='fast'&&row.total>=row.gateway));
  }
  sample.firstReceiptMs=Math.round(receipts[0]-beforeCold);
@@ -298,6 +429,20 @@ try{
    sample.firstPairMs=Math.round(performance.now()-beforeCold);
    sample.warmPrivateMiB=Number(execFileSync('python',['-c','import psutil,sys;p=psutil.Process(int(sys.argv[1]));print(round(sum(x.memory_info().private for x in [p]+p.children(recursive=True))/1048576,2))',String(child.pid)],{windowsHide:true,encoding:'utf8'}));
    if(direct){
+     if(process.env.DF_USAGE==='1'){
+       const file=path.join(cwd,'state/token-usage.jsonl');
+       const turns=fs.readFileSync(file,'utf8').trim().split('\n').map(l=>JSON.parse(l)).filter(row=>row.sid==='direct:fast-reply:private:66666');
+       assert.equal(turns.length,1);
+       assert.equal(turns[0].b.cacheMiss,422);assert.equal(turns[0].b.output,15);
+       const {createTokenLedger}=await import(pathToFileURL(path.join(resources,'qq-bridge/src/token-ledger.js')));
+       const read=()=>createTokenLedger({file});
+       const first=read().today();
+       assert.equal(first.tokens,437);
+       assert.equal(read().ingestDirect({channel:'fast-reply',key:'private:66666',usage:{prompt_tokens:7,completion_tokens:1}}),true);
+       assert.equal(read().today().tokens,445);
+       const pending=path.join(cwd,'state/native-post.json');
+       if(fs.existsSync(pending))assert.ok(!JSON.parse(fs.readFileSync(pending)).some(m=>m.usage));
+     }
      assert.equal(status.adapterStarts,0,'ordinary text launched compatibility worker');
      assert.equal(status.nativeSent,2);
      sample.nativeSent=status.nativeSent;
@@ -324,8 +469,9 @@ try{
         assert.equal(saved.summary,'本地摘要测试');assert.equal(saved.activeTopics[0].text,'测试话题');
         assert.deepEqual(saved.memberImpressions['私聊'].traits,['友善']);assert.equal(saved.memberImpressions['我'],undefined);
         assert.equal(notePrompts.length,1);
+       assert.match(notePrompts[0],/意向不是完成/);
         assert.match(notePrompts[0],/测试消息101/);
-        const shape=JSON.parse(notePrompts[0].split('只输出 JSON：')[1].split('。保留约定')[0]);
+        const shape=JSON.parse(notePrompts[0].split('只输出 JSON：')[1].split('。')[0]);
         assert.equal(shape.users[0].name,'私聊');
        assert.equal(saved.dialogWork.follow,'下次核对计划');
        assert.equal(saved.dialogWork.key,'private:66666');
@@ -388,6 +534,7 @@ try{
             for(let i=0;i<205&&((await state()).feedPolls||0)<2;i++)await delay(500);
             const current=await state();
             assert.equal(current.feedPolls,2,JSON.stringify({polls,commentPages,failures:current.feedFailures}));
+            assert.equal(polls,3,'one transient read retry, one poll per successful baseline/update');
             assert.equal(current.adapterStarts,0);
             assert.equal(commentPages,1);
             assert.equal(current.nativeGrowth,true);
@@ -430,15 +577,153 @@ try{
        assert.equal((await state()).adapterRunning,false,'duplicate should not start worker');
      }
      const repeatAt=performance.now();
-     const text='唤醒第三条';
-     socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',sub_type:'friend',message_id:103,user_id:66666,raw_message:text,font:0,message:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
+     const ask=diaryRun?'今天的日记写了什么':'';
+     if(diaryRun){
+       const now=new Date();
+       const date=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
+       require(path.join(source,'src/dafiyu-core.node')).diary(path.join(cwd,'state/diary.db'),'save',{
+         account:'55555',conv:'private:66666',now:now.getTime(),date,title:'测试当天的风筝',body:'正文不能带出',mood:[],highlights:[]});
+     }
+     const text=ask+(faceRun?'[表情:/尊嘟假嘟]':diaryRun?'':'唤醒第三条');
+     if(faceRun){
+       const file=path.join(cwd,'state/social-v2.json');
+       const saved=JSON.parse(fs.readFileSync(file));
+       for(const m of saved.conversations['private:66666'].recentMessages)m.time-=1268000;
+       fs.writeFileSync(file,JSON.stringify(saved));
+     }
+     socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',sub_type:'friend',message_id:103,user_id:66666,raw_message:text,font:0,message:faceRun?[...(ask?[{type:'text',data:{text:ask}}]:[]),{type:'face',data:{id:354}}]:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
      for(let i=0;i<60&&outbox.length!==3;i++)await delay(100);
      sample.wakeMs=Math.round(receipts[2]-repeatAt);
      if(notes){assert.match(JSON.stringify(requests[2]),/下次核对计划/);assert.match(JSON.stringify(requests[2]),/本地摘要测试/);assert.match(JSON.stringify(requests[2]),/测试话题/)}
-     if(!baseline)assert.equal((await state()).adapterStarts,direct?0:policy==='performance'?1:timed?3:2);
+     if(diaryRun){
+       assert.match(JSON.stringify(requests[2]),/测试当天的风筝/);
+       assert.doesNotMatch(JSON.stringify(requests[2]),/正文不能带出/);
+       sample.diaryVerified=true;
+     }
+     if(faceRun){
+       assert.match(JSON.stringify(requests[2]),diaryRun?/今天的日记写了什么（QQ表情：尊嘟假嘟）/:/发了QQ表情（尊嘟假嘟）/);
+       for(let i=0;i<40&&(await state()).routes.filter(r=>r.lane==='fast'&&r.outcome==='confirmed').length<3;i++)await delay(50);
+       const traces=(await state()).routes;
+       assert.equal(traces.filter(r=>r.lane==='fast'&&r.outcome==='confirmed').length,3,JSON.stringify(traces));
+       assert.ok(!traces.some(r=>r.lane==='dsh'));
+       sample.faceFast=true;
+     }
+     if(!baseline)assert.equal((await state()).adapterStarts,faceRun?1:direct?0:policy==='performance'?1:timed?3:2);
      if(direct&&timed){assert.equal((await state()).nativeExtracted,2);assert.match(JSON.stringify(requests[2]),/喜欢黄桃/);assert.doesNotMatch(JSON.stringify(requests[2]),/喜欢香蕉/)}
      await delay(360);assert.equal(outbox.length,3);assert.equal(modelCalls,3);
      assert.equal(outbox.at(-1).message[0].data.id,'103');
+     if(socialRun){
+       const key='private:66666',file=path.join(cwd,'state/social-v2.json');
+       const saved=JSON.parse(fs.readFileSync(file)),st=saved.conversations[key];
+       const sign=socialRun==='signature';
+       Object.assign(st,{bootstrapSent:true,wakeConfig:{mode:'diving',infinite:true,batchWindowMs:1000}});
+       if(sign)st.recentMessages.push({time:Date.now()-500,isSelf:false,plain:'快点呀签名',text:'快点呀签名'});
+       fs.writeFileSync(file,JSON.stringify(saved));
+       const text=sign?'改吧改吧':'说说…空间…';
+       socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',
+         sub_type:'friend',message_id:104,user_id:66666,raw_message:text,message:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
+       const prompt=()=>rpc.find(item=>JSON.stringify(item).includes(text));
+       for(let i=0;i<180&&!prompt();i++)await delay(75);
+       assert.equal(modelCalls,3,'social request went to text-only model');
+       assert.ok(prompt(),'no agent wake');
+       assert.ok(JSON.stringify(prompt()).includes(sign?'qq_set_signature':'qq_post_qzone'),'action guide missing');
+       const post=async(route,payload)=>{
+         const res=await fetch('http://127.0.0.1:'+consolePort+'/api/socialV2/'+route,{method:'POST',
+           headers:{'content-type':'application/json','x-agent-call':'1','x-console-token':config.consoleToken,'x-agent-token':JSON.parse(fs.readFileSync(file)).conversations[key].agentToken},
+           body:JSON.stringify({key,...payload}),signal:AbortSignal.timeout(5000)});
+         return [res.status,await res.json()];
+       };
+       assert.equal(socialWrites.length,0);
+       const claim={messages:[sign?'那我现在就去改':'我这就去写']};
+       const denied=await post('send-message',claim);
+       assert.equal(denied[0],409,JSON.stringify(denied));
+       assert.equal(outbox.length,3);
+       const done=await post(sign?'set-signature':'post-qzone',sign?{text:'fixture'}:{content:'fixture'});
+       assert.equal(done[1].ok,true,JSON.stringify(done));
+       assert.deepEqual(socialWrites,[sign?'set_qq_profile':'send_qzone_msg']);
+       const verified=await post('send-message',{messages:[sign?'签名改好了':'说说发好了']});
+       assert.equal(verified[1].sent,1,JSON.stringify(verified));
+       assert.equal(outbox.length,4);
+       sample.confirmedSocialAction=socialRun;
+     }
+     if(pokeRun){
+       const file=path.join(cwd,'state/social-v2.json');
+       const saved=JSON.parse(fs.readFileSync(file));
+       Object.assign(saved.conversations['private:66666'],{
+         ...(rotatePoke?{contextTokens:81536,lastRotateAt:0}:{}),
+         bootstrapSent:true,wakeConfig:{mode:'diving',infinite:true,batchWindowMs:1000,triggers:{poke:true}}
+       });
+       const sessions=path.join(cwd,'state/sessions.json');
+       if(rotatePoke)fs.writeFileSync(sessions,JSON.stringify({sessions:{'private:66666':'old-test-session'},
+         sessionPolicies:{'private:66666':JSON.stringify(['reserved2','qq-chat-v2',null])}}));
+       fs.writeFileSync(file,JSON.stringify(saved));
+       const poke=()=>socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'notice',
+          notice_type:'notify',sub_type:'poke',user_id:66666,sender_id:66666,target_id:55555,suffix:'fixture-suffix'}));
+       const follow=()=>socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',
+         sub_type:'friend',message_id:104,user_id:66666,raw_message:'这是后续正文',message:[{type:'text',data:{text:'这是后续正文'}}],sender:{user_id:66666,nickname:'Fixture User'}}));
+       const wait=async fn=>{
+         for(let j=0;j<100;j++){if(fn())return;await delay(75)}
+         throw Error(JSON.stringify({modelCalls,reflexes,sent:outbox.length,log:log.slice(-460)}))
+       };
+       poke();
+       if(failedPoke){
+         await wait(()=>rpc.some(item=>JSON.stringify(item).includes('fixture-suffix')));
+         await delay(300);
+         assert.equal(reflexes,1);
+         assert.equal(modelCalls,4);
+         assert.equal(outbox.length,3);
+         assert.equal(rpc.filter(item=>JSON.stringify(item).includes('fixture-suffix')).length,1);
+         if(rotatePoke){
+           assert.equal(JSON.parse(fs.readFileSync(sessions)).sessions['private:66666'],'fixture-session');
+           const task=JSON.stringify(rpc.find(item=>JSON.stringify(item).includes('fixture-suffix')));
+           for(const marker of ['fixture-role-marker','fixture-initial-marker'])
+             assert.equal(task.split(marker).length,2,'expected a single '+marker);
+         }
+         sample.pokeFallback=true;
+       }else{
+         await wait(()=>outbox.length===4);
+         await delay(360);
+         assert.equal(reflexes,1);
+         assert.equal(String(outbox.at(-1).user_id),'66666');
+         if(fixedPoke){
+           assert.match(JSON.stringify(outbox.at(-1)),/戳回来啦/);
+           assert.equal(modelCalls,3);
+           poke();
+           await wait(()=>reflexes===2);
+           follow();
+           await wait(()=>outbox.length===6);
+           await delay(500);
+           assert.equal(modelCalls,4);
+           assert.equal(outbox.filter(x=>x.message[0].data.id==='104').length,1);
+           assert.equal(outbox.filter(x=>JSON.stringify(x).includes('戳回来啦')).length,2);
+         }else{
+           assert.equal(modelCalls,4);
+           assert.match(JSON.stringify(requests[3]),/拍了拍你/);
+           assert.doesNotMatch(JSON.stringify(requests[3]),/fixture-suffix/);
+           poke();
+           await wait(()=>modelCalls===5);
+           const at=performance.now();
+           follow();
+           await wait(()=>outbox.length===5);
+           sample.followMs=Math.round(receipts[4]-at);
+           assert.ok(sample.followMs<2000,'new text queued behind delayed poke');
+           assert.equal(outbox.at(-1).message[0].data.id,'104');
+           await delay(3650);
+           assert.equal(reflexes,2);
+           assert.equal(modelCalls,6);
+         }
+         assert.equal(outbox.length,fixedPoke?6:5);
+         assert.ok(!rpc.some(x=>JSON.stringify(x).includes('fixture-suffix')),'unexpected DSH task for poke');
+         if(rotatePoke){
+           assert.equal(JSON.parse(fs.readFileSync(sessions)).sessions['private:66666'],'old-test-session');
+           const peer=JSON.parse(fs.readFileSync(file)).conversations['private:66666'];
+           assert.equal(peer.contextTokens,81536);
+           assert.equal(peer.bootstrapSent,true);
+           sample.preservedContext=peer.contextTokens;
+         }
+         sample.pokeFast=fixedPoke?'configured':'fast';
+       }
+     }
      if(direct&&process.env.DF_IDLE==='1'){
         for(let i=0;i<230&&!(await state()).friendPollAt;i++)await delay(100);
         const idle=await state();
@@ -541,6 +826,29 @@ try{
        sample.prepare100=current.nativePrepareP95;
        sample.last100=current.lastNativeReply;
      }
+     if(direct && process.env.DF_BURST==='1'){
+       const emit=(id,text)=>socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',sub_type:'friend',message_id:id,user_id:66666,raw_message:text,sender:{user_id:66666,nickname:'Fixture User'},message:[{type:'text',data:{text}}]}));
+       const base=modelCalls,sent=outbox.length;
+       emit(911,'我跟你说');emit(912,'今天有个好消息');
+       for(let j=0;j<50 && outbox.length===sent;j++)await delay(80);
+       await delay(500);
+       assert.equal(outbox.length,sent+1);
+       assert.equal(modelCalls,base+1);
+       assert.match(JSON.stringify(requests.at(-1)),/我跟你说/);
+       assert.match(JSON.stringify(requests.at(-1)),/今天有个好消息/);
+       const chat=JSON.parse(fs.readFileSync(path.join(cwd,'state/social-v2.json'))).conversations['private:66666'];
+       for(const id of [911,912]){
+         assert.ok(chat.recentMessages.some(m=>String(m.messageId)===String(id)&&m.answeredBy==='fast'));
+         assert.ok(!chat.unread.some(m=>String(m.messageId)===String(id)));
+       }
+       assert.ok((await state()).routes.some(r=>r.historyChars>0));
+       emit(913,'跟你说个事');
+       await delay(100);
+       socket.send(JSON.stringify({post_type:'notice',notice_type:'friend_recall',user_id:66666,self_id:55555,message_id:913,time:Math.floor(Date.now()/1000)}));
+       await delay(550);
+       assert.equal(modelCalls,base+1);
+       sample.merged=true;
+     }
      if(edge){
        const send=(id,text,group=0)=>socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:group?'group':'private',sub_type:group?'normal':'friend',group_id:group||undefined,message_id:id,user_id:66666,raw_message:text,sender:{user_id:66666,nickname:'Fixture User'},message:[{type:'text',data:{text}}]}));
        const wait=async(fn,n=80)=>{
@@ -557,49 +865,43 @@ try{
        await wait(()=>outbox.length===4);
        assert.equal(String(outbox.at(-1).group_id),'77777');
        await delay(120);
-       send(106,'/点歌 测试曲目');
-       await wait(()=>outbox.length===5);
-       assert.match(outbox.at(-1).message[0].data.text,/唯一的完整曲名/);
-       send(107,'/点歌 测试曲目');
-       await wait(()=>outbox.length===6);
-       assert.match(outbox.at(-1).message[0].data.text,/上限/);
-       await wait(async()=> (await state()).nativeTools===2);
-       assert.equal(modelCalls,5);assert.equal((await state()).adapterStarts,0);
-       // Synthetic filenames only. Existing quota is exhausted. Resolving the
-       // selection may not bypass it, start a renderer, or contact the model.
-       for(const name of ['甲 - 示例.wav','乙 - 示例.wav'])fs.writeFileSync(path.join(cwd,'audio',name),'fixture');
-       send(115,'我想听你唱《示例》');
-       await wait(()=>outbox.length===7);
-       assert.match(outbox.at(-1).message[0].data.text,/选第一个/);
-       await wait(async()=> (await state()).nativeTools===3);
-       send(116,'就选第二个吧');
-       await wait(()=>outbox.length===8);
-       assert.match(outbox.at(-1).message[0].data.text,/上限/);
-       await wait(async()=> (await state()).nativeTools===4);
-       assert.equal(modelCalls,5);assert.equal((await state()).adapterStarts,0);
-       send(117,'我想听你唱《示例》');
-       await wait(async()=> (await state()).nativeTools===5);
-       send(118,'取消点歌');
-       await wait(async()=> (await state()).nativeTools===6);
-       assert.match(outbox.at(-1).message[0].data.text,/已取消/);
-       assert.equal(modelCalls,5);assert.equal((await state()).adapterStarts,0);
        const restart=process.env.DF_RESTART==='1';
        const localBridge=path.join(cwd,'src/bridge.js');
        const stock=fs.readFileSync(localBridge,'utf8');
        if(restart)fs.writeFileSync(localBridge,"throw new Error('fixture startup failure');\n"+stock);
+       const song=async(id,text,pattern)=>{
+         const n=outbox.length;
+         send(id,text);
+         if(restart&&id===106){
+           await wait(async()=> (await state()).adapterInitFailures===1,150);
+           assert.equal(child.exitCode,null);assert.equal(gateway.w.clients.size,1);
+           fs.writeFileSync(localBridge,stock);
+           sample.adapterRecovered=true;
+         }
+         await wait(()=>outbox.length===n+1,190);
+         assert.match(outbox.at(-1).message.find(x=>x.type==='text').data.text,pattern);
+         assert.equal(modelCalls,5);
+       };
+       await song(106,'/点歌 测试曲目',/本地曲库没有/);
+       await song(107,'/点歌 测试曲目',/本地曲库没有/);
+       // Only synthetic filenames. Failed lookups and bad audio cannot spend quota.
+       for(const name of ['示例 - 甲.wav','示例 - 乙.wav'])fs.writeFileSync(path.join(cwd,'audio',name),'fixture');
+       await wait(async()=>!(await state()).adapterRunning,220);
+       await song(115,'点一首《示例》',/选第一个/);
+       await wait(async()=>!(await state()).adapterRunning,220);
+       await song(116,'就选第二个吧',/未能准备翻唱/);
+       await song(117,'我想听你唱《示例》',/选第一个/);
+       await song(118,'取消点歌',/已取消/);
+       assert.ok(!fs.existsSync(path.join(cwd,'state/voice-budget.json')));
+       await wait(async()=>!(await state()).adapterRunning,220);
+       const starts=(await state()).adapterStarts;
        send(108,'模拟模型故障');
-       if(restart){
-         await wait(async()=> (await state()).adapterInitFailures===1,150);
-         assert.equal(child.exitCode,null);assert.equal(gateway.w.clients.size,1);
-         fs.writeFileSync(localBridge,stock);
-         sample.adapterRecovered=true;
-       }
        await wait(()=>rpc.some(x=>JSON.stringify(x).includes('模拟模型故障')),230);
-       assert.equal((await state()).adapterStarts,restart?2:1);assert.equal(modelCalls,6);assert.equal(outbox.length,10);
-       const totals=(await state()).fastStats;assert.equal(totals.sent,10);assert.equal(totals.failed,1);
+       assert.equal((await state()).adapterStarts,starts+1);assert.equal(modelCalls,6);assert.equal(outbox.length,10);
+       const totals=(await state()).fastStats;assert.equal(totals.sent,4);assert.equal(totals.failed,1);
        const routes=(await state()).routes;
         assert.equal(routes.filter(r=>r.fallback&&r.outcome==='scheduled').length,1);
-        assert.equal(routes.filter(r=>r.outcome==='confirmed'&&r.lane==='tool').length,6);
+        assert.equal(routes.filter(r=>r.outcome==='handled'&&r.lane==='tool').length,6);
         assert.equal(routes.filter(r=>r.outcome==='recalled').length,1);
         sample.edge={recall:true,group:true,ownerTools:6,cancel:true,compatFallback:true};
      }
@@ -675,6 +977,10 @@ try{
      assert.equal(consolePage.status,200);
      const html=await consolePage.text();
      assert.match(html,/聊天与行为/);
+     if(process.env.DF_FROM49==='1'){
+       assert.match(html,/function dailyComparison/);
+       assert.doesNotMatch(fs.readFileSync(path.join(cwd,'public/console.html'),'utf8'),/function dailyComparison/);
+     }
      if(process.env.DF_FROM48==='1'){
        assert.match(html,/function usageBreakdown/);
        assert.doesNotMatch(fs.readFileSync(path.join(cwd,'public/console.html'),'utf8'),/function usageBreakdown/);
@@ -718,9 +1024,10 @@ try{
    const db=new DatabaseSync(path.join(cwd,'state/memory.db'),{readOnly:true});
    try{
    sample.memoryRows=db.prepare('SELECT conv_key,seq,text,media_note,is_owner,sender_qq FROM messages ORDER BY id').all();
-   assert.equal(sample.memoryRows.length,latency?100:edge?12:matrix?10:notes?4:3+soakCount);
+   assert.equal(sample.memoryRows.length,latency?100:edge?12:matrix?10:socialRun?4:notes?4:sample.merged?6:sample.pokeFast?4:3+soakCount);
+   if(sample.merged)assert.deepEqual(sample.memoryRows.slice(3,5).map(r=>r.text),['我跟你说','今天有个好消息']);
    if(matrix)assert.deepEqual(sample.memoryRows.slice(-2).map(r=>r.text),['切换请求被拒后正常私聊','切换请求被拒后正常群聊']);
-   if(edge)assert.deepEqual(sample.memoryRows.slice(-5).map(r=>r.text),['我想听你唱《示例》','就选第二个吧','我想听你唱《示例》','取消点歌','模拟模型故障']);
+   if(edge)assert.deepEqual(sample.memoryRows.slice(-5).map(r=>r.text),['点一首《示例》','就选第二个吧','我想听你唱《示例》','取消点歌','模拟模型故障']);
    if(timed)assert.equal(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE extracted=1').get().n,2);
    }finally{db.close()}
  }else if(native){

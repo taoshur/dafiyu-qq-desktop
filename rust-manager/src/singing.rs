@@ -31,7 +31,7 @@ fn scan(dir: &Path) -> (Vec<Value>, bool) {
         if COVER.is_match(&name) && meta.len() > 1024 {
             cover = true;
         }
-        if !["sing-", "say-", "tts-"]
+        if !["sing-", "say-", "tts-", "qwen-"]
             .iter()
             .any(|s| lower.starts_with(s))
         {
@@ -142,14 +142,21 @@ pub fn status(repo: &Path, qq: &Value, dsh: bool) -> Value {
         );
     }
     test(
-        social["voice"]["enabled"] != false && social["tools"]["say"] != false,
+        social["voice"]["enabled"] != false && social["tools"]["sendVoice"] != false,
         "桥接音频能力开关",
     );
     let ready = missing.is_empty() && qq["state"] == "ready" && dsh;
     let (list, cover) = scan(&repo.join("audio"));
-    let count = list.len() + scan(&repo.join("state/owner-songs")).0.len();
+    let count = list.len()
+        + scan(&repo.join("state/owner-songs")).0.len()
+        + scan(&repo.join("state/friend-songs")).0.len();
     let last = config::load(repo.join("state/singing-last.json"));
-    let failure = if last["ok"] == false {
+    let failure = if last["ok"] == false
+        && last["at"]
+            .as_u64()
+            .and_then(|at| now().checked_sub(at))
+            .is_some_and(|age| age < 30 * 60_000)
+    {
         match txt(&last["stage"]) {
             "source" => "找歌或读取音源失败",
             "render" => "固定音色转换失败",

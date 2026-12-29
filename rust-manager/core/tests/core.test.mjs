@@ -35,8 +35,21 @@ test('entrypoint imports resolve, no bridge or MCP startup',async()=>{
   }
  }
 });
+test('private poke requires verified account, peer, target and exact delivery evidence',()=>{
+ const input={key:'private:66666',peer:'66666',account:'55555',target:'55555',toSelf:true,group:null,seq:7,last:7};
+ const decide=patch=>core.privatePokeAction({...input,...patch});
+ assert.equal(decide({}),'fast');
+ for(const patch of [{peer:'55555',key:'private:55555'},{peer:'66667'},{account:''},
+   {key:'group:66666'},{target:'66666'},{toSelf:false},{group:123},{seq:0},{last:6},
+   {last:8},{last:8,returned:true},{last:8,answered:8},{last:9,returned:true,answered:8}]){
+   assert.equal(decide(patch),'agent',JSON.stringify(patch));
+ }
+ assert.equal(decide({last:8,answered:8,returned:true}),'covered');
+ assert.equal(decide({last:8,answered:8,fixed:true}),'receipt');
+ assert.equal(decide({target:'77777',fixed:true}),'agent');
+});
 test('ACL and bounded conversation deduplication',()=>{
- assert.equal(core.coreVersion(),'4.9.0');
+ assert.equal(core.coreVersion(),'4.13.0');
  assert.equal(core.allowed('1',['1'],['1'],true),false);
  assert.equal(core.allowed('1',[],[],false),false);
  const d=new core.Dedup();
@@ -90,6 +103,62 @@ test('diary round trip, timestamps and validation',async t=>{
  const a=d.upsertDiary(dir,entry);const b=d.upsertDiary(dir,{...entry,body:'续写'});
  assert.deepEqual(a.mood,['开心','放松']);assert.deepEqual(b.highlights,['甲']);assert.equal(a.created_at,b.created_at);
  assert.deepEqual(d.getDiary(dir,entry.date),b);assert.equal(d.listDiary(dir)[0].preview,'续写');assert.throws(()=>d.upsertDiary(dir,{...entry,body:''}));
+});
+test('owner diary follow-ups use the matching local day, never old claims or entry bodies',t=>{
+ const dir=temporary(t), file=path.join(dir,'diary.db');
+ const now=new Date(2026,11,28,23,39,56).getTime();
+ const ref={account:'111',conv:'private:222',date:'2026-12-28',now:now-3000,title:'今天的谜题',body:'私人正文不应发送',mood:[],highlights:[]};
+ const recentMessages=[{time:now-1200000,isSelf:true,text:'等会写日记'}, {time:now-4000,isSelf:true,text:'已经写完啦'}];
+ const state={recentMessages,summary:'过时的错误摘要'};
+ const context=(text,opts={})=>core.privateContext({account:ref.account,key:ref.conv,owner:true,
+  diaryPath:file,seq:3,state,now,text,limits:{},memory:'过时的错误记忆',...opts});
+ const question='对了，你写的是什么呀';
+ assert.equal(context('写了没呀').diaryFact.状态,'无法核实');
+ assert.equal(fs.existsSync(file),false);
+ core.diary(file,'save',{...ref,date:'2026-12-27',title:'昨天的花园',now:now-86400000});
+ assert.equal(context('写了没呀').diaryFact.状态,'未查到本会话已保存的日记');
+ core.diary(file,'save',ref);
+ assert.equal(context('今日日记写了吗',{now:ref.now-1}).diaryFact.状态,'未查到本会话已保存的日记');
+ const reply=context(question);
+ assert.equal(reply.diaryFact.标题,ref.title);
+ assert.equal(context('你不是写了吗？').diaryFact.状态,'已保存');
+ assert.equal(context('这是昨天的呀').diaryFact.日期,ref.date);
+ assert.equal(context('昨天的日记写了什么').diaryFact.标题,'昨天的花园');
+ assert.equal(context('日记写了吗').diaryFact.标题,undefined);
+ const replyTo=(text,history)=>new core.FullEngine().completionBody({private:true,owner:true,history,text});
+ assert.match(replyTo('能','我：写完有奖励不'),/上一个问题/);
+ assert.match(replyTo('好哦','我：知道啦'),/不再重复/);
+ assert.match(replyTo('🍚','我：给我留一点'),/不再复述/);
+ assert.equal(context('日记写了吗',{now:new Date(2026,11,29,0,1).getTime()}).diaryFact.状态,'未查到本会话已保存的日记');
+ const prompt=new core.FullEngine().completionBody({...reply,text:question,private:true,owner:true});
+ assert.match(prompt,/今天的谜题/);
+ assert.doesNotMatch(prompt,/私人正文|昨天的花园|过时的错误/);
+ for(const opt of [{owner:false},{key:'group:222'},{account:''},{state:{...state,dialogWork:{key:'private:other'}}}]){
+  assert.equal(context(question,opt).diaryFact,undefined);
+ }
+ for(const opt of [{account:'999'},{key:'private:888'},{diaryPath:null}]){
+  assert.doesNotMatch(JSON.stringify(context(question,opt)),/今天的谜题|私人正文/);
+ }
+ for(const text of ['晚安','我在写日记','我的日记写了什么','写代码','我在写论文','我来写报告'])assert.equal(context(text).diaryFact,undefined);
+ for(const change of [{time:now-1900000},{recalled:true},{seq:4}]){
+  assert.equal(context(question,{state:{recentMessages:[{...recentMessages[0],...change}]}}).diaryFact,undefined);
+ }
+ for(const text of ['帮我写日记','帮我写今天的日记','把日记补上吧','现在写一篇日记'])assert.equal(core.fastEligible(text,160),false,text);
+ for(const text of ['你写日记了吗','昨天日记写了什么',question])assert.equal(core.fastEligible(text,160),true,text);
+ core.diary(file,'save',{...ref,account:'',conv:'',title:'旧记录'});
+ assert.doesNotMatch(JSON.stringify(context(question)),/旧记录|今天的谜题/);
+});
+test('personal diary excerpts require the same account and conversation, legacy entries stay local',t=>{
+ const file=path.join(temporary(t),'diary.db');
+ const ref={date:'2026-01-01',account:'a',conv:'private:123456',body:'想写一句',title:'小事',now:100,mood:[],highlights:[]};
+ const read=fields=>core.diary(file,'inspiration',{...ref,...fields});
+ core.diary(file,'save',ref);
+ assert.equal(read({})[0].impression,'想写一句');
+ assert.deepEqual(read({account:'other'}),[]);
+ assert.deepEqual(read({conv:'group:123456'}),[]);
+ core.diary(file,'save',{...ref,account:'',conv:'',now:101,body:'未绑定'});
+ assert.deepEqual(read({}),[]);
+ assert.equal(core.diary(file,'get',ref).body,'未绑定');
 });
 test('recall scores match original, distinct speakers, lifecycle, dates',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'df-memory-'));const db=data.openMemoryDb(path.join(dir,'memory.db'));t.after(()=>{db.close();fs.rmSync(dir,{recursive:true,force:true})});
@@ -563,4 +632,41 @@ test('private recall excludes superseded values, other sessions and nonpublic gl
     assert.deepEqual(search('private:777777'),['其他会话','公开事实'].sort());
     assert.deepEqual(search('group:7'),['群内信息','群内全局','公开事实'].sort());
   }finally{db.close()}
+});
+
+test('calendar-day ledger excludes baselines, future, previous-day, and replayed samples',async t=>{
+ const {createTokenLedger}=await load('token-ledger');
+ const {priceUsage}=await load('model-prices');
+ const file=path.join(temporary(t),'usage.jsonl');
+ const now=new Date(2026,11,28,12).getTime(),midnight=new Date(2026,11,28).getTime();
+ const row={k:'turn',t:midnight,sid:'one',seq:2,turn:1,step:1,retry:0,model:'deepseek-chat',b:{cacheMiss:123,cacheHit:4,output:9}};
+ const rows=[row,row,{...row,seq:1,b:{output:1}},{...row,sid:'two',t:midnight-1},{...row,sid:'three',t:now+1},{...row,sid:'four',k:'base'}];
+ const raw=rows.map(r=>JSON.stringify(r)).join('\n')+'\n{';
+ fs.writeFileSync(file,raw);
+ const stats=createTokenLedger({file,now:()=>now}).today();
+ assert.equal(stats.requests,1);assert.equal(stats.tokens,136);assert.ok(stats.partial);
+ assert.equal(stats.cost,priceUsage(row.b,{model:row.model,at:midnight}).cost.total);
+ assert.equal(fs.readFileSync(file,'utf8'),raw);
+ assert.deepEqual(Object.keys(stats).sort(),['cost','partial','requests','symbol','tokens']);
+});
+
+test('private intent stays out of confirmed facts until a later explicit purchase',async t=>{
+ const db=data.openMemoryDb(path.join(temporary(t),'memory.db'));
+ try{
+  const mod=await load('memory/extractor');mod.ensureExtractSchema(db);
+  const worker=await load('memory/worker');
+  const review=()=>worker.reviewPendingAutoSafe({db,config:{autoReview:{enabled:true,maxPerDay:0}}});
+  const add=(batch,text)=>{
+   db.prepare("INSERT INTO messages(conv_key,sender_qq,msg_key,sent_at,batch_key,text) VALUES('private:123456','123456',?,?,?,?)").run(batch,Date.now(),batch,text);
+   db.prepare("INSERT INTO memory_candidates(kind,subject_qq,attr,value,kind_of_fact,scope,visibility,quality,confidence,conv_key,batch_key,status,source_type,created_at,self_stated) VALUES('fact','123456','订阅','甲方案','multi','private:123456','private','valid',0.95,'private:123456',?,'pending','auto',?,1)").run(batch,Date.now());
+  };
+  add('plan','我想买甲方案或者乙方案');
+  assert.equal(review(),0);
+  assert.equal(db.prepare("SELECT count(*) n FROM facts").get().n,0);
+  assert.equal(db.prepare("SELECT reason FROM memory_candidates WHERE batch_key='plan'").get().reason,'auto:watch');
+  add('confirmed','我已经买了甲方案');
+  assert.equal(review(),1);
+  assert.equal(db.prepare("SELECT count(*) n FROM facts WHERE attr='订阅' AND value='甲方案' AND status='active'").get().n,1);
+  assert.equal(review(),0);
+ }finally{db.close()}
 });

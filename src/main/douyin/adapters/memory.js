@@ -17,14 +17,14 @@ function createMemoryBridge({ dbFile, ownerQQ = '', log = () => {} } = {}) {
     const db = open();
     try {
       const existing = db.prepare(
-        "SELECT id FROM memory_candidates WHERE dedupe_key=? AND source_type='douyin' AND status IN ('pending','applied') LIMIT 1"
+        "SELECT id FROM memory_candidates WHERE dedupe_key=? AND source_type='douyin' LIMIT 1"
       ).get(String(payload.dedupe_key));
       if (existing) return { ok: true, duplicate: true, id: Number(existing.id) };
       const now = Date.now();
       const info = db.prepare(`INSERT INTO memory_candidates
         (kind, summary, detail, participants, confidence, scope, visibility, dedupe_key, conv_key,
-         source_type, status, created_at, happened_at, time_precision, quality)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'douyin', 'pending', ?, ?, ?, ?)`)
+         source_type, status, created_at, happened_at, time_precision, quality, reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'douyin', 'rejected', ?, ?, ?, ?, 'auto:external')`)
         .run(
           String(payload.kind || 'event'),
           String(payload.summary || '').slice(0, 500),

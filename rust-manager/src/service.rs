@@ -305,6 +305,95 @@ fn recovery(ctx: &Context, s: &Value, limit: usize) -> Result<Value> {
         json!({"state":config::load(state.join("recovery-state.json")),"history":entries,"ownership":owners,"states":states}),
     )
 }
+// Only an explicit, confirmed choice queues a switch. Never wake a stopped bridge.
+pub(super) fn queue_auth(ctx: &Arc<Context>) {
+    let target = ctx.settings();
+    let rec = health::records(&ctx.home)["bridge"].clone();
+    let generation = {
+        let mut switch = ctx.auth_switch.lock().unwrap();
+        switch.0 += 1;
+        switch.1 = "";
+        if target["embeddedHarness"] != true || rec["resident"] != true
+            || rec["signature"] != "dafiyu-chat.exe" || !rec["startMs"].is_number() {
+            return;
+        }
+        switch.1 = "waiting";
+        switch.0
+    };
+    let ctx = Arc::clone(ctx);
+    std::thread::spawn(move || {
+        let result = apply_auth(&ctx, generation, &target, &rec).unwrap_or("manual");
+        let mut switch = ctx.auth_switch.lock().unwrap();
+        if switch.0 == generation { switch.1 = result; }
+    });
+}
+
+fn auth_idle(s: &Value) -> bool {
+    s["nativeBusy"] == false && s["adapterBusy"] == false && s["extracting"] != true
+        && s["queuedWork"] == 0 && s["retryPending"] == 0 && s["harnessStarting"] != true
+        && s["socialV2Paused"] == false
+}
+
+fn apply_auth(ctx: &Context, generation: u64, target: &Value, rec: &Value) -> Result<&'static str> {
+    let repo = Path::new(txt(&target["repoRoot"]));
+    let ports = health::ports(repo);
+    let mut quiet = None;
+    let deadline = Instant::now() + std::time::Duration::from_secs(300);
+    while Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let Ok(_lock) = ctx.writes.try_lock() else { quiet = None; continue };
+        let current = ctx.settings();
+        if ctx.auth_switch.lock().unwrap().0 != generation || !ctx.writable() || ctx.test
+            || ctx.exit.load(Ordering::SeqCst) || ctx.recovering.load(Ordering::SeqCst)
+            || current["controlEnabled"] != true || current["embeddedHarness"] != true
+            || current["repoRoot"] != target["repoRoot"] || current["harnessAccount"] != target["harnessAccount"]
+            || health::records(&ctx.home)["bridge"] != *rec || migration::pending(ctx)
+            || intent(ctx)["bridge"]["intent"] == "stopped-by-user" {
+            return Ok("");
+        }
+        let map = health::listeners()?;
+        if !ports[3..].iter().all(|p| map.get(p).is_some_and(|pid| rec["pid"] == *pid)) {
+            return Ok("manual");
+        }
+        let Some(s) = health::status(repo, ports[3]) else { quiet = None; continue };
+        if s["embeddedHarness"] != true || !s["harnessAccount"].is_boolean() { return Ok("manual"); }
+        if s["harnessAccount"] == target["harnessAccount"] { return Ok(""); }
+        if !auth_idle(&s) || !ports[..2].iter().all(|p| map.contains_key(p)) {
+            quiet = None;
+            continue;
+        }
+        let activity = json!([s["nativeReceived"],s["nativeSent"],s["adapterStarts"],s["routeSeq"]]);
+        if quiet.as_ref() != Some(&activity) { quiet = Some(activity); continue; }
+        if !watchdog_available() || !unified_compatible(repo, &resources())? { return Ok("manual"); }
+        verify_bridge_scope(repo, true)?;
+        config::harness_ready(repo, &resources(), current["harnessAccount"] == true)?;
+        upgrade::guard(repo)?;
+        if !ctx.writable() || ctx.exit.load(Ordering::SeqCst) { return Ok(""); }
+        // Use the pinned process and authenticated shutdown pipe. No forced stop.
+        let Some(stop) = stop::bridge(ctx, repo, &ports, rec, false)? else { return Ok("manual") };
+        if stop["needsConfirm"] == true { quiet = None; continue; }
+        if stop["ok"] != true { return Ok("manual"); }
+        *ctx.snapshot.lock().unwrap() = None;
+        let started = control(ctx, &current, "control:start", json!({"id":"bridge"}));
+        *ctx.snapshot.lock().unwrap() = None;
+        if !started.is_ok_and(|r| r["ok"] == true) { return Ok("startFailed"); }
+        return Ok("");
+    }
+    Ok("manual")
+}
+
+#[test]
+fn auth_only_switches_when_confirmed_idle() {
+    let s = json!({"nativeBusy":false,"adapterBusy":false,"queuedWork":0,"retryPending":0,"socialV2Paused":false});
+    assert!(auth_idle(&s));
+    assert!(!auth_idle(&Value::Null));
+    for field in ["nativeBusy","adapterBusy","extracting","harnessStarting","socialV2Paused","queuedWork","retryPending"] {
+        let mut busy = s.clone();
+        busy[field] = json!(true);
+        assert!(!auth_idle(&busy));
+    }
+}
+
 fn control(ctx: &Context, s: &Value, ch: &str, p: Value) -> Result<Value> {
     let id = txt(&p["id"]);
     ensure!(matches!(id, "bridge" | "snowluma" | "dsh"), "未知服务");
@@ -551,6 +640,7 @@ fn unified_compatible(repo: &Path, res: &Path) -> Result<bool> {
         "dafiyu-chat.exe",
         "SnowLuma/node.exe",
         "resident.mjs",
+        "songbook.mjs",
         "full-engine.mjs",
         "qq-bridge/src/dafiyu-core.node",
         "qq-bridge/src/space-tools.js",
@@ -643,6 +733,33 @@ fn ambiguous_legacy_access_cannot_expand() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+// Only the tested distribution inherits these V8 flags (also in its child).
+// Stream the digest once per eco launch without buffering the full executable.
+fn eco_snow_node(mode: &str, node: &Path) -> bool {
+    use sha2::{Digest, Sha256};
+    if mode != "eco" || !node.metadata().is_ok_and(|m| m.len() == 93_915_464) {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(node) else {
+        return false;
+    };
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).is_ok()
+        && format!("{:x}", hash.finalize())
+            == "d702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5"
+}
+
+#[test]
+fn snow_flags_require_eco_and_known_node() {
+    let node = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/SnowLuma/node.exe");
+    assert!(!eco_snow_node("balanced", &node));
+    assert!(!eco_snow_node("performance", &node));
+    assert!(!eco_snow_node("eco", Path::new("Cargo.toml")));
+    if node.exists() {
+        assert!(eco_snow_node("eco", &node));
+    }
+}
+
 fn start_managed(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5], id: &str) -> Result<Value> {
     let snow = id == "snowluma";
     ensure!(snow || id == "bridge", "未知服务");
@@ -691,6 +808,9 @@ fn start_managed(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5], id: &str
         "缺少服务启动文件"
     );
     let mut cmd = Command::new(&exe);
+    if snow && eco_snow_node(txt(&s["resourceMode"]), &exe) {
+        cmd.args(["--optimize-for-size", "--max-semi-space-size=4"]);
+    }
     cmd.current_dir(dir)
         .arg(dir.join(script))
         .creation_flags(0x08000200)
@@ -699,6 +819,13 @@ fn start_managed(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5], id: &str
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    cmd.env_remove("DAFIYU_HARNESS_HOME").env_remove("DAFIYU_HARNESS_ACCOUNT");
+    if resident && s["embeddedHarness"] == true {
+        let account = s["harnessAccount"] == true;
+        config::harness_ready(dir, &resources(),account)?;
+        if account { cmd.env("DAFIYU_HARNESS_ACCOUNT","1"); }
+        cmd.env("DAFIYU_HARNESS_HOME", ctx.home.join(if account {"harness-account"} else {"harness"}));
+    }
     cmd.env("DAFIYU_RESIDENT", if resident { "1" } else { "0" });
     if resident {
         cmd.env("DAFIYU_CHAT_POLICY", txt(&s["resourceMode"]))
@@ -851,13 +978,13 @@ pub fn route(ctx: &Context, s: &Value, ch: &str, p: Value) -> Result<Value> {
                     r.retain(|k, _| {
                         matches!(
                             k.as_str(),
-                            "id" | "pid" | "startedAt" | "startMs" | "parentPid"
+                            "id" | "pid" | "startedAt" | "startMs" | "parentPid" | "resident"
                         )
                     });
                 }
             }
             Ok(
-                json!({"enabled":s["controlEnabled"],"sentinel":{"path":path,"exists":path.exists(),"marker":config::load(ctx.home.join("state/watchdog-sentinel.json"))},"records":records,"definitions":["snowluma","bridge","dsh"]}),
+                json!({"enabled":s["controlEnabled"],"authSwitch":ctx.auth_switch.lock().unwrap().1,"sentinel":{"path":path,"exists":path.exists(),"marker":config::load(ctx.home.join("state/watchdog-sentinel.json"))},"records":records,"definitions":["snowluma","bridge","dsh"]}),
             )
         }
         "watchdog:status" => Ok(watchdog(ctx, repo)),

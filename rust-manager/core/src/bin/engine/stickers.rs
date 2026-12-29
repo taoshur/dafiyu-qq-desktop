@@ -86,6 +86,7 @@ struct Pending {
     due: i64,
 }
 struct Sent {
+    account: String,
     key: String,
     id: String,
     deadline: i64,
@@ -94,6 +95,7 @@ struct Sent {
 pub(super) struct Stickers {
     sync: Option<Sync>,
     next: i64,
+    recent: HashMap<(String, String), (i64, String)>,
     scheduled: Vec<Pending>,
     sent: HashMap<String, Sent>,
     failures: HashMap<String, (u8, i64)>,
@@ -184,9 +186,16 @@ impl Stickers {
             if !t.valid(status) || t.cfg["socialV2"]["sticker"]["enabled"] == false {
                 continue;
             }
+            let previous = self.recent.get(&(t.account.clone(), t.key.clone()));
+            if previous.is_some_and(|(when, _)| at - *when < 90_000) {
+                continue;
+            }
             let Ok(mut pool) = entries() else { continue };
             pool.retain(|x| {
-                x["url"].as_str().is_some_and(|u| !u.is_empty()) && x["source"] == "qq"
+                x["url"].as_str().is_some_and(|u| !u.is_empty())
+                    && x["source"] == "qq"
+                    && !previous
+                        .is_some_and(|(when, id)| at - *when < 600_000 && scalar(&x["id"]) == *id)
             });
             if pool.is_empty() {
                 continue;
@@ -206,6 +215,7 @@ impl Stickers {
                 self.sent.insert(
                     echo,
                     Sent {
+                        account: t.account.clone(),
                         key: t.key.clone(),
                         id,
                         deadline: at + 12000,
@@ -239,6 +249,12 @@ impl Stickers {
         };
         if success {
             self.failures.remove(&j.key);
+            let at = now();
+            self.recent.retain(|_, (t, _)| at - *t < 600_000);
+            if self.recent.len() < 256 {
+                self.recent
+                    .insert((j.account, j.key.clone()), (at, j.id.clone()));
+            }
             inc(&mut status.lock().unwrap(), "nativeStickers");
             if writable {
                 if let Ok(mut list) = entries() {

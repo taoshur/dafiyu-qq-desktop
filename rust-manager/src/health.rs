@@ -248,7 +248,7 @@ pub fn token(repo: &Path) -> Option<String> {
             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'))
     .then_some(s)
 }
-fn local(timeout: u64) -> ureq::Agent {
+pub(super) fn local(timeout: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -260,6 +260,7 @@ fn local(timeout: u64) -> ureq::Agent {
 pub(super) fn status(repo: &Path, port: u16) -> Option<Value> {
     let mut res = local(1200)
         .get(format!("http://127.0.0.1:{port}/api/status"))
+        .header("x-dafiyu-status","metrics")
         .header("x-console-token", token(repo)?)
         .call()
         .ok()?;
@@ -545,7 +546,21 @@ pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
     } else {
         offline
     };
-    let dsh_state = if dsh.is_some() {
+    let embedded = if verified { state["embeddedHarness"] == true } else { s["embeddedHarness"] == true };
+    let agent_usage = if embedded && verified && state["dshReady"]==true {
+        state["harnessPid"].as_u64().and_then(|id|performance::usage(id as u32))
+          .map(|(birth,cpu,bytes)|json!({"start":birth.to_string(),"cpuMs":cpu/10000,"mb":bytes as f64/1048576.0,
+             "cores":std::thread::available_parallelism().map_or(1,|v|v.get())}))
+    } else {None};
+    let dsh_state = if embedded {
+        if state["dshReady"] == true {
+            ("running", "内置 DSH 已连接")
+        } else if state["adapterRunning"] == true && state["harnessStarting"] == true {
+            ("starting", "内置 DSH 正在准备")
+        } else {
+            ("stopped", "按需唤醒，随回复服务释放")
+        }
+    } else if dsh.is_some() {
         ("running", "Web 接口已就绪")
     } else if dsh_proc.is_some() {
         ("degraded", "进程在线，Web 接口待确认")
@@ -567,13 +582,13 @@ pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
         ),
         (
             "dsh",
-            "DeepSeek Harness",
+            if embedded { "内置 DSH" } else { "DeepSeek Harness" },
             "智能体宿主",
             2,
-            dsh_proc,
+            if embedded { None } else { dsh_proc },
             dsh_state,
-            dsh.map(|(p, _)| vec![("Web", p)]).unwrap_or_default(),
-            "动态检测 Web 端口，默认不主动启动",
+            if embedded { vec![] } else { dsh.map(|(p, _)| vec![("Web", p)]).unwrap_or_default() },
+            if embedded { "与外部桌面版独立，随回复服务管理" } else { "动态检测 Web 端口，默认不主动启动" },
         ),
         (
             "bridge",
@@ -622,7 +637,8 @@ pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
             },
         ),
     ] {
-        let owned = root(id).is_some_and(|r| {
+        let managed_inside = id == "dsh" && embedded;
+        let owned = !managed_inside && root(id).is_some_and(|r| {
             endpoints
                 .iter()
                 .filter(|(_, p)| map.contains_key(p))
@@ -635,8 +651,8 @@ pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
         });
         let eps:Vec<_>=endpoints.iter().map(|(label,p)|json!({"port":p,"label":label,"open":map.contains_key(p),"pid":map.get(p)})).collect();
         let numbers: Vec<_> = endpoints.iter().map(|(_, p)| p).collect();
-        let pid = proc.or_else(|| root(id)).map(|p| p.process_id);
-        plan.push(json!({"id":id,"name":name,"role":role,"order":order,"ports":numbers,"detectOnlyByDefault":id=="dsh","notes":notes}));
+        let pid = if managed_inside { None } else { proc.or_else(|| root(id)).map(|p| p.process_id) };
+        plan.push(json!({"id":id,"name":name,"role":role,"order":order,"ports":numbers,"embedded":managed_inside,"account":managed_inside && if verified {state["harnessAccount"]==true} else {s["harnessAccount"]==true},"detectOnlyByDefault":id=="dsh","notes":notes}));
         services.push(json!({"id":id,"name":name,"role":role,"pid":pid,"ports":numbers,"endpoints":eps,"state":state_pair.0,"detail":state_pair.1,"owned":owned,"instanceDetected":pid.is_some(),"recovering":id=="bridge"&&ctx.recovering.load(Ordering::SeqCst),"consoleVerified":id=="bridge"&&verified}));
     }
     let qq = qq(&state, map.contains_key(&console));
@@ -647,11 +663,13 @@ pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
             json!({"state":"disabled","label":"旧版文字服务未启用翻唱"})
         }
     } else {
-        singing::status(repo, &qq, state["dshReady"] == true)
+        let on_demand = resident && state["nativeDispatch"] == true && state["adapterRunning"] == false
+            && state["replyEnabled"] == true && state["socialV2Paused"] != true;
+        singing::status(repo, &qq, state["dshReady"] == true || on_demand)
     };
     Ok(
         json!({"at":now(),"elapsedMs":start.elapsed().as_millis(),"mockMode":false,"services":services,"plan":plan,"qq":qq,"singing":singing,
         "ports":{"snowlumaHttp":http,"snowlumaWs":ws,"console":console,"dshRelay":relay},"dsh":{"process":dsh_proc.map(|p|json!({"pid":p.process_id,"name":p.name})),"port":dsh.map(|d|d.0),"ownerPid":dsh.map(|d|d.1)},
-        "residentEngine":if resident {json!({"nativeCore":state["nativeCore"],"uptimeSec":state["uptimeSec"],"queuedWork":state["queuedWork"],"savedTimers":state["savedTimers"],"adapterSec":state["adapterSec"],"adapterTrigger":state["adapterTrigger"],"lastNativeReply":state["lastNativeReply"],"nativePrepareP95":state["nativePrepareP95"],"feedSaveFailures":state["feedSaveFailures"],"growthChecks":state["growthChecks"],"growthChanges":state["growthChanges"],"extracting":state["extracting"],"nativeReceived":state["nativeReceived"],"gatewayDuplicates":state["gatewayDuplicates"],"adapterRunning":state["adapterRunning"],"nativeDispatch":state["nativeDispatch"],"nativeSent":state["nativeSent"],"nativeExtracted":state["nativeExtracted"],"retryPending":state["retryPending"],"retryRestored":state["retryRestored"],"retryReadFailed":state["retryReadFailed"],"nativeBusy":state["nativeBusy"],"adapterReady":state["adapterReady"],"adapterBusy":state["adapterBusy"],"chatPolicy":state["chatPolicy"],"adapterStarts":state["adapterStarts"],"feedPolls":state["feedPolls"],"feedFailures":state["feedFailures"],"extractAttempts":state["extractAttempts"],"nativeTools":state["nativeTools"],"nativeStickers":state["nativeStickers"],"adapterInitFailures":state["adapterInitFailures"],"adapterStartupMs":state["adapterStartupMs"],"online":state["snowluma"]["accountOnline"]})}else{Value::Null},"textEngine":if native {json!({"features":state["features"],"pendingMemory":state["pendingMemory"],"extracting":state["extracting"],"online":state["snowluma"]["accountOnline"]})}else{Value::Null},"config":cfg,"env":environment(s,&cfg,repo,sl),"paths":{"repoRoot":repo,"snowlumaRoot":sl,"dshExe":exe}}),
+        "residentEngine":if resident {json!({"paused":state["socialV2Paused"],"replyEnabled":state["replyEnabled"],"nativeCore":state["nativeCore"],"uptimeSec":state["uptimeSec"],"queuedWork":state["queuedWork"],"savedTimers":state["savedTimers"],"adapterSec":state["adapterSec"],"adapterTrigger":state["adapterTrigger"],"lastNativeReply":state["lastNativeReply"],"nativePrepareP95":state["nativePrepareP95"],"feedSaveFailures":state["feedSaveFailures"],"growthChecks":state["growthChecks"],"growthChanges":state["growthChanges"],"extracting":state["extracting"],"nativeReceived":state["nativeReceived"],"gatewayDuplicates":state["gatewayDuplicates"],"adapterRunning":state["adapterRunning"],"nativeDispatch":state["nativeDispatch"],"nativeSent":state["nativeSent"],"nativeExtracted":state["nativeExtracted"],"retryPending":state["retryPending"],"retryRestored":state["retryRestored"],"retryReadFailed":state["retryReadFailed"],"nativeBusy":state["nativeBusy"],"adapterReady":state["adapterReady"],"adapterBusy":state["adapterBusy"],"chatPolicy":state["chatPolicy"],"adapterStarts":state["adapterStarts"],"feedPolls":state["feedPolls"],"feedFailures":state["feedFailures"],"extractAttempts":state["extractAttempts"],"nativeTools":state["nativeTools"],"nativeStickers":state["nativeStickers"],"adapterInitFailures":state["adapterInitFailures"],"adapterStartupMs":state["adapterStartupMs"],"online":state["snowluma"]["accountOnline"]})}else{Value::Null},"textEngine":if native {json!({"features":state["features"],"pendingMemory":state["pendingMemory"],"extracting":state["extracting"],"online":state["snowluma"]["accountOnline"]})}else{Value::Null},"config":cfg,"env":environment(s,&cfg,repo,sl),"agentMetrics":{"usage":agent_usage,"wakeMs":state["harnessWakeMs"]},"harnessAvailable":resources().join("harness/runtime.mjs").is_file(),"paths":{"repoRoot":repo,"snowlumaRoot":sl,"dshExe":exe}}),
     )
 }

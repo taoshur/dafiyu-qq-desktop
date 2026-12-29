@@ -93,13 +93,18 @@ pub fn watch_services(ctx: Arc<Context>, view: Webview, enabled: bool) {
         let ports = health::ports(Path::new(txt(&settings["repoRoot"])));
         let mut previous = None;
         let mut handles = vec![];
+        let interval = config::resources(&settings).watch_ms;
+        let mut stable = 0u8;
         while ctx.watch_generation.load(Ordering::SeqCst) == generation
             && !ctx.exit.load(Ordering::Relaxed)
         {
             if let Ok(map) = health::listeners() {
                 let owners = ports.map(|port| map.get(&port).copied());
                 let prior = previous.replace(owners);
-                if prior != Some(owners) {
+                if prior == Some(owners) {
+                    stable = stable.saturating_add(1);
+                } else {
+                    stable = 0;
                     let mut seen = std::collections::HashSet::new();
                     handles = owners
                         .iter()
@@ -117,7 +122,10 @@ pub fn watch_services(ctx: Arc<Context>, view: Webview, enabled: bool) {
                     break;
                 }
             }
-            if stop::wait_for_change(&handles, config::resources(&settings).watch_ms) {
+            // Pinned handles wake immediately on exit even while ports are stable.
+            let wait = if stable >= 8 { interval * 2 } else { interval };
+            if stop::wait_for_change(&handles, wait) {
+                stable = 0;
                 handles.clear();
                 if ctx.watch_generation.load(Ordering::SeqCst) == generation {
                     let _ = view.eval("window.dispatchEvent(new Event('dafiyu-services-changed'))");
@@ -439,7 +447,12 @@ pub fn embed(app: &AppHandle, ctx: &Context, ch: &str, p: &Value) -> Result<Valu
         None
     };
     let win = app.get_window("console").context("主窗口已关闭")?;
-    let url = tauri::Url::parse(&format!("http://127.0.0.1:{port}/"))?;
+    let mut url = tauri::Url::parse(&format!("http://127.0.0.1:{port}/"))?;
+    let panel = txt(&p["panel"]);
+    if !panel.is_empty() {
+        ensure!(name=="bridge" && matches!(panel,"social-v2"|"sessions"|"access"|"persona"|"slang"|"usage"),"不支持的控制台页面");
+        url.set_fragment(Some(&format!("desktop-{panel}")));
+    }
     let origin = url.origin();
 
     let child = WebviewBuilder::new(

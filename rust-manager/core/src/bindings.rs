@@ -22,7 +22,7 @@ pub fn recall(
     w: V,
     limit: u32,
 ) -> V {
-    memory::recall(pool, query, qqs, range, now, cfg, w, limit)
+    memory::recall(&pool, query, qqs, range, now, cfg, w, limit)
 }
 
 #[napi]

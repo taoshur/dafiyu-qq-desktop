@@ -8,7 +8,7 @@ const { findingKey, MemorySeenStore } = require('../src/main/douyin/dedupe');
 const { DailyLimiter, isQuietNow } = require('../src/main/douyin/rate-limit');
 const { createWriteGuard } = require('../src/main/douyin/write-guard');
 const { createDouyinService } = require('../src/main/douyin/service');
-const { createMockCollector, createMockJudge, createMockMemory, createMockShare } = require('../src/main/douyin/adapters/mock');
+const { createMockCollector, createMockJudge, createMockMemory, createMockShare } = require('./douyin-mock.cjs');
 
 function onceDate(value) {
   let current = value;
@@ -25,6 +25,7 @@ test('抖音配置会拒绝未知字段并归一化数值', () => {
     filters: { minDurationSeconds: 'bad' }
   });
   assert.equal(c.enabled, true);
+  assert.equal(normalizeConfig({ judge: { provider: 'mock' } }).judge.provider, 'local');
   assert.equal(c.collector.maxCandidates, 100);
   assert.equal(c.share.maxPerDay, 0);
   assert.equal(c.share.ownerQQ, '123');

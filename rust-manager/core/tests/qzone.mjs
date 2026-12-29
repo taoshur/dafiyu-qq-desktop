@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
+import {createRequire} from 'node:module';
 const res = path.resolve(process.env.DF_TEST_BUILD || 'stage','resources');
 process.env.DAFIYU_CHECK_RESIDENT = '1';
 const { assemble } = await import(pathToFileURL(path.join(res,'full-engine.mjs')));
@@ -20,6 +21,7 @@ assert.match(src,/spaceContext\(key\).*【提醒】/);
 const routes = ['feeds','detail','reply','like','comment','images'].map(name =>
   section("if (req.method === 'POST' && url.pathname === '/api/socialV2/qzone-"+name+"') {",'\n        }\n')+'\n}').join('\n');
 const impl = [
+  section('const sendRecovery=(', ')(m=>agentIncoming') + ')(m=>agentIncoming(m),flag=>v2ToolEnabled(flag));',
   section('const { spaceNote, spaceSummary,','function extractQzoneText('),
   section('async function deliverPromptNow(', 'function deliverPrompt('),
   section('function replayPendingWakeReasonsV2(', 'function setupSleepTimerV2('),
@@ -33,6 +35,8 @@ const key='private:11', st={agentToken:'test',unread:[]};
 const store=new Map(), calls=[], activity=[], wakes=[];
 let gateway, permission=true, now=1000000, failSave=false;
 const ctx={
+  core:createRequire(import.meta.url)(path.join(res,'qq-bridge/src/dafiyu-core.node')),
+  state:{sessions:{[key]:'fixture'}},
   createSpaceTools:opts=>space.createSpaceTools({...opts,readFile:ctx.fs.readFileSync,now:()=>now}),
   prepareSpaceWake:space.prepareSpaceWake,
   STATE_DIR:'state',selfUserId:'22',cfg:{ownerQQ:'11',socialV2:{}},crypto,path,AbortSignal,
@@ -49,6 +53,27 @@ const ctx={
   withSlangContext:x=>x,noteModelMessagesV2:()=>{},SENSITIVE_RE:/sensitive/,
   scheduleWakeV2:(k,r)=>wakes.push(r)
 };
+st.wakeConfig={lastWakeAt:now};
+ctx.actions=runInNewContext('('+section('function actionGate(){','})();')+'})()',ctx);
+for(const [kind,plain,claim] of [['signature','换个签名','换好啦'],['post','我想看你发说说','发好啦']]){
+ st.wakeConfig.lastWakeAt++;
+ st.unread=[{isSelf:false,plain}];
+ assert.equal(ctx.actions.blocked(key,[claim]),true);
+ const capture=()=>ctx.actions.capture(key,kind,()=>{});
+ capture()({ok:false},500);
+ capture()({ok:true,duplicate:true});
+ assert.equal(ctx.actions.blocked(key,[claim]),true);
+ const stale=capture();
+ st.wakeConfig.lastWakeAt++;
+ stale({ok:true});
+ assert.equal(ctx.actions.blocked(key,[claim]),true);
+ capture()({ok:true});
+ assert.equal(ctx.actions.blocked(key,[claim]),false);
+ assert.equal(ctx.actions.blocked(key,['签名改好了，空间也发了']),true);
+ ctx.state.sessions[key]+='-new';
+ assert.equal(ctx.actions.blocked(key,[claim]),true);
+}
+st.unread=[];
 const make=()=>runInNewContext('(function(){'+impl+'})()',ctx);
 let worker=make();
 const ok=data=>({status:'ok',retcode:0,data});

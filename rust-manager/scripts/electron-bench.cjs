@@ -14,10 +14,9 @@ fs.writeFileSync(path.join(repo,'config.json'),JSON.stringify({consolePort:49119
 fs.writeFileSync(path.join(repo,'state/bridge.log'),'测试\nok\n');
 const db=new (require('node:sqlite').DatabaseSync)(path.join(repo,'state/custom.db'));
 db.exec("CREATE TABLE facts(id INTEGER PRIMARY KEY,status);CREATE TABLE messages(id INTEGER PRIMARY KEY); INSERT INTO messages VALUES(1); CREATE TABLE events(id INTEGER PRIMARY KEY);CREATE TABLE memory_candidates(id INTEGER PRIMARY KEY,kind,status,subject_qq,subject_name,attr,value,summary,detail,participants,confidence,scope,visibility,quality,reason,batch_key,conv_key,created_at);");db.close();
-const ipc={handle(k,fn){ipcMain.handle(k,['component:check','update:check'].includes(k)?()=>({ok:true,available:false}):fn);}};
 let win;
 app.whenReady().then(async()=>{
-  require(path.join(src,'main/ipc')).registerIpc({ipcMain:ipc,paths,getSettings:()=>loadSettings(paths),setSettings(){},log(){}});
+  require(path.join(src,'main/ipc')).registerIpc({ipcMain,paths,getSettings:()=>loadSettings(paths),setSettings(){},log(){}});
   win=new BrowserWindow({width:1260,height:820,show:false,webPreferences:{preload:path.join(src,'preload/index.js'),contextIsolation:true,sandbox:true}});
   await win.loadFile(path.join(src,'renderer/index.html'));
   async function report(phase,detail){

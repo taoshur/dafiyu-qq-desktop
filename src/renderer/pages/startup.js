@@ -65,7 +65,7 @@ function startupPage() {
           <span class="check-icon ${state}">${state === 'ok' ? '✓' : '!'}</span>
           <div class="check-main"><h5>${esc(label)}</h5><p>${esc(value)}</p></div>
         </div>`).join('') : '<div class="log-empty" style="padding:14px">正在读取…</div>'}
-      <p class="service-detail" style="margin-top:8px">原自启已禁用、管理器登录自启未注册：重启 Windows 后不会自动启动任何组件，需要手动打开管理器并启动服务。</p>
+      <p class="service-detail" style="margin-top:8px">请以实际任务状态为准。若旧版已注册同名任务，请在旧版注销后再到新版注册。</p>
     </section>
     <section class="card panel" style="margin-top:16px">
       <div class="section-title"><h3>恢复控制权</h3><span>同一服务任何时刻只有一个自动恢复主体</span></div>

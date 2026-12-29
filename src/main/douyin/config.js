@@ -131,7 +131,7 @@ function normalizeConfig(input = {}) {
       lowCommentCount: asNumber(filters.lowCommentCount, DEFAULT_CONFIG.filters.lowCommentCount, { min: 0, max: 100000, integer: true })
     },
     judge: {
-      provider: ['local', 'mock', 'openai-compatible'].includes(judge.provider) ? judge.provider : 'local',
+      provider: judge.provider === 'openai-compatible' ? judge.provider : 'local',
       model: asString(judge.model),
       minConfidence: asNumber(judge.minConfidence, DEFAULT_CONFIG.judge.minConfidence, { min: 0, max: 1 })
     },

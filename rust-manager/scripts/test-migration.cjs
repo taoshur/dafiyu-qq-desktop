@@ -6,7 +6,7 @@ const res=path.resolve(process.argv[2]||'stage/resources'),node=path.join(res,'S
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'大肥鱼 迁移-'));
 const write=(file,val)=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,typeof val==='string'?val:JSON.stringify(val))};
 const read=f=>fs.readFileSync(f,'utf8');
-const home=path.join(tmp,'desktop'),root=path.join(tmp,'旧 桥接'),snow=path.join(tmp,'已有雪'),source=path.join(res,'qq-bridge');
+const home=path.join(tmp,'desktop'),root=path.join(tmp,'旧 桥接'),snow=path.join(tmp,'已有雪');
 const config=path.join(home,'config/config.json');
 const legacy=process.env.DF_OLD_BRIDGE;
 const sourceText=legacy?read(path.join(legacy,'src/bridge.js')):'// local fixture';
@@ -46,8 +46,9 @@ async function run(){
  assert.doesNotMatch(JSON.stringify(view),/private fixture|mock login data/);
  for(const key of ['upgradable','added','changed','target'])assert.equal(Object.hasOwn(view,key),false);
  const channels=await call('@channels');
- assert.equal(channels.length,101);
- for(const channel of ['update:check','update:download','update:status','component:check','component:update']){
+ assert.deepEqual(new Set(channels),new Set(require(path.join(res,'compat/src/main/ipc/contracts')).CHANNELS));
+ assert(channels.includes('singing:cache'));
+ for(const channel of ['memory:review','memory:auto-review-save','update:check','update:download','update:status','component:check','component:update']){
    assert(!channels.includes(channel));
    await assert.rejects(call(channel,{}),/未注册/);
  }

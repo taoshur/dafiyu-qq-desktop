@@ -1,3 +1,4 @@
+param([ValidatePattern('^py-[a-f0-9]{32}$')][string]$TemporaryName=('py-'+[guid]::NewGuid().ToString('N')))
 $inputs = 'target/full-input'
 $expected = @{
   'runtime.zip'='76F238F606250C87C6BEAC75DCCD35EE99070A13490555936ABB6CB64ECCE3D0'
@@ -14,7 +15,7 @@ foreach ($name in $expected.Keys) {
   if ((Get-FileHash $file).Hash -ne $expected[$name]) { throw "Unexpected input $file" }
   if ($name.EndsWith('.exe') -and (Get-AuthenticodeSignature $file).Status -ne 'Valid') { throw "Invalid signature $file" }
 }
-$python=Join-Path $inputs ('py-'+[guid]::NewGuid().ToString('N'))
+$python=Join-Path $inputs $TemporaryName
 Expand-Archive "$inputs/runtime.zip" -DestinationPath $python
 'python313.zip','.','Lib/site-packages','..\douyin\tools','..\douyin\lib','import site' | Set-Content "$python/python313._pth" -Encoding ascii
 'import sys','sys.dont_write_bytecode = True' | Set-Content "$python/sitecustomize.py" -Encoding ascii

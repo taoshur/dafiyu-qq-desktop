@@ -38,7 +38,7 @@ impl Drop for Fixture {
 #[test]
 fn unknown_and_internal_channels_are_not_public() {
     let t = Fixture::new();
-    assert_eq!(include_str!("../channels.tmp").lines().count(), 101);
+    assert_eq!(include_str!("../channels.tmp").lines().count(), 100);
     for key in [
         "@idle",
         "@migration-record",
@@ -55,6 +55,21 @@ fn unknown_and_internal_channels_are_not_public() {
     ] {
         assert!(t.ctx.run(key, json!({})).is_err());
     }
+}
+#[test]
+fn retired_review_actions_cannot_write_settings() {
+    let t = Fixture::new();
+    let settings = t.ctx.settings();
+    let repo = Path::new(txt(&settings["repoRoot"]));
+    let path = repo.join("config.json");
+    let before = fs::read(&path).unwrap();
+    let edit = json!({"enabled":true, "minConfidence":0.1});
+    for key in ["memory:review", "memory:auto-review-save"] {
+        assert!(t.ctx.run(key, edit.clone()).is_err());
+    }
+    assert!(config::social(repo, "memory:auto-review-save", &edit).is_err());
+    assert!(t.call("memory:auto-review-get", Value::Null)["kinds"].is_array());
+    assert_eq!(fs::read(path).unwrap(), before);
 }
 #[test]
 fn migration_only_allows_install_and_reuse() {
@@ -77,6 +92,7 @@ fn old_manager_forces_read_only() {
         "control:set-enabled",
         "settings:save",
         "memory:confirmed-create",
+        "singing:cache",
         "singing:generate",
         "douyin:run",
         "diary:set-enabled",
@@ -168,6 +184,10 @@ fn migration_and_invalid_import() {
     let file = t.dir.join("config/config.json");
     let data = fs::read(&file).unwrap();
     t.call("settings:save", json!({"theme":"auto","ownerTitle":"测试"}));
+    let current=t.call("settings:get", json!({}));
+    assert_eq!(current["harnessAccount"],false);
+    t.call("settings:save",current);
+    assert!(t.ctx.run("settings:save",json!({"harnessAccount":true})).is_err());
     assert_eq!(
         fs::read(t.dir.join("config/pre-rust-v2.bak")).unwrap(),
         data
@@ -333,7 +353,7 @@ fn independent_growth_and_external_db_restore_in_isolation() {
 fn timeline_respects_schema_and_is_read_only() {
     let t = Fixture::new();
     let read = || t.call("memory:list", json!({"type":"insights","mode":"prod"}));
-    assert_eq!(read()["unsupported"].as_array().unwrap().len(), 3);
+    assert_eq!(read()["unsupported"], json!(["facts", "events"]));
     let db = rusqlite::Connection::open(t.dir.join("test-bridge/state/custom.db")).unwrap();
     db.execute_batch("ALTER TABLE facts ADD COLUMN visibility DEFAULT 'global';
         ALTER TABLE facts ADD COLUMN scope DEFAULT 'global';

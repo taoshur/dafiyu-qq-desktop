@@ -24,7 +24,7 @@ const state = {
     mode: 'prod',
     status: null,
     list: null,
-    type: 'candidates',
+    type: 'facts',
     q: '',
     dateFrom: '',
     dateTo: '',
@@ -40,7 +40,6 @@ const state = {
     sort: 'newest',
     selected: null,
     detail: null,
-    autoReview: null,
     showDeleted: false,
     changeAudit: [],
     refreshId: 0,
@@ -52,11 +51,9 @@ const state = {
   bili: { status: null, busy: false, error: null, timer: null, lastToastAt: 0 },
   douyin: {
     status: null, busy: false, running: false, error: null, loginOpen: false, draft: null,
-    dmPeople: [], contacts: [], chatPeople: [], tab: 'findings', findingsPage: 0,
+    contacts: [], chatPeople: [], tab: 'findings', findingsPage: 0,
     activityPageIndex: 0, activityItems: [], activityTotal: 0, activityBusy: false
   },
-  update: { check: null, busy: false, error: null, task: null, timer: null, notifiedVersion: null },
-  component: { check: null, busy: false, error: null },
   chatSettings: null,
   friendSettings: null,
   chatModels: [],
@@ -76,16 +73,28 @@ const state = {
 const PAGE_META = {
   diary: ['日记', '大肥鱼自己决定什么时候写；没有定时任务'],
   overview: ['总览', ''],
+  tools: ['本地工具','管理主人私聊中的绘画和翻唱指令'],
+  login: ['登录 QQ', '在本机登录页完成验证，扫码后可直接返回首页'],
+  agent: ['智能体','DeepSeek Harness · 会话、工具与运行状态'],
+  chat: ['对话','设置快速回复使用的模型与连接'],
+  friends: ['对话','设置好友申请的处理方式'],
+  behavior: ['对话','群聊参与、唤醒与主动联系'],
+  sessions: ['对话','查看会话，处理待办请求'],
+  access: ['对话','管理允许互动的好友和群聊'],
+  persona: ['人格','管理角色和说话风格'],
+  slang: ['人格','管理大肥鱼使用的词语'],
+  usage: ['用量与费用','按通道和会话查看模型用量与估算费用'],
+  storage: ['存储管理', '查看空间占用、清理临时文件和整理翻唱成品'],
   performance: ['性能监控', '资源占用、回复耗时与记忆库检查'],
   services: ['服务', '按依赖顺序启动，只停止由本软件启动的服务'],
-  embed: ['服务网页', '内嵌本机 WebUI；页面权限与原服务一致'],
+  embed: ['高级控制台', '内嵌本机 WebUI；页面权限与原服务一致'],
   setup: ['首次设置', '首次部署时设置 SnowLuma 密码；bridge 令牌由本机自动生成'],
   environment: ['环境安装', '检测 SnowLuma / qq-bridge / DSH；可自动安装的部分才提供一键安装'],
   startup: ['启动与恢复', '各开关互相独立；默认全部关闭'],
   logs: ['运行日志', '只读查看，不会删除或截断原文件'],
   env: ['环境检查', '启动前先确认运行时、配置与数据目录'],
-  config: ['设置', '桌面外观、聊天与好友设置'],
-  memory: ['长期记忆', '大肥鱼记住的人和事；真实记忆只读，练习副本可审核'],
+  config: ['设置', '桌面外观、启动方式与数据管理'],
+  memory: ['长期记忆', '大肥鱼记住的人、经历与计划'],
   bilibili: ['B站活动', '大肥鱼在 B 站看了什么；本机台账，不上传'],
   douyin: ['抖音值班', ''],
   singing: ['翻唱', '浏览本地曲库，生成并试听大肥鱼的翻唱'],
@@ -109,36 +118,6 @@ function stateText(serviceState) {
   if (serviceState === 'starting') return '启动中';
   if (serviceState === 'unknown') return '待确认';
   return '未运行';
-}
-
-function iconFor(id) {
-  if (id === 'snowluma') {
-    return '<svg viewBox="0 0 24 24"><path d="M3 8c2.2 0 2.2 3 4.4 3S9.6 8 11.8 8s2.2 3 4.4 3 2.2-3 4.4-3"/><path d="M3 14c2.2 0 2.2 3 4.4 3s2.2-3 4.4-3 2.2 3 4.4 3 2.2-3 4.4-3"/></svg>';
-  }
-  if (id === 'dsh') {
-    return '<svg viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12z"/></svg>';
-  }
-  return '<svg viewBox="0 0 24 24"><path d="M4 12c3-4 6-4 8 0s5 4 8 0"/><circle cx="12" cy="12" r="2.4"/><path d="M12 4v2M12 18v2"/></svg>';
-}
-
-function serviceCard(service) {
-  const status = service.state === 'running' ? 'state-running' : service.state === 'stopped' ? 'state-stopped' : 'state-degraded';
-  const icon = service.id === 'dsh' ? 'pink' : service.id === 'bridge' ? 'blue' : '';
-  return `<article class="card overview-service service-card" title="${esc(service.detail || '')}">
-    <span class="service-icon ${icon}" aria-hidden="true">${iconFor(service.id)}</span>
-    <div class="service-title"><h4>${esc(service.name)}</h4><p>${esc(service.role)}</p></div>
-    <span class="state-pill ${status}"><i class="dot"></i>${servicePhase(service,state.snap)}</span>
-  </article>`;
-}
-
-function envMini(snapshot) {
-  const rows = (snapshot.env || []).slice(0, 5).map((item) => `
-    <div class="env-mini-row">
-      <i class="mini-dot ${item.state}"></i>
-      <span>${esc(item.label)}</span>
-      <b>${item.state === 'ok' ? '正常' : item.state === 'warn' ? '注意' : '异常'}</b>
-    </div>`).join('');
-  return rows || '<div class="env-mini-row"><i class="mini-dot warn"></i><span>尚未检测</span></div>';
 }
 
 function layoutMemorySplit() {
@@ -178,10 +157,12 @@ function pruneEmptyDetailFields() {
   });
 }
 
+const viewScrollSelector = '.memory-table-wrap, .log-body, .table-wrap, [data-scroll-key]';
+
 function captureViewState() {
   const view = $('view');
   if (!view) return null;
-  const scrollables = [...view.querySelectorAll('.memory-table-wrap, .log-body, .table-wrap')];
+  const scrollables = [...view.querySelectorAll(viewScrollSelector)];
   const details = [...view.querySelectorAll('details')];
   const active = document.activeElement;
   return {
@@ -190,7 +171,7 @@ function captureViewState() {
     viewTop: view.scrollTop || 0,
     douyinTab: view.querySelector('.douyin-tab[aria-pressed="true"]')?.dataset.douyinTab,
     douyinCookie: state.page === 'douyin' ? $('douyin-cookie')?.value : undefined,
-    scrolls: scrollables.map((el) => ({ top: el.scrollTop, left: el.scrollLeft })),
+    scrolls: scrollables.map((el) => ({ top: el.scrollTop, left: el.scrollLeft, key: el.dataset.scrollKey })),
     openDetails: details.map((el) => el.open),
     activeId: active && active.id ? active.id : null,
     activeStart: active && typeof active.selectionStart === 'number' ? active.selectionStart : null,
@@ -203,9 +184,9 @@ function restoreViewState(saved) {
   if (state.page === 'douyin' && saved.douyinTab !== state.douyin.tab) return;
   const view = $('view');
   if (!view) return;
-  const scrollables = [...view.querySelectorAll('.memory-table-wrap, .log-body, .table-wrap')];
+  const scrollables = [...view.querySelectorAll(viewScrollSelector)];
   saved.scrolls.forEach((pos, index) => {
-    if (!scrollables[index]) return;
+    if (!scrollables[index] || scrollables[index].dataset.scrollKey !== pos.key) return;
     scrollables[index].scrollTop = pos.top;
     scrollables[index].scrollLeft = pos.left;
   });
@@ -249,7 +230,7 @@ function scheduleMemoryReviewExpiry() {
     m.reviewExpiryTimer = null;
     if (Number(m.reviewExpiresAt) > Date.now()) { scheduleMemoryReviewExpiry(); return; }
     normalizeMemoryReviewSession();
-    toast('生产审核解锁已过期，请重新解锁');
+    toast('记忆编辑解锁已过期，请重新解锁');
     if (state.page === 'memory') render();
   }, Math.max(50, remaining + 50));
 }
@@ -261,6 +242,7 @@ function render() {
   subtitle.textContent = meta[1];
   subtitle.hidden = !meta[1];
 
+  document.querySelector('[data-page="agent"]').hidden=!api.agentRead;
   const subnav = $('section-nav');
   const currentLink = subnav.querySelector(`[data-open-page="${state.page}"]`);
   const currentSection = currentLink?.parentElement;
@@ -280,6 +262,7 @@ function render() {
   });
   $('side-greeting').textContent = greeting(state.settings?.ownerTitle);
 
+  $('refresh-btn').hidden=['agent','chat','friends','tools'].includes(state.page);
   const on = Boolean(state.control?.enabled);
   const safeMode = Boolean(state.info?.safeMode);
   const pill = document.getElementById('mode-pill');
@@ -305,7 +288,13 @@ function render() {
   let html = '';
   if (state.page === 'overview') html = overview(snapshot);
   else if (state.page === 'performance') html = performancePage();
+  else if (state.page === 'storage') html = storagePage();
   else if (state.page === 'services') html = servicesPage(snapshot);
+  else if (state.page === 'tools') html = toolsPage();
+  else if (state.page === 'agent') html = agentUI.html();
+  else if (state.page === 'chat') html = chatPage();
+  else if (state.page === 'friends') html = friendsPage();
+  else if (isPanel(state.page)) html = panelPage(snapshot);
   else if (state.page === 'embed') html = embedPage(snapshot);
   else if (state.page === 'setup') html = setupPage();
   else if (state.page === 'environment') html = environmentPage();
@@ -333,32 +322,15 @@ function render() {
     state.lastRenderedPage = state.page;
   }
 
-  if (state.page === 'overview') loadRecentLog();
+  if (state.page === 'overview') refreshHomeStats();
   if (state.page === 'logs') {
     renderLogBody();
     loadLogs();
   }
-  if (state.page === 'embed') setTimeout(() => { placeEmbed(); }, 0);
+  if (usesWebview(state.page)) setTimeout(() => { placeEmbed(); }, 0);
   pruneEmptyDetailFields();
   polishBiliTable();
   renderGuide(state);
-}
-
-async function loadRecentLog() {
-  try {
-    const result = await api.logsTail({ source: 'bridge', lines: 6 });
-    const target = $('recent-log');
-    if (!target) return;
-    if (!result.exists) {
-      target.textContent = '还没有 bridge.log（桥接尚未启动过）';
-      return;
-    }
-    target.textContent = (result.lines || []).join('\n') || '（空）';
-    target.scrollTop = target.scrollHeight;
-  } catch (error) {
-    const target = $('recent-log');
-    if (target) target.textContent = `读取失败：${error.message}`;
-  }
 }
 
 function highlight(line) {
@@ -604,7 +576,7 @@ function showModal({ title, body, confirmText = '确认', danger = false, onConf
 }
 
 // Rust reads ports, process owners and health endpoints without the scheduled-task probes.
-const serviceWatch = { timer: null, request: null, again: false, revision: 0, extras: null, extrasAt: 0 };
+const serviceWatch = { stable: 0, timer: null, request: null, again: false, revision: 0, extras: null, extrasAt: 0 };
 function servicesVisible() {
   return Boolean(api.serviceSnapshot && state.page === 'services' && !document.hidden);
 }
@@ -653,13 +625,17 @@ function refreshServices() {
         state.snap = snapshot;
         if (control) state.control = control;
         state.error = null;
-        if (before !== serviceViewKey()) render();
-        else {
+        if (before !== serviceViewKey()) {
+          serviceWatch.stable = 0;
+          render();
+        } else {
+          serviceWatch.stable = Math.min(2, serviceWatch.stable + 1);
           const clock = $('service-checked');
           if (clock) clock.textContent = serviceCheckedAt();
         }
       } catch (error) {
         if (revision !== serviceWatch.revision || !servicesVisible()) continue;
+        serviceWatch.stable = 0;
         const message = `无法读取运行状态：${error.message}`;
         if (state.error !== message) { state.error = message; render(); }
       }
@@ -667,8 +643,15 @@ function refreshServices() {
   })().finally(() => {
     serviceWatch.request = null;
     if (!servicesVisible()) return;
-    const starting = state.serviceAction || state.snap?.services?.some(item => item.state === 'starting');
-    const interval=starting ? 450 : (state.settings?.resourceMode==='eco' ? 1800 : 800);
+    const transitioning = state.serviceAction || state.batchStop || state.snap?.services?.some(
+      item => item.state === 'starting' || item.recovering);
+    const mode = state.settings?.resourceMode;
+    // A native port/exit event still requests a fresh snapshot immediately.
+    // The slower fallback covers login and health changes on the same ports.
+    const stable = serviceWatch.stable >= 2 && !state.error && !state.snap?.qq?.needsLogin &&
+      !state.snap?.services?.some(item => item.state === 'degraded');
+    const interval = transitioning ? 450 : stable ? (mode==='eco'?5000:mode==='performance'?1200:2400)
+      : (mode==='eco'?1800:800);
     const scanMs=state.error ? 0 : Number(state.snap?.elapsedMs) || 0;
     serviceWatch.timer=setTimeout(refreshServices,Math.max(300,interval-Math.max(0,scanMs)));
   });
@@ -677,6 +660,7 @@ function refreshServices() {
 
 function syncServiceWatch() {
   if (!api.serviceSnapshot) return;
+  serviceWatch.stable = 0;
   api.watchServices?.(servicesVisible()).catch(() => {});
   serviceWatch.revision++;
   clearTimeout(serviceWatch.timer);
@@ -693,14 +677,17 @@ async function runServiceAction(id, label, action) {
   if (!api.serviceSnapshot) return action();
   if (state.serviceAction) throw new Error('请等待当前操作完成');
   state.diagnosticReport=null;
+  serviceWatch.stable = 0;
   state.serviceAction = { id, label };
-  if (servicesVisible()) render();
+  if (servicesVisible() || state.page==='overview') render();
   try {
     return await action();
   } finally {
+    serviceWatch.stable = 0;
     // Discard any probe that began before the control command completed.
     serviceWatch.revision++;
     state.serviceAction = null;
+    if (state.page==='overview') render();
     if (servicesVisible()) {
       render();
       // Successful operations refresh immediately. Also cover failure and confirmation paths.
@@ -722,6 +709,7 @@ async function refreshControl() {
 
 async function refreshAll() {
   if (servicesVisible()) return refreshServices();
+  if(state.page==='overview')return refresh(true);
   await refresh(false);
   await refreshControl();
   render();
@@ -806,7 +794,7 @@ async function retryProfile() {
 
 async function startService(id, env = {}) {
   if (!state.control.enabled) { toast('真实控制未启用：请先在服务页开启'); return; }
-  toast('正在启动，等待健康检查…');
+  if (!api.serviceSnapshot) toast('正在启动，等待健康检查…');
   try {
     const result = await runServiceAction(id, '正在启动…', () => api.controlStart(id, env));
     if (result.ok) {
@@ -824,7 +812,7 @@ async function stopService(id, { force = false, thenStart = false, confirmBusy =
   try {
     const result = await runServiceAction(id, '正在停止…', () => api.controlStop(id, force, confirmBusy));
     if (result.ok) {
-      toast(`已停止 ${id}${result.forced ? '（强制结束）' : ''}${result.sentinel ? '；已保留 watchdog 哨兵，避免被自动拉起' : ''}`);
+      if (!thenStart) toast(`已停止 ${id}${result.forced ? '（强制结束）' : ''}${result.sentinel ? '；已保留 watchdog 哨兵，避免被自动拉起' : ''}`);
       await refreshAll();
       if (thenStart) await startService(id);
       return;
@@ -892,7 +880,7 @@ function askRestart(id) {
   const record = state.control.records[id];
   if (!record) { toast('只有由本软件启动的服务才能重启'); return; }
   showModal({
-    title: `重启 ${id}？`,
+    title: id==='bridge'?'重启回复服务？':`重启 ${id}？`,
     body: '会先停止再启动，期间服务短暂不可用。停止阶段同样优先正常退出，超时需再次确认强制结束。',
     confirmText: '重启',
     danger: true,
@@ -1149,6 +1137,27 @@ function migrateProfile(back) {
   });
 }
 
+function toolsPage(){
+  const active=state.settings?.residentTools===true;
+  return `<section class="card panel"><div class="section-title"><h3>主人私聊指令</h3><span>${active?'已开启':'已关闭'}</span></div>
+    <label><input type="checkbox" id="cfg-owner-tools" ${active?'checked':''}> 允许主人直接调用已配置的本机绘画与翻唱工具</label>
+    <div class="overview-item"><div><h3>绘画</h3><p>发送「/画图 描述」，例如「/画图 黄昏海边的小猫」。</p></div></div>
+    <div class="overview-item"><div><h3>点歌</h3><p>发送「/点歌 完整曲名」，同名歌曲可以回复编号选择。</p></div>
+    <button type="button" class="btn" data-open-page="singing">打开曲库</button></div>
+    <div class="backup-toolbar"><button type="button" class="btn primary" id="save-tools" ${state.info?.safeMode || !state.settings?'disabled':''}>保存工具设置</button>
+    <span class="backup-hint">重启回复服务后生效。其他会话的工具权限保持不变。</span></div></section>`;
+}
+async function saveTools(){
+  const button=$('save-tools');
+  if(!button || button.disabled || profileBusy)return;
+  button.disabled=true;
+  try{
+    state.settings=await api.settingsSave({residentTools:$('cfg-owner-tools').checked});
+    toast('已保存，请在总览重启回复服务');
+    if(state.page==='tools') render();
+  }catch(error){toast(error.message)}finally{button.disabled=false}
+}
+
 async function saveDesktopPaths() {
   if(profileBusy)return toast('请等待迁移完成');
   const ownerTitle = $('cfg-ownerTitle')?.value.trim();
@@ -1160,12 +1169,12 @@ async function saveDesktopPaths() {
     const current = await api.settingsGet();
     const saved = await api.settingsSave({
       ownerTitle, repoRoot, snowlumaRoot, dshExe, theme,
-      residentTools: $('cfg-owner-tools')?.checked ?? current.residentTools === true,
+      ...($('cfg-harness')?{embeddedHarness:$('cfg-harness').checked}:{}),
       resourceMode: $('cfg-resource-mode')?.value || current.resourceMode || 'balanced'
     });
     state.settings = saved;
     applyTheme(saved.theme);
-    toast('桌面设置已保存（未重启服务，未改项目配置）');
+    toast(saved.embeddedHarness!==current.embeddedHarness?'已保存，请在总览重启回复服务':'桌面设置已保存（未重启服务，未改项目配置）');
     await refresh(true);
   } catch (error) {
     toast(`保存失败：${error.message}`);
@@ -1311,13 +1320,13 @@ async function importMaiBotMemory() {
         `数据表：${preview.table}`,
         `可导入：${preview.importable} / ${preview.total} 条${preview.truncated ? '（单次上限 10000 条）' : ''}`,
         '',
-        '导入后会写入「待确认候选」，不会直接写入正式记忆，也不会修改人格强度。',
+        '外部资料仅作存档，不参与聊天召回。',
         '重复导入会自动去重；导入前会自动备份一次目标记忆库。',
         '',
         '预览：',
         ...sample
       ].join('\n'),
-      confirmText: '导入为待审核候选',
+      confirmText: '导入为参考资料',
       onConfirm: async () => {
         try {
           const result = await api.memoryMaiBotImport(picked.path, state.memory.mode);
@@ -1337,10 +1346,10 @@ async function importMaiBotMemory() {
   }
 }
 
-async function refreshFriendSettings() {
+async function refreshFriendSettings(redraw=true) {
   try { state.friendSettings = await api.friendSettingsGet(); }
   catch { state.friendSettings = null; }
-  if (state.page === 'config') render();
+  if (redraw && state.page === 'friends') render();
 }
 
 async function saveFriendSettings() {
@@ -1348,21 +1357,21 @@ async function saveFriendSettings() {
   const maxPerDay = Number(document.getElementById('friend-auto-max')?.value) || 5;
   try {
     state.friendSettings = await api.friendSettingsSave({ autoApprove, maxPerDay });
-    toast('好友设置已保存；重启 qqbridge 后生效');
+    toast('好友设置已保存，请在总览重启回复服务');
     await refreshFriendSettings();
   } catch (error) {
     toast(`保存好友设置失败：${error.message}`);
   }
 }
 
-async function refreshChatSettings() {
+async function refreshChatSettings(redraw=true) {
   try {
     state.chatSettings = await api.chatSettingsGet();
   } catch (error) {
     state.chatSettings = null;
     state.chatModelsError = error.message;
   }
-  if (state.page === 'config') render();
+  if (redraw && state.page === 'chat') render();
 }
 
 async function detectChatModels() {
@@ -1403,37 +1412,11 @@ async function saveChatSettings() {
   try {
     const result = await api.chatSettingsSave({ enabled, baseUrl, apiKey, model });
     state.chatSettings = result;
-    toast('聊天设置已保存；重启 qqbridge 后生效');
+    toast('聊天设置已保存，请在总览重启回复服务');
     await refreshChatSettings();
   } catch (error) {
     toast(`保存聊天设置失败：${error.message}`);
   }
-}
-
-async function refreshAutoReview() {
-  try {
-    state.memory.autoReview = await api.memoryAutoReviewGet();
-  } catch {
-    state.memory.autoReview = null;
-  }
-  if (state.page === 'memory') render();
-}
-
-async function saveAutoReview() {
-  const enabled = Boolean(document.getElementById('auto-review-enabled')?.checked);
-  const minConfidence = Number(document.getElementById('auto-review-min-confidence')?.value) || 0.55;
-  const maxPerDay = Number(document.getElementById('auto-review-max-per-day')?.value) || 0;
-  const kinds = [];
-  if (document.getElementById('auto-review-fact')?.checked) kinds.push('fact');
-  if (document.getElementById('auto-review-event')?.checked) kinds.push('event');
-  try {
-    const result = await api.memoryAutoReviewSave({ enabled, minConfidence, maxPerDay, kinds });
-    state.memory.autoReview = result;
-    toast('自动审核设置已保存；重启 qqbridge 后生效');
-  } catch (error) {
-    toast(`保存自动审核设置失败：${error.message}`);
-  }
-  if (state.page === 'memory') render();
 }
 
 async function refreshMemory(doRender = true) {
@@ -1442,7 +1425,7 @@ async function refreshMemory(doRender = true) {
   m.busy = true;
   try {
     const query = {
-      mode: m.mode, type: m.type, q: m.q, dateFrom: m.dateFrom, dateTo: m.dateTo,
+      mode: m.mode, type: m.type === 'plans' ? 'facts' : m.type, plansOnly: m.type === 'plans', q: m.q, dateFrom: m.dateFrom, dateTo: m.dateTo,
       status: m.statusFilter, limit: m.pageSize, offset: (m.page - 1) * m.pageSize, sort: m.sort,
       includeDeleted: m.showDeleted === true
     };
@@ -1513,7 +1496,7 @@ async function initMemoryTest() {
     body: [
       '会在本机桌面目录创建一个练习用的记忆库，里面是合成数据，不包含真实聊天或真实记忆。',
       '真实记忆仍然只读，不会被复制、修改或删除。',
-      '创建后可以在练习副本里体验“确认/不记住”的审核流程。'
+      '创建后可以在练习副本中查看记忆。'
     ].join('\n'),
     confirmText: '创建',
     onConfirm: async () => {
@@ -1551,11 +1534,10 @@ function askMemoryDeadRetry(batchKey) {
 
 async function unlockMemoryReview() {
   showModal({
-    title: '解锁生产记忆审核',
+    title: '解锁记忆编辑',
     body: [
-      '生产审核可以直接修改真实记忆库，只允许在你本人操作时使用。',
-      '解锁有效期 10 分钟；不会自动批准任何候选，也不会关闭 observeOnly。',
-      '批准、编辑、拒绝、撤销都会写入本地审计日志。'
+      '解锁后可以新增、纠正或删除真实记忆，修改会写入本地审计日志。',
+      '解锁有效期 10 分钟。平时无需解锁，大肥鱼会自动整理记忆。'
     ],
     confirmText: '我确认，解锁',
     danger: true,
@@ -1566,7 +1548,7 @@ async function unlockMemoryReview() {
         state.memory.reviewToken = result.token;
         state.memory.reviewExpiresAt = result.expiresAt;
         scheduleMemoryReviewExpiry();
-        toast(`生产审核已解锁（${result.actor}）`);
+        toast(`记忆编辑已解锁（${result.actor}）`);
         render();
       } catch (error) {
         toast(`解锁失败：${error.message}`);
@@ -1575,32 +1557,10 @@ async function unlockMemoryReview() {
   });
 }
 
-async function reviewProductionCandidate(action, id, edit = null) {
-  if (!state.memory.reviewUnlocked || !state.memory.reviewToken) {
-    toast('请先解锁生产审核');
-    return;
-  }
-  const requestId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  try {
-    state.memory.reviewBusy = true;
-    const result = await api.memoryReview({
-      mode: 'prod', id, action, edit, token: state.memory.reviewToken, requestId,
-      reason: `desktop production ${action}`
-    });
-    toast(`${action === 'undo' ? '已撤销' : action === 'edit' ? '已保存编辑' : action === 'reject' ? '已拒绝' : '已批准'}${result.already ? '（重复请求已幂等处理）' : ''}`);
-    if (action === 'undo' || action === 'apply' || action === 'reject') state.memory.selected = null;
-    await refreshMemory();
-  } catch (error) {
-    toast(`审核失败：${error.message}`);
-  } finally {
-    state.memory.reviewBusy = false;
-  }
-}
-
 function confirmedLabel(type) { return type === 'event' ? '事件' : '事实'; }
 
 function reviewGrowthCandidateAction(id, action) {
-  if (!state.memory.reviewUnlocked || normalizeMemoryReviewSession()) { toast('请先解锁生产审核'); return; }
+  if (!state.memory.reviewUnlocked || normalizeMemoryReviewSession()) { toast('请先解锁记忆编辑'); return; }
   const label = action === 'apply' ? '采纳' : '拒绝';
   showModal({
     title: `${label}成长候选 #${id}？`,
@@ -1652,7 +1612,7 @@ async function openGrowthDetail() {
 }
 
 function askConfirmedCreate(type) {
-  if (state.memory.mode !== 'prod' || !state.memory.reviewUnlocked || normalizeMemoryReviewSession()) { toast('请先解锁生产审核'); return; }
+  if (state.memory.mode !== 'prod' || !state.memory.reviewUnlocked || normalizeMemoryReviewSession()) { toast('请先解锁记忆编辑'); return; }
   const isEvent = type === 'event';
   const root = $('modal-root');
   root.innerHTML = `
@@ -1704,7 +1664,7 @@ function askConfirmedCreate(type) {
 
 function askConfirmedEdit(type, id) {
   if (state.memory.mode !== 'prod' || !state.memory.reviewUnlocked || normalizeMemoryReviewSession()) {
-    toast('请先解锁生产审核');
+    toast('请先解锁记忆编辑');
     return;
   }
   const row = state.memory.detail?.candidate;
@@ -1768,7 +1728,7 @@ function askConfirmedEdit(type, id) {
 }
 
 function askConfirmedDelete(type, id) {
-  if (state.memory.mode !== 'prod' || !state.memory.reviewUnlocked || normalizeMemoryReviewSession()) { toast('请先解锁生产审核'); return; }
+  if (state.memory.mode !== 'prod' || !state.memory.reviewUnlocked || normalizeMemoryReviewSession()) { toast('请先解锁记忆编辑'); return; }
   showModal({
     title: `删除${confirmedLabel(type)} #${id}？`,
     body: '不会物理删除，只会从有效记忆里隐藏；之后可以在「已删除」里恢复。会写入本地审计。',
@@ -1787,7 +1747,7 @@ function askConfirmedDelete(type, id) {
 }
 
 function restoreConfirmedRecord(type, id) {
-  if (state.memory.mode !== 'prod' || !state.memory.reviewUnlocked || normalizeMemoryReviewSession()) { toast('请先解锁生产审核'); return; }
+  if (state.memory.mode !== 'prod' || !state.memory.reviewUnlocked || normalizeMemoryReviewSession()) { toast('请先解锁记忆编辑'); return; }
   showModal({
     title: `恢复${confirmedLabel(type)} #${id}？`,
     body: '会把这条记录恢复到有效记忆；不会重新写入来源消息。会写入本地审计。',
@@ -1802,79 +1762,14 @@ function restoreConfirmedRecord(type, id) {
   });
 }
 
-function askMemoryEdit(id) {
-  if (state.memory.mode !== 'prod' || !state.memory.reviewUnlocked || normalizeMemoryReviewSession()) { toast('请先解锁生产审核'); return; }
-  const selected = state.memory.detail?.candidate;
-  if (!selected || Number(selected.id) !== Number(id)) { toast('请先打开候选详情'); return; }
-  const isEvent = String(selected.kind) === 'event';
-  const current = isEvent ? (selected.summary || '') : (selected.value || '');
-  const next = window.prompt(isEvent ? '编辑事件摘要' : '编辑事实内容', current);
-  if (next == null) return;
-  const edit = next.trim() === current ? {} : isEvent ? { summary: next.trim() } : { value: next.trim() };
-  if (!isEvent && !selected.subject_qq) {
-    const qq = window.prompt('补全主体 QQ（仅限这批消息中的发言人或私聊对方，留空暂不补全）', '');
-    if (qq == null) return;
-    if (qq.trim()) edit.subject_qq = qq.trim();
-  }
-  if (!Object.keys(edit).length) return;
-  reviewProductionCandidate('edit', id, edit);
-}
-
-function askMemoryReview(action, id) {
-  if (state.memory.mode === 'prod') {
-    if (!state.memory.reviewUnlocked) { toast('请先解锁生产审核'); return; }
-    const label = action === 'apply' ? '批准写入生产记忆' : action === 'reject' ? '拒绝候选' : action === 'undo' ? '撤销这次写入' : '保存编辑';
-    showModal({
-      title: `${label} #${id}？`,
-      body: action === 'undo' ? '撤销不会物理删除：事实会标记为 retracted，事件会标记为 retracted_at，仍保留审计。' : '这是生产记忆修改，会写入本地审计日志。',
-      danger: action !== 'apply',
-      confirmText: label,
-      onConfirm: () => reviewProductionCandidate(action, id)
-    });
-    return;
-  }
-  if (state.memory.mode !== 'test') {
-    toast('真实记忆只读：请先切换到「练习副本」再审核');
-    return;
-  }
-  const label = action === 'apply' ? '确认并写入练习副本' : '不记住这条';
-  showModal({
-    title: `${label} #${id}？`,
-    body: action === 'apply'
-      ? '只会写入练习副本，不会修改真实记忆。写入前会检查涉及的人和生效范围。'
-      : '只是把练习副本里的这条候选标记为“不采纳”，不会删除来源消息。',
-    confirmText: label,
-    danger: action === 'reject',
-    onConfirm: async () => {
-      try {
-        const result = await api.memoryReview({ mode: 'test', id, action, reason: `desktop ${action}` });
-        toast(`${label}完成${result.refId ? `（#${result.refId}）` : ''}`);
-        await refreshMemory();
-      } catch (error) {
-        toast(`${label}失败：${error.message}`);
-      }
-    }
-  });
-}
-
 let toastTimer = null;
 function toast(message) {
   const node = $('toast');
+  if (!node) return;
   node.textContent = message;
   node.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => node.classList.remove('show'), 4200);
-}
-
-async function simulate(id, op) {
-  try {
-    const result = await api.serviceAction({ id, action: op });
-    const plan = (result.plan || []).join('\n· ');
-    toast(`${result.message}\n· ${plan}`);
-    if (state.page === 'logs') loadLogs();
-  } catch (error) {
-    toast(`模拟操作失败：${error.message}`);
-  }
 }
 
 function isFormInteractionActive() {
@@ -1885,6 +1780,8 @@ function isFormInteractionActive() {
 
 async function refresh(showSpin = true) {
   if (state.page === 'performance') return refreshPerformance();
+  if (usesWebview(state.page)) return showSpin ? syncEmbed() : undefined;
+  if (state.page==='agent'||state.page==='chat'||state.page==='friends'||state.page==='tools') return;
   if (servicesVisible()) {
     if (showSpin) $('refresh-btn').classList.add('is-spinning');
     try {
@@ -1903,13 +1800,13 @@ async function refresh(showSpin = true) {
   // until the page revision is checked, and never block migration on this read.
   const initialOverview = firstSnapshot && state.page==='overview';
   const controls = initialOverview ? api.controlState().then(value=>({value}),()=>null) : null;
-  const watchdog = initialOverview ? api.watchdogStatus().catch(()=>null) : null;
+  const needWatchdog = ['services','startup'].includes(state.page);
   const initialMemory = initialOverview
     ? api.memoryStatus('prod').catch(()=>({error:true})) : null;
   if (showSpin) $('refresh-btn').classList.add('is-spinning');
   try {
     try {
-      const snapshot = await api.snapshot();
+      const snapshot = await (showSpin && api.serviceSnapshot ? api.serviceSnapshot() : api.snapshot());
       if (revision !== serviceWatch.revision && state.snap) return;
       state.snap = snapshot;
       state.error = null;
@@ -1928,14 +1825,14 @@ async function refresh(showSpin = true) {
       controls ? controls.then(result=>{
         if(result && revision===serviceWatch.revision) state.control=result.value;
       }) : refreshControl(),
-      (watchdog || api.watchdogStatus()).then((value) => {
+      needWatchdog && api.watchdogStatus().then((value) => {
         if(revision===serviceWatch.revision) state.watchdog = value;
       }, () => { if(revision===serviceWatch.revision) state.watchdog = null; })
     ];
     if (['services', 'startup'].includes(state.page)) {
       checks.push(api.startupStatus().then((value) => { state.startupStatus = value; }, () => { state.startupStatus = null; }));
     }
-    if (state.page === 'overview' || state.page === 'memory') {
+    if (state.page === 'overview') {
       checks.push((initialMemory || api.memoryStatus('prod')).then((value) => { if(revision===serviceWatch.revision) state.memoryOverview = value; }, () => { if(revision===serviceWatch.revision) state.memoryOverview = {error:true}; }));
     }
     try { await Promise.all(checks); } finally { if(progressive!==null)clearTimeout(progressive); }
@@ -1943,6 +1840,7 @@ async function refresh(showSpin = true) {
 
     // Background refreshes preserve open native form controls.
     if (showSpin === false && isFormInteractionActive()) return;
+    if (usesWebview(state.page) || ['agent','chat','friends','tools'].includes(state.page)) return;
     if (state.page === 'logs') updateLogMetaOnly();
     else if (state.page !== 'setup') render();
   } finally {
@@ -1960,7 +1858,7 @@ function updateLogMetaOnly() {
 
 
 async function placeEmbed() {
-  if (state.page !== 'embed') return;
+  if (!usesWebview(state.page)) return;
   const slot = $('embed-slot');
   if (!slot) return;
   const rect = slot.getBoundingClientRect();
@@ -1971,6 +1869,22 @@ async function placeEmbed() {
 
 // Keep view creation and teardown in order, even across fast tab changes.
 let embedRevision = 0;
+const homePanels = Object.freeze({login:'',behavior:'social-v2',sessions:'sessions',access:'access',persona:'persona',slang:'slang',usage:'usage'});
+function isPanel(page){return Object.hasOwn(homePanels,page)}
+function usesWebview(page){return page==='embed'||isPanel(page)}
+function panelPage(snapshot){
+  const e=state.embed, login=state.page==='login';
+  const message=e.error || (e.busy?'正在连接…':'');
+  return `<section class="card home-panel">
+    <div class="home-panel-head">
+      <span role="status">${esc(message || (login?'请在下方完成 QQ 登录。':'更改会写入当前使用的项目。'))}</span>
+      ${login?'<button type="button" class="btn" data-open-page="overview">返回首页</button>':''}
+      ${e.error?'<button type="button" class="btn" data-open-page="services">组件管理</button>':''}
+      <button type="button" class="btn ghost" id="embed-reload" ${e.busy?'disabled':''}>重新加载</button>
+    </div>
+    <div id="embed-slot" class="embed-slot" data-service="${e.service}"></div>
+  </section>`;
+}
 let embedQueue = Promise.resolve();
 function hideEmbed() {
   ++embedRevision;
@@ -1979,10 +1893,10 @@ function hideEmbed() {
   return embedQueue;
 }
 function syncEmbed() {
-  if (state.page !== 'embed') return;
+  if (!usesWebview(state.page)) return;
   const e = state.embed;
-  const service = e.service, revision = ++embedRevision;
-  const active = () => revision === embedRevision && state.page === 'embed' && service === e.service;
+  const page=state.page, service=e.service, revision=++embedRevision;
+  const active = () => revision === embedRevision && state.page === page && service === e.service;
   e.busy = true;
   e.error = null;
   e.result = null;
@@ -1990,7 +1904,7 @@ function syncEmbed() {
   const show = async () => {
     if (!active()) return;
     try {
-      const result = await api.embedShow(service);
+      const result = await api.embedShow(service, homePanels[page] || '');
       if (!active()) return;
       e.result = result;
       if (!result?.ok) e.error = result?.reason || '内嵌页面加载失败';
@@ -2239,49 +2153,6 @@ async function clearDouyinCookie() {
   }
 }
 
-async function sendDouyinComment() {
-  const awemeId = String($('douyin-comment-aweme')?.value || '').trim();
-  const text = String($('douyin-comment-text')?.value || '').trim();
-  const confirm = Boolean($('douyin-comment-confirm')?.checked);
-  if (!awemeId || !text) { toast('填视频 ID 和评论内容'); return; }
-  if (!confirm) { toast('需要先勾选确认发布评论'); return; }
-  state.douyin.busy = true;
-  try {
-    const result = await api.douyinComment({ awemeId, text, confirm: true });
-    if (result?.ok === false && result?.reason) toast(`评论未执行：${result.reason}`);
-    else toast('评论已发送');
-    await refreshDouyin({ force: true });
-  } catch (error) {
-    state.douyin.error = error.message;
-    toast(`评论失败：${error.message}`);
-  } finally {
-    state.douyin.busy = false;
-    if (state.page === 'douyin') render();
-  }
-}
-
-async function sendDouyinDm() {
-  const toId = String($('douyin-dm-id')?.value || '').trim();
-  const to = String($('douyin-dm-to')?.value || '').trim();
-  const text = String($('douyin-dm-text')?.value || '').trim();
-  const confirm = Boolean($('douyin-dm-confirm')?.checked);
-  if (!text || (!toId && !to)) { toast('填私信对象和内容'); return; }
-  if (!confirm) { toast('需要先勾选确认发送私信'); return; }
-  state.douyin.busy = true;
-  try {
-    const result = await api.douyinDm({ toId, to, text, confirm: true });
-    if (result?.ok === false && result?.reason) toast(`私信未执行：${result.reason}`);
-    else toast('私信已发送');
-    await refreshDouyin({ force: true });
-  } catch (error) {
-    state.douyin.error = error.message;
-    toast(`私信失败：${error.message}`);
-  } finally {
-    state.douyin.busy = false;
-    if (state.page === 'douyin') render();
-  }
-}
-
 async function douyinLoginStart() {
   if (state.douyin.busy) return;
   state.douyin.busy = true;
@@ -2397,210 +2268,6 @@ async function loadDouyinContacts({ silent = false } = {}) {
   } finally {
     state.douyin.busy = false;
     if (state.page === 'douyin') render();
-  }
-}
-
-async function loadDouyinDmPeople() {
-  state.douyin.busy = true;
-  try {
-    const result = await api.douyinDmList();
-    if (!result?.ok) throw new Error(result?.reason || '读取失败');
-    state.douyin.dmPeople = Array.isArray(result.people) ? result.people : [];
-    toast(`已读取 ${state.douyin.dmPeople.length} 个会话`);
-  } catch (error) {
-    state.douyin.error = error.message;
-    toast(`读取互关好友失败：${error.message}`);
-  } finally {
-    state.douyin.busy = false;
-    if (state.page === 'douyin') render();
-  }
-}
-
-async function refreshUpdate({ silent = false } = {}) {
-  if (state.update.busy) return;
-  state.update.busy = true;
-  state.update.error = null;
-  try {
-    state.update.check = await api.updateCheck();
-    if (state.update.check?.available) {
-      const latest = state.update.check.latestVersion;
-      // Every launch gets one visible reminder for each newly discovered version.
-      if (state.update.notifiedVersion !== latest) {
-        state.update.notifiedVersion = latest;
-        if (state.page !== 'about') render();
-      }
-    }
-    if (state.page === 'about') render();
-  } catch (error) {
-    state.update.error = error.message;
-    if (state.page === 'about') render();
-  } finally {
-    state.update.busy = false;
-  }
-}
-
-async function refreshComponent({ silent = false } = {}) {
-  if (state.component.busy) return;
-  state.component.busy = true;
-  state.component.error = null;
-  try {
-    state.component.check = await api.componentCheck();
-    if (state.page === 'about') render();
-  } catch (error) {
-    state.component.error = error.message;
-    if (!silent && state.page === 'about') toast(`检查组件更新失败：${error.message}`);
-    if (state.page === 'about') render();
-  } finally {
-    state.component.busy = false;
-  }
-}
-
-async function updateQqbridgeComponent() {
-  const check = state.component.check;
-  if (!check?.available) { toast('当前没有可用的 qqbridge 更新'); return; }
-  showModal({
-    title: `一键更新 qqbridge ${check.latestVersion}`,
-    body: [
-      `当前版本：${check.currentVersion}`,
-      `目标版本：${check.latestVersion}`,
-      '先下载、检查翻唱兼容性并备份即将替换的文件。',
-      '仅在桥接空闲时切换。自管桥接运行中会正常停机、重启并校验业务状态。'
-    ].join('\n'),
-    confirmText: '开始更新',
-    onConfirm: async () => {
-      state.component.busy = true;
-      try {
-        const result = await api.componentUpdate();
-        toast(`qqbridge 已更新到 ${result.latestVersion}`);
-        state.component.check = null;
-        await refreshControl();
-        await refreshComponent({ silent: true });
-      } catch (error) {
-        toast(`qqbridge 更新失败：${error.message}`);
-      } finally {
-        state.component.busy = false;
-        if (state.page === 'about') render();
-      }
-    }
-  });
-}
-
-function renderLiveUpdate() {
-  const el = $('update-live');
-  if (el) el.innerHTML = updatePanel();
-  else render();
-}
-
-function pollUpdate() {
-  if (state.update.timer) return;
-  const startedAt = Date.now();
-  state.update.timer = setInterval(async () => {
-    try {
-      const task = await api.updateStatus();
-      if (task) state.update.task = task;
-      const active = task && !['completed', 'failed', 'cancelled'].includes(task.status);
-      if (!active) {
-        // update:download IPC does not resolve until the download finishes.
-        // Keep polling briefly so the task can appear after the request starts.
-        if (!task && Date.now() - startedAt < 15000) return;
-        clearInterval(state.update.timer);
-        state.update.timer = null;
-        if (state.page === 'about') renderLiveUpdate();
-        if (task?.status === 'completed') toast('安装程序已打开；完成后请手动重启控制中心');
-        if (task?.status === 'failed') toast(`更新失败：${task.error || '未知错误'}`);
-      } else if (state.page === 'about') renderLiveUpdate();
-    } catch { /* ignore transient poll errors */ }
-  }, 800);
-}
-
-async function performManagerUpdate() {
-  state.update.busy = true;
-  try {
-    // Start polling before awaiting the IPC call: update:download only
-    // resolves after the full download, so awaiting first hid all progress.
-    const request = api.updateDownload();
-    pollUpdate();
-    const result = await request;
-    state.update.task = result.task || null;
-    if (!result.ok) {
-      toast(`更新失败：${result.reason}`);
-    } else {
-      toast('安装程序已打开');
-    }
-    if (state.page === 'about') render();
-  } catch (error) {
-    toast(`更新失败：${error.message}`);
-  } finally {
-    state.update.busy = false;
-  }
-}
-
-function downloadUpdate() {
-  const check = state.update.check;
-  if (!check?.available) { toast('当前没有可用更新'); return; }
-  showModal({
-    title: `下载并安装 ${check.latestVersion}？`,
-    body: [
-      `将从 GitHub Release 下载 ${check.asset?.name || '安装包'}。`,
-      check.asset?.digest ? `SHA256：${check.asset.digest}` : '该 Release 没有提供摘要，将只校验来源域名。',
-      '下载完成后会打开安装程序；不会静默安装，也不会自动关闭当前控制中心。'
-    ].join('\n'),
-    confirmText: '下载并打开',
-    onConfirm: performManagerUpdate
-  });
-}
-
-async function updateAllComponents() {
-  const manager = state.update.check;
-  const component = state.component?.check;
-  if (!manager?.available) { toast('当前没有可用的管理器更新'); return; }
-  if (!component?.available) { toast('当前没有可用的 qqbridge 组件更新'); return; }
-  showModal({
-    title: '全部更新（管理器 + qqbridge）',
-    body: [
-      `管理器：${manager.currentVersion || state.info?.version || '当前'} → ${manager.latestVersion}`,
-      `qqbridge：${component.currentVersion} → ${component.latestVersion}`,
-      '',
-      '先验证并更新 qqbridge，成功后再下载并打开管理器安装包。',
-      '更新时保护现用翻唱和运行数据。'
-    ].join('\n'),
-    confirmText: '开始全部更新',
-    onConfirm: async () => {
-      state.update.busy = true;
-      state.component.busy = true;
-      try {
-        const result = await api.componentUpdate();
-        toast(`qqbridge 已更新到 ${result.latestVersion}`);
-        state.component.check = null;
-        await refreshControl();
-        await refreshComponent({ silent: true });
-        await performManagerUpdate();
-      } catch (error) {
-        toast(`全部更新已停止：${error.message}`);
-      } finally {
-        state.update.busy = false;
-        state.component.busy = false;
-        if (state.page === 'about') render();
-      }
-    }
-  });
-}
-
-
-async function startGuide() {
-  if (state.page !== 'overview') await openPage('overview');
-  guideStart(state);
-  renderGuide(state);
-}
-
-async function openReleasePage() {
-  const url = state.update.check?.releaseUrl;
-  if (!url) return;
-  try {
-    const result = await api.openExternal(url);
-    if (!result.ok) toast(result.reason || '打开失败');
-  } catch (error) {
-    toast(`打开失败：${error.message}`);
   }
 }
 
@@ -2740,6 +2407,15 @@ async function useInstallResult() {
   }
 }
 
+document.addEventListener('click',async event=>{
+  const button=event.target.closest?.('[data-render-gpu]');
+  if(!button||button.disabled)return;
+  button.disabled=true;
+  try{
+    const rows=await api.singingCache('gpu');
+    toast(rows?.length?rows.map(([free,total],i)=>'GPU '+i+' 可用 '+free+' / '+total+' MiB').join(' · '):'暂时无法读取 NVIDIA 显存，仍可按现有设置运行。');
+  }catch{toast('当前无法检查显存。')}finally{button.disabled=false}
+});
 async function openPage(page) {
   const previous = state.page;
   if (previous !== page) {
@@ -2747,11 +2423,21 @@ async function openPage(page) {
     window.scrollTo(0, 0);
   }
   state.page = page;
-  if (previous === 'performance' && page !== previous) stopPerformance();
+  if(previous==='agent'&&page!==previous)agentUI.stop();
+  if (previous === 'performance' && page !== previous && typeof stopPerformance==='function') stopPerformance();
   if (page === 'services' || previous === 'services') syncServiceWatch();
-  if (previous === 'embed' && page !== 'embed') {
+  if (usesWebview(previous)) {
     await hideEmbed();
+    if (state.page !== page) return;
   }
+  if (isPanel(page)) {
+    state.embed.service = page==='login'?'snowluma':'bridge';
+    await syncEmbed();
+    return;
+  }
+  if (page === 'overview' && previous!==page) { render(); await refresh(true); return; }
+  if (page === 'agent') { await agentUI.open(); return; }
+  if (page === 'storage') { render(); return; }
   if (page === 'performance') { render(); await refreshPerformance(); return; }
   if (page === 'logs' && !state.logsList) {
     try { state.logsList = await api.logsList(); } catch { state.logsList = []; }
@@ -2763,8 +2449,9 @@ async function openPage(page) {
     try { state.startup = await api.startupInfo(); } catch { state.startup = null; }
     try { state.startupStatus = await api.startupStatus(); } catch { state.startupStatus = null; }
   }
-  if (page === 'memory') { await refreshMemory(false); await refreshAutoReview(); }
-  if (page === 'config') { await refreshChatSettings(); await refreshFriendSettings(); }
+  if (page === 'memory') { await refreshMemory(false); }
+  if (page === 'chat') await refreshChatSettings(false);
+  if (page === 'friends') await refreshFriendSettings(false);
   if (page === 'diary') await refreshDiary(false);
   if (page === 'setup') {
     try { state.setup.status = await api.setupStatus(); } catch (error) { state.setup.status = null; state.setup.error = error.message; }
@@ -2781,17 +2468,21 @@ async function openPage(page) {
     await refreshSingingLibrary();
     return;
   }
-  if (page === 'config') {
+  if (page === 'config' || page==='tools') {
     try { state.settings = await api.settingsGet(); } catch { state.settings = null; }
   }
+  if(state.page!==page)return;
   render();
   if (page === 'embed') await syncEmbed();
 }
 
 function bind() {
-  document.addEventListener('visibilitychange', syncServiceWatch);
+  document.addEventListener('visibilitychange', () => {
+    syncServiceWatch();
+    if (!document.hidden && state.page==='overview') refresh(false);
+  });
   window.addEventListener('dafiyu-services-changed', () => {
-    if (servicesVisible()) refreshServices();
+    if (servicesVisible()) { serviceWatch.stable = 0; refreshServices(); }
   });
   window.addEventListener('focus', syncServiceWatch);
   document.querySelectorAll('.nav-item').forEach((btn) => {
@@ -2810,7 +2501,7 @@ function bind() {
     refreshDouyin();
   }, 30000);
   window.addEventListener('scroll', () => {
-    if (state.page === 'embed') placeEmbed();
+    if (usesWebview(state.page)) placeEmbed();
     if (state.guide.open) renderGuide(state);
   }, true);
 
@@ -2862,19 +2553,13 @@ function bind() {
     if (event.target.closest('#douyin-activity-prev')) { loadDouyinActivity(Math.max(0, (state.douyin.activityPageIndex || 0) - 1)); return; }
     if (event.target.closest('#douyin-activity-next')) { loadDouyinActivity((state.douyin.activityPageIndex || 0) + 1); return; }
     if (event.target.closest('#bili-copy-prompt')) { copyBiliPrompt(); return; }
-    if (event.target.closest('#update-check')) { refreshUpdate(); return; }
-    if (event.target.closest('#component-check-qqbridge')) { refreshComponent(); return; }
-    if (event.target.closest('#component-update-qqbridge')) { updateQqbridgeComponent(); return; }
-    if (event.target.closest('#update-download')) { downloadUpdate(); return; }
-    if (event.target.closest('#update-all')) { updateAllComponents(); return; }
-    if (event.target.closest('#update-release')) { openReleasePage(); return; }
-    if (event.target.closest('#overview-next[data-open-page="embed"]')) state.embed.service = 'snowluma';
+    if (event.target.closest('#home-pause')) { await toggleReplyPause(); return; }
     if (event.target.closest('#overview-next[data-open-page="logs"]') && state.logs.source !== 'bridge') {
       state.logs.source = 'bridge';
       state.logs.data = null;
     }
     if (event.target.closest('#overview-guide')) { startGuide(); return; }
-    if(event.target.closest('[data-diagnostic-login]'))state.embed.service='snowluma';
+    if(event.target.closest('[data-diagnostic-login]')){openPage('login');return;}
     if(event.target.closest('[data-diagnose]')){
       if(state.page!=='services') await openPage('services');
       await diagnoseServices();return;
@@ -2930,7 +2615,7 @@ function bind() {
     if (event.target.closest('[data-wizard-start-bridge]')) { wizardStartBridge(); return; }
     if (event.target.closest('[data-wizard-open-embed]')) {
       closeWizard();
-      openPage('embed');
+      openPage('login');
       return;
     }
     if (event.target.closest('[data-wizard-enable-control]')) {
@@ -2946,7 +2631,7 @@ function bind() {
     }
     if (event.target.closest('#setup-snow-start')) { setupStartSnowluma(); return; }
     if (event.target.closest('#setup-refresh')) { refreshSetup(); return; }
-    if (event.target.closest('#setup-open-embed')) { openPage('embed'); return; }
+    if (event.target.closest('#setup-open-embed')) { openPage('login'); return; }
     if (event.target.closest('#setup-enable-control')) {
       (async () => {
         try { await api.controlSetEnabled(true); await refreshAll(); await refreshSetup(); toast('真实控制已启用'); }
@@ -2972,7 +2657,12 @@ function bind() {
     const restartBtn = event.target.closest('[data-control-restart]');
     if (restartBtn) { askRestart(restartBtn.dataset.controlRestart); return; }
     if (event.target.closest('#control-toggle')) { toggleControl(); return; }
-    if (event.target.closest('#control-start-all')) { startAllServices(); return; }
+    if (event.target.closest('#control-start-all')) {
+      if(state.homeStarting || state.serviceAction)return;
+      state.homeStarting={label:'正在启动大肥鱼…'};
+      try{await startAllServices()}finally{state.homeStarting=null;if(state.page==='overview')render()}
+      return;
+    }
     const toggleBtn = event.target.closest('[data-toggle-setting]');
     if (toggleBtn) { toggleStartupSetting(toggleBtn.dataset.toggleSetting); return; }
     if (event.target.closest('#autostart-register')) { askAutostartRegister(); return; }
@@ -3005,6 +2695,21 @@ function bind() {
     }
     if (event.target.closest('#cfg-profile-copy')) { migrateProfile(false); return; }
     if (event.target.closest('#cfg-profile-return')) { migrateProfile(true); return; }
+    if (event.target.closest('#save-tools')) { await saveTools();return; }
+    if (event.target.closest('#cfg-check-harness')) {
+      const record=state.control?.records?.bridge;
+      const button=$('cfg-check-harness'), hint=$('cfg-check-result');
+      if (!record?.resident || !record.pid || !record.startMs) return toast('请先启动托管的回复服务');
+      if (button.disabled) return;
+      button.disabled=true;
+      hint.textContent='正在检查，首次启动可能需要约半分钟…';
+      try {
+        await api.probeHarness(record.pid, record.startMs);
+        hint.textContent='内置 DSH 已连接，QQ 预设可用。';
+      } catch(error) { hint.textContent=error.message || '检查失败，请确认已重启回复服务'; }
+      finally { button.disabled=false; }
+      return;
+    }
     if (event.target.closest('#cfg-save-theme')) { saveDesktopPaths(); return; }
     if (event.target.closest('#chat-detect-models')) { detectChatModels(); return; }
     if (event.target.closest('#chat-save')) { saveChatSettings(); return; }
@@ -3038,12 +2743,9 @@ function bind() {
     const deadRetry = event.target.closest('[data-memory-dead-retry]');
     if (deadRetry) { askMemoryDeadRetry(deadRetry.dataset.memoryDeadRetry); return; }
     if (event.target.closest('#memory-unlock')) { unlockMemoryReview(); return; }
-    const editBtn = event.target.closest('[data-memory-edit]');
-    if (editBtn) { askMemoryEdit(Number(editBtn.dataset.memoryEdit)); return; }
     if (event.target.closest('#memory-prev')) { state.memory.page = Math.max(1, state.memory.page - 1); refreshMemory(); return; }
     if (event.target.closest('#memory-next')) { state.memory.page += 1; refreshMemory(); return; }
     if (event.target.closest('#memory-refresh')) { refreshMemory(); return; }
-    if (event.target.closest('#auto-review-save')) { saveAutoReview(); return; }
     if (event.target.closest('#memory-apply-filters')) { state.memory.page = 1; refreshMemory(); return; }
     if (event.target.closest('#memory-reset-filters')) {
       state.memory.q = ''; state.memory.dateFrom = ''; state.memory.dateTo = ''; state.memory.statusFilter = 'pending';
@@ -3051,8 +2753,6 @@ function bind() {
       refreshMemory();
       return;
     }
-    const reviewBtn = event.target.closest('[data-memory-review]');
-    if (reviewBtn) { askMemoryReview(reviewBtn.dataset.memoryReview, Number(reviewBtn.dataset.memoryId)); return; }
     if (event.target.closest('#memory-insights')) { openMemoryInsights(); return; }
   if (event.target.closest('#backup-coverage')) { showBackupCoverage(); return; }
   if (event.target.closest('[data-memory-growth]')) { openGrowthDetail(); return; }
@@ -3215,8 +2915,6 @@ async function boot() {
     refreshBili({ silent: true }).catch(() => {});
   }, 60000);
   render();
-  refreshUpdate({ silent: true }).catch(() => {});
-  refreshComponent({ silent: true }).catch(() => {});
   await maybeOpenWizard();
   setTimeout(() => {
     if (state.settings?.profileMigrationV1 || state.info?.profileStartup || state.info?.safeMode) return;

@@ -35,6 +35,23 @@ pub fn clean(raw: &Value, native: bool, seq: u64) -> Value {
     if raw["fallback"] == true {
         row["fallback"] = json!(true)
     }
+    if row["lane"] == "fast" {
+        for name in [
+            "cardChars",
+            "memoryChars",
+            "memoryFound",
+            "memoryUsed",
+            "summaryChars",
+            "historyChars",
+            "inputTokens",
+            "outputTokens",
+            "cachedTokens",
+        ] {
+            if let Some(v) = raw[name].as_u64().filter(|n| *n <= 4_194_304) {
+                row[name] = json!(v)
+            }
+        }
+    }
     for name in FIELDS {
         if let Some(ms) = raw[name].as_u64().filter(|&x| x <= 86400000) {
             row[name] = json!(ms)
@@ -51,4 +68,22 @@ fn only_anonymous_milliseconds() {
         row,
         json!({"seq":3,"kind":"unknown","lane":"unknown","engine":"adapter","outcome":"confirmed","total":15})
     );
+}
+
+#[cfg(test)]
+#[test]
+fn adapter_metrics_are_bounded_and_anonymous() {
+    let raw = json!({"lane":"fast","kind":"private","outcome":"confirmed","engine":"rust",
+        "cardChars":310,"memoryChars":0,"summaryChars":"content","historyChars":-1,
+        "inputTokens":420,"cachedTokens":0,"outputTokens":4194305,"prompt":"private text"});
+    let row = clean(&raw, false, 4);
+    assert_eq!(
+        row,
+        json!({"seq":4,"engine":"adapter","kind":"private","lane":"fast",
+        "outcome":"confirmed","cardChars":310,"memoryChars":0,"inputTokens":420,"cachedTokens":0})
+    );
+    assert_eq!(clean(&row, false, 4), row);
+    let mut tool = raw;
+    tool["lane"] = json!("tool");
+    assert!(clean(&tool, false, 5).get("cardChars").is_none());
 }

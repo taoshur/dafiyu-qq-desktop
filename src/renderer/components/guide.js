@@ -8,15 +8,15 @@ const GUIDE_STEPS = Object.freeze([
   {
     page: 'overview',
     selector: '[data-guide-target="overview-status"]',
-    title: '先看三个服务',
-    body: '绿色表示组件在线。SnowLuma 是 QQ 网关，DSH 是智能体宿主，qq-bridge 负责收发消息。QQ 账号连接状态单独显示在上面。'
+    title: '先看大肥鱼的状态',
+    body: '在首页登录 QQ、启动大肥鱼或暂停回复。暂停回复时 QQ 保持连接。'
   },
   {
     page: 'overview',
     selector: '[data-guide-target="services-nav"]',
     waitFor: '[data-guide-target="services-nav"]',
     title: '打开服务页',
-    body: '以后启动、停止、重启服务都在这里。点击高亮的「服务」继续。'
+    body: '需要逐项排查时，点击首页下方的「组件管理」。'
   },
   {
     page: 'services',
@@ -40,14 +40,14 @@ const GUIDE_STEPS = Object.freeze([
   {
     page: 'memory',
     selector: '[data-guide-target="memory-list"]',
-    title: '候选需要你确认',
-    body: '下面这张表就是「待确认候选」。点开一条可以批准、编辑或拒绝；observeOnly 开启时不会自动写入正式记忆。'
+    title: '记忆自动整理',
+    body: '在这里查看事实、经历和进行中的计划。点开条目可以查看来源。'
   },
   {
     page: 'memory',
     selector: '[data-guide-target="maibot-import"]',
     title: '也可以导入旧记忆',
-    body: '这里可以导入 MaiBot 记忆。导入只会生成待审核候选，不会直接改人格或正式记忆。'
+    body: '这里可以导入 MaiBot 记忆。外部资料单独存档，不直接用于聊天。'
   },
   {
     page: 'memory',

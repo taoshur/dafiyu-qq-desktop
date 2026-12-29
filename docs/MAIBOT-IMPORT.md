@@ -1,6 +1,6 @@
 # MaiBot 记忆导入
 
-桌面控制台的「长期记忆」页支持把 MaiBot 的聊天记忆导入为当前 Memory V4 的**待审核候选**。
+桌面控制台的「长期记忆」页支持把 MaiBot 的聊天记忆导入为当前 Memory V4 的**外部资料**。4.11 起沿用原表的 rejected 状态并用 auto:external 区分外部归档，无需人工审批，原记录保留。
 
 ## 使用
 
@@ -25,7 +25,8 @@
 
 ```text
 kind=event
-status=pending
+status=rejected
+reason=auto:external MaiBot 导入
 source_type=maibot
 quality=review
 ```

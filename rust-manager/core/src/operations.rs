@@ -6,7 +6,9 @@ use std::sync::Arc;
 // Ordinary observation gets one bounded quiet period after the first batch.
 #[napi]
 pub fn wait_step(v: V) -> V {
-    let n = |k: &str| v[k].as_i64().unwrap_or_default().max(0);
+    // N-API can represent Date.now() (and large sequence numbers) as
+    // integral f64 values. Reading only JSON i64 freezes the clock at zero.
+    let n = |k: &str| crate::memory::safe_integer(&v[k]).unwrap_or_default().max(0);
     let now = n("now");
     let start = n("start");
     let elapsed = now.saturating_sub(start).max(0);
@@ -181,11 +183,140 @@ pub fn replay_wake(reason: String, seq: f64, unread: Vec<f64>) -> String {
         "timeout" => "sleep",
         "replyCheck" => "reply",
         "proactiveCheck" => "expired",
+        // A busy turn may already have read the incoming message. Keep any
+        // remaining private unread, including older ones in a merged batch.
+        "privateBootstrap" if unread.is_empty() => "skipped",
+        "privateBootstrap" => "replayed",
         _ if onebot::timer_wake(reason.clone()) => "timer",
         _ if unread.iter().any(|v| *v >= seq) => "replayed",
         _ => "skipped",
     }
     .into()
+}
+#[napi]
+pub fn contact_window(input: V) -> V {
+    let at = crate::memory::safe_integer(&input["now"]).unwrap_or(0);
+    let mut unanswered = 0;
+    let mut last_post = 0;
+    let mut quiet = false;
+    let mut busy = false;
+    let mut latest = false;
+    let mut availability_seen = false;
+    let private = input["private"] == true;
+    for row in input["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter(|r| r["recalled"] != true)
+        .take(64)
+    {
+        let Some(t) = crate::memory::safe_integer(&row["time"]).filter(|t| *t > 0 && *t <= at)
+        else {
+            continue;
+        };
+        if row["isSelf"] == true {
+            if !latest {
+                unanswered += 1;
+                last_post = last_post.max(t)
+            }
+            continue;
+        }
+        if !private {
+            break;
+        }
+        let text = row["plain"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or(row["text"].as_str())
+            .unwrap_or("");
+        let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+        latest = true;
+        if has(&[
+            "如果",
+            "假如",
+            "开玩笑",
+            "他说",
+            "她说",
+            "你说",
+            "“",
+            "？",
+            "?",
+        ]) {
+            continue;
+        }
+        let resume = has(&[
+            "可以找我",
+            "可以主动",
+            "可以打扰",
+            "可以聊了",
+            "不用安静",
+            "解除免打扰",
+        ]) && !has(&[
+            "不可以",
+            "还不",
+            "不能",
+            "别解除",
+            "不要解除",
+            "再说",
+            "等我",
+            "之后",
+            "再来",
+            "明天",
+        ]);
+        if !availability_seen && at - t < 3 * 3_600_000 {
+            let end = has(&[
+                "忙完了",
+                "下课了",
+                "开完会了",
+                "我回来了",
+                "我醒了",
+                "我有空了",
+            ]) && !has(&["还没", "等我", "还要"]);
+            let start = has(&[
+                "我在忙",
+                "先忙",
+                "在上课",
+                "我在开会",
+                "等会聊",
+                "在开车",
+                "先睡",
+                "晚安",
+                "要睡了",
+                "先不聊",
+            ]) && !has(&["不在忙", "不用上课", "不开会", "不用开车"]);
+            availability_seen = start || end || resume;
+            busy = start && !end;
+        }
+        if has(&[
+            "不可以主动",
+            "不可以打扰",
+            "不可以找我",
+            "别主动找",
+            "别打扰我",
+            "不要打扰",
+            "别再发",
+            "先安静",
+            "别来烦",
+            "别发消息",
+        ]) {
+            quiet = true;
+            break;
+        }
+        if resume {
+            break;
+        }
+    }
+    let wait: i64 = match unanswered {
+        0 => 0,
+        1 => 3_600_000,
+        2 => 6 * 3_600_000,
+        _ => 24 * 3_600_000,
+    };
+    let remaining = (wait - at.saturating_sub(last_post)).max(0);
+    let hour = input["hour"].as_u64().unwrap_or(12);
+    json!({"allowed":at>0&&!busy&&!quiet&&remaining==0&&(8..23).contains(&hour),
+      "quiet":quiet,"busy":busy,"unanswered":unanswered,"remainingMs":remaining})
 }
 #[napi]
 pub fn proactive_chance(

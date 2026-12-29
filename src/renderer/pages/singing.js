@@ -1,11 +1,13 @@
 'use strict';
 
+const singingNames = { shared: '共享曲库', private: '主人曲库', friend: '好友曲库' };
+
 function singingRows() {
   const { data, query, filter, submitting, loading } = state.singing;
   const needle = query.trim().toLocaleLowerCase();
   const songs = (data?.songs ?? []).filter((song) =>
     (!needle || (song.title + ' ' + song.artist).toLocaleLowerCase().includes(needle)) &&
-    (filter === 'all' || (filter === 'ready' ? song.cover : song.library === filter))
+    (filter === 'all' || (filter === 'ready' ? song.cover : filter === 'missing' ? song.available === true && !song.cover : song.library === filter))
   );
   const locked = loading || submitting || data?.task?.status === 'running';
   if (!songs.length) {
@@ -20,7 +22,7 @@ function singingRows() {
     return `<tr>
       <td><div class="singing-track">
         <strong>${esc(song.title)}</strong>
-        <small>${song.artist ? esc(song.artist) + ' · ' : ''}${song.library === 'private' ? '私聊曲库' : '公共曲库'}</small>
+        <small>${song.artist ? esc(song.artist) + ' · ' : ''}${singingNames[song.library]}</small>
       </div></td>
       <td><span class="state-pill ${working ? 'state-degraded' : song.cover ? 'state-running' : ''}">${status}</span></td>
       <td><div class="singing-actions">
@@ -40,27 +42,36 @@ function singingPage() {
   const working = task?.status === 'running';
   const selected = (key) => filter === key ? 'selected' : '';
   const ready = data.songs.filter((song) => song.cover).length;
-  const taskMessage = working ? `正在翻唱《${task.title}》，首次生成通常需要几分钟。`
+  const taskMessage = working ? `正在翻唱《${task.title}》 · 已用 ${Math.max(0, Math.floor((Date.now() - (task.startedAt || Date.now())) / 1000))} 秒，首次生成通常需要几分钟。`
     : task?.status === 'done' ? `《${task.title}》${task.cached ? '可试听' : '翻唱已生成'}。`
       : task?.status === 'failed' ? `《${task.title}》生成失败。${task.error || ''}` : '';
   const disabled = data.safeMode || submitting || loading || working ? 'disabled' : '';
   return `
     <section class="card panel singing-panel" aria-label="曲库">
       <div class="singing-toolbar">
-        <div class="section-title"><h3>曲库</h3><span>${data.songs.length} 首 · ${ready} 首已生成</span></div>
+        <div class="section-title"><h3>曲库</h3><span>${data.songs.length} 首 · ${warning || missing.length ? "缓存待核对" : ready + " 首可复用"}</span></div>
         <div class="singing-actions">
+          ${api.singingCache?'<button class="btn" type="button" data-render-gpu>查看可用显存</button><button class="btn" type="button" data-open-page="storage">整理缓存</button>':''}
           <input class="input" id="singing-search" type="search" aria-label="搜索曲库" placeholder="搜索歌名或歌手" value="${esc(query)}">
           <select class="input" id="singing-filter" aria-label="筛选曲库">
             <option value="all" ${selected('all')}>全部歌曲</option>
             <option value="ready" ${selected('ready')}>已生成</option>
-            <option value="shared" ${selected('shared')}>公共曲库</option>
-            <option value="private" ${selected('private')}>私聊曲库</option>
+            <option value="missing" ${selected('missing')}>待翻唱</option>
+            ${Object.entries(singingNames).map(([key,name]) => `<option value="${key}" ${selected(key)}>${name}</option>`).join('')}
           </select>
         </div>
       </div>
+      <div class="song-library-counts">
+        ${(data.libraries || []).map(lib => {
+          const hits = data.songs.filter(s => s.library === lib.key && s.cover).length;
+          return `<div><strong>${singingNames[lib.key]} · ${Number(lib.total)} 首</strong>
+            <small>当前可复用 ${warning || missing.length ? '—' : hits} 首 · 缓存 ${Number(lib.cached)} 个</small></div>`;
+        }).join('')}
+      </div>
+      <p class="singing-note">缓存包括历史版本。群聊只使用共享曲库，主人和好友的音源分开保存。</p>
       ${error || warning || missing.length ? `<div class="notice">${esc(error || warning || '缺少 ' + missing.join('、'))}</div>` : ''}
       ${taskMessage ? `<div class="singing-progress ${working ? 'is-running' : ''}" role="status">
-        <span>${esc(taskMessage)}</span>
+        ${working ? '<progress aria-label="正在生成翻唱"></progress>' : ''}<span>${esc(taskMessage)}</span>
         ${task.status === 'done' ? `<button class="btn" type="button" data-song-preview="cover" data-song-id="${esc(task.id)}">试听成品</button>` : ''}
       </div>` : ''}
       <div class="singing-table-wrap">
@@ -76,6 +87,7 @@ function singingPage() {
         <span>${esc(settings.engine)} · ${settings.originalKey ? '未指定手动移调' : '部分歌曲设有移调'}</span>
         ${settings.reference ? `<button class="btn ghost" type="button" data-singing-preview="reference">试听音色参考</button>` : ''}
       </div>
+      ${settings.inactiveRepairs ? `<p class="singing-note">旧版逐曲修复列表已保留，共 ${esc(settings.inactiveRepairs)} 项。当前引擎不使用该列表。</p>` : ''}
       <form id="singing-settings">
         <fieldset ${disabled}>
           <label class="singing-switch"><input name="enabled" type="checkbox" ${settings.enabled ? 'checked' : ''}>启用翻唱</label>
@@ -101,7 +113,11 @@ function pollSingingTask() {
       const task = await api.singingTask();
       if (state.page !== 'singing' || !panel.data) return;
       panel.data.task = task;
-      if (task?.status === 'running') pollSingingTask();
+      if (task?.status === 'running') {
+        const line=document.querySelector('.singing-progress span');
+        if (line && task.startedAt) line.textContent = `正在翻唱《${task.title}》 · 已用 ${Math.max(0, Math.floor((Date.now()-task.startedAt)/1000))} 秒`;
+        pollSingingTask();
+      }
       else await refreshSingingLibrary();
     } catch (error) {
       if (state.page !== 'singing') return;

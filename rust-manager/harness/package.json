@@ -1,0 +1,1 @@
+{"name":"dafiyu-harness","version":"4.13.0","private":true,"dependencies":{"@deepseek-ai/dsh":"0.2.2-rc.5","zod":"4.6.6"}}

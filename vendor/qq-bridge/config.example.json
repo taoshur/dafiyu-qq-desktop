@@ -68,6 +68,8 @@
   },
   "socialV2": {
     "fastPath": {
+      "dynamicPersona": true,
+      "mergePrefaces": true,
       "enabled": true,
       "apiKey": "",
       "baseUrl": "https://api.deepseek.com",
@@ -87,10 +89,19 @@
       "everyTurns": 10
     },
     "enabled": true,
+    "signature": { "maxPerDay": 0 },
+    "qzone": { "enabled": true, "maxPerDay": 0, "minIntervalMs": 0 },
     "autoReplyCheckMs": 30000,
     "agentPreset": "qq-chat-v2",
     "provideRecommendations": true,
     "tools": {
+      "setSignature": true,
+      "postQzone": true,
+      "getQzoneFeeds": true,
+      "getQzoneDetail": true,
+      "likeQzone": true,
+      "commentQzone": true,
+      "qzoneReply": true,
       "getPrompt": true,
       "getUnread": true,
       "getRecent": true,

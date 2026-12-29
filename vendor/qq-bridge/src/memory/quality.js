@@ -10,7 +10,6 @@
  * - 玩笑/反讽/引用/身份不确定默认不写
  */
 import { tokenize } from './tokenize.js';
-import { addEvent } from './db.js';
 
 const PRIVATE_PATTERNS = [
   /手机号|身份证|银行卡|密码|验证码|住址|家里地址|门牌/,
@@ -24,8 +23,7 @@ const OPS_PATTERNS = [
   /模拟器|adb|桥接|网关|进程|端口|token 用|限额/
 ];
 
-export function classifyCandidate(item, { convKey, now = Date.now() } = {}) {
-  const isPrivate = String(convKey || '').startsWith('private:');
+export function classifyCandidate(item, { now = Date.now() } = {}) {
   const quality = [];
   let decision = 'allow';
   let reason = '';

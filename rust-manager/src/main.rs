@@ -25,7 +25,11 @@ mod desktop;
 mod evidence;
 mod files;
 mod health;
+mod home;
+mod ledger;
+mod agent;
 mod performance;
+mod maintenance;
 mod service;
 mod singing;
 mod stop;
@@ -61,6 +65,7 @@ struct Context {
     worker: worker::Worker,
     start: Instant,
     writes: Mutex<()>,
+    auth_switch: Mutex<(u64, &'static str)>,
     profile_startup: Mutex<Value>,
     exit: AtomicBool,
     recovering: AtomicBool,
@@ -70,6 +75,7 @@ struct Context {
     embed: Mutex<String>,
     watchdog: Mutex<Option<(Instant, Value)>>,
     snapshot: Mutex<Option<(Instant, Value)>>,
+    daily: Mutex<Option<ledger::Daily>>,
     test: bool,
 }
 impl Context {
@@ -92,6 +98,7 @@ impl Context {
             legacy,
             start: Instant::now(),
             writes: Mutex::new(()),
+            auth_switch: Default::default(),
             profile_startup: Mutex::new(Value::Null),
             exit: AtomicBool::new(false),
             recovering: AtomicBool::new(false),
@@ -101,6 +108,7 @@ impl Context {
             embed: Mutex::new(String::new()),
             watchdog: Mutex::new(None),
             snapshot: Mutex::new(None),
+            daily: Mutex::new(None),
             test,
         })
     }
@@ -168,7 +176,6 @@ impl Context {
                 | "friend-settings:save"
                 | "chat-settings:save"
                 | "diary:set-enabled"
-                | "memory:auto-review-save"
                 | "memory:retry-dead"
                 | "singing:settings"
                 | "backups:export"
@@ -187,6 +194,10 @@ impl Context {
             readonly || self.writable(),
             "只读保护中，请退出旧版后重开 Rust 管理器"
         );
+        ensure!(!matches!(ch,"memory:review"|"memory:auto-review-save"),"记忆由系统自动整理，如需纠错请编辑事实或事件");
+        if ch=="singing:cache" {
+            ensure!(!self.test && !migration::pending(self),"迁移或测试期间不可整理成品");
+        }
         if matches!(ch, "control:start"|"control:start-original") {
             ensure!(self.profile_startup.lock().unwrap()["state"]!="blocked","迁移已暂停，请先到总览处理旧项目");
         }
@@ -197,7 +208,13 @@ impl Context {
         let result=match ch{
             "app:info"=>Ok(json!({"profileStartup":self.profile_startup.lock().unwrap().clone(),"name":"大肥鱼 · Rust 控制台","version":VERSION,"phase":"Windows x64","node":env!("DF_NODE"),"uptimeSec":self.start.elapsed().as_secs(),"mockMode":false,"backupEnabled":!self.safe,"restoreEnabled":false,"safeMode":self.safe,"reason":if self.legacy{"旧版管理器正在运行，当前只读。请从旧版托盘选择仅退出管理器，再重新打开 Rust 版。"}else{"安全模式已开启，服务控制和写入已暂停。"},"controlEnabled":s["controlEnabled"],"paths":{"userData":home,"config":home.join("config/config.json"),"logs":home.join("logs")}})),
             "settings:get"=>{let mut view=s.clone();view["existingProfile"]=upgrade::info(home,&s);view["migrationOrigin"]=config::load(home.join("config/config.json"))["migrationOrigin"].clone();view["migrationSummary"]=migration::summary(&view);Ok(view)},
-            "settings:save"=>config::update(home,&p),
+            "settings:save"=>{
+                ensure!(p.get("harnessAccount").is_none() || p["harnessAccount"]==s["harnessAccount"], "请从智能体页面切换授权方式");
+                if p["embeddedHarness"]==true && s["embeddedHarness"]!=true {
+                    config::harness_ready(Path::new(txt(&s["repoRoot"])), &resources(),s["harnessAccount"]==true)?;
+                }
+                config::update(home,&p)
+            },
             "control:set-enabled"=>{let on=p["enabled"]==true;config::update(home,&json!({"controlEnabled":on}))?;Ok(json!({"enabled":on}))},
             "settings:find-installations"=>{
                 let manual=p["chooseFolder"]==true;
@@ -226,7 +243,7 @@ impl Context {
             "config:summary"=>Ok(config::summary(repo)),
             "data:config-pick"|"data:config-preview"|"data:config-import"|"data:config-export"=>config::transfer(home,&s,ch,&p),
             "logs:list"|"logs:tail"=>files::logs(repo,sl,ch,&p),
-            "friend-settings:get"|"friend-settings:save"|"chat-settings:get"|"chat-settings:save"|"memory:auto-review-get"|"memory:auto-review-save"|"diary:set-enabled"=>config::social(repo,ch,&p),
+            "friend-settings:get"|"friend-settings:save"|"chat-settings:get"|"chat-settings:save"|"memory:auto-review-get"|"diary:set-enabled"=>config::social(repo,ch,&p),
             "diary:list"|"diary:get"=>db::diary(repo,ch,&p),
             "memory:list"|"memory:status"|"memory:candidate"|"memory:dead-letters"|"memory:growth"=>db::memory(home,repo,ch,&p),
             "memory:source"|"memory:review-audit"|"memory:change-audit"=>evidence::query(home,repo,ch,&p),
@@ -284,10 +301,20 @@ async fn dispatch(
         return Ok(json!(true));
     }
     tauri::async_runtime::spawn_blocking(move || {
-        if channel == "health:diagnostics" {
+        if let Some(op)=channel.strip_prefix("agent:") {
+            agent::handle(&ctx,op,&payload)
+        } else if channel == "home:daily" {
+            ledger::daily(&ctx)
+        } else if channel == "home:harness-probe" {
+            home::probe(&ctx, &payload)
+        } else if channel == "home:pause" {
+            home::pause(&ctx, &payload)
+        } else if channel == "health:diagnostics" {
             diagnostics::inspect(&ctx, payload["save"]==true)
         } else if channel == "migration:apply" && payload["action"]=="profile-retry" {
             migration::retry(&ctx, &payload)
+        } else if channel == "health:storage" {
+            maintenance::request(&ctx,txt(&payload["action"]))
         } else if channel == "health:performance" {
             performance::report(&ctx)
         } else if channel.starts_with("embed:") {

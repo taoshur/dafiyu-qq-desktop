@@ -1,5 +1,5 @@
 #[path = "knowledge.rs"]
-mod knowledge;
+pub(crate) mod knowledge;
 use super::*;
 use regex::Regex;
 use rusqlite::{params, types::ValueRef, Connection, OpenFlags};
@@ -193,7 +193,7 @@ fn changed_preferences_preserve_history_and_scope() {
 }
 
 pub fn recall(
-    pool: Vec<V>,
+    pool: &[V],
     query: Vec<String>,
     qqs: Vec<String>,
     range: Option<V>,
@@ -275,7 +275,7 @@ pub fn recall(
         scored.push((score,idx,key,fact.then_some(subject),json!({"score":score,"relevance":relevance,"confidence":conf,"importance":imp,"activation":activation,"person":person as i32,"time":time,"lifecycle":life})));
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let omitted = stale_facts(&pool, now, range.is_some());
+    let omitted = stale_facts(pool, now, range.is_some());
     let mut seen = HashSet::new();
     let mut counts = HashMap::new();
     let mut picked = Vec::new();
@@ -376,10 +376,18 @@ pub fn diary(path: String, op: String, v: V) -> Result<V> {
         return Ok(V::Array(rows(&db,"SELECT date,title,substr(body,1,180) AS preview,mood,source_messages,source_events,source_facts,created_at,updated_at FROM diary_entries ORDER BY date DESC LIMIT ?",[num(&v["limit"],120.).clamp(1.,365.) as i64])?));
     }
     let date = s(&v["date"]);
+    if op=="inspiration" {
+        let (account,conv)=(s(&v["account"]),s(&v["conv"]));
+        if account.is_empty() || conv.is_empty() || !db.table_exists(None,"diary_origins").map_err(err)? {
+            return Ok(json!([]))
+        }
+        return Ok(V::Array(rows(&db,"SELECT d.date,substr(d.title,1,60) AS title,substr(d.body,1,100) AS impression FROM diary_entries d JOIN diary_origins o ON o.date=d.date AND o.updated_at=d.updated_at WHERE o.account=? AND o.conv=? AND d.date<=? ORDER BY d.date DESC LIMIT 2",params![account,conv,date])?));
+    }
     if write {
         let tx = db.transaction().map_err(err)?;
         tx.execute_batch(include_str!("diary.sql")).map_err(err)?;
         tx.execute("INSERT INTO diary_entries(date,title,body,mood,highlights,source_messages,source_events,source_facts,model,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(date) DO UPDATE SET title=excluded.title,body=excluded.body,mood=excluded.mood,highlights=excluded.highlights,source_messages=excluded.source_messages,source_events=excluded.source_events,source_facts=excluded.source_facts,model=excluded.model,updated_at=excluded.updated_at",params![date,s(&v["title"]),s(&v["body"]),v["mood"].to_string(),v["highlights"].to_string(),num(&v["sourceMessages"],0.),num(&v["sourceEvents"],0.),num(&v["sourceFacts"],0.),s(&v["model"]),num(&v["now"],0.) as i64,num(&v["now"],0.) as i64]).map_err(err)?;
+        tx.execute("INSERT OR REPLACE INTO diary_origins(date,account,conv,updated_at) VALUES(?,?,?,?)",params![date,s(&v["account"]),s(&v["conv"]),num(&v["now"],0.) as i64]).map_err(err)?;
         tx.commit().map_err(err)?;
     }
     Ok(

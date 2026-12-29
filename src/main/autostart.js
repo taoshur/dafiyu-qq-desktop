@@ -16,15 +16,6 @@ function run(cmd, args, timeoutMs = 15000) {
   });
 }
 
-function parseSchtasksList(text) {
-  const out = {};
-  for (const line of String(text).split(/\r?\n/)) {
-    const match = line.match(/^([^:]+):\s*(.*)$/);
-    if (match) out[match[1].trim()] = match[2].trim();
-  }
-  return out;
-}
-
 /** 真实后端：查询走 PowerShell（UTF-8 JSON，避免 schtasks 的 GBK 输出乱码）；创建/删除用 schtasks 固定参数。 */
 const realBackend = {
   async query(name) {

@@ -1,9 +1,9 @@
 'use strict';
 
-const { status: memoryStatus, list: listMemory, candidate: getCandidate, initTestDb, review: reviewCandidate } = require('../../domain/memory/repository');
+const { status: memoryStatus, list: listMemory, candidate: getCandidate, initTestDb } = require('../../domain/memory/repository');
 const { getMemorySource, getGrowth } = require('../../memory');
 const { listDeadLetters, retryDeadLetter } = require('../../memory');
-const { unlockProductionReview, reviewProductionCandidate, listAudit, editConfirmed, createConfirmed, deleteConfirmed, restoreConfirmed, reviewGrowthCandidate, listChangeAudit } = require('../../memory-review');
+const { unlockProductionReview, listAudit, editConfirmed, createConfirmed, deleteConfirmed, restoreConfirmed, reviewGrowthCandidate, listChangeAudit } = require('../../memory-review');
 const { memoryDbPath } = require('../../memory');
 const { previewMaiBotImport, importMaiBot } = require('../../maibot-import');
 const { inspect: inspectQqbridgeMemory, importQqbridgeMemory } = require('../../qqbridge-memory-import');
@@ -45,12 +45,6 @@ function registerMemoryHandlers(router, { paths, getSettings, log }) {
   }));
 
   router.handle('memory:auto-review-get', async () => memorySettings.get(getSettings().repoRoot));
-  router.handle('memory:auto-review-save', async (_event, payload) => {
-    const result = memorySettings.save(getSettings().repoRoot, payload);
-    log('memory', `auto-review ${result.enabled ? 'on' : 'off'} min=${result.minConfidence} kinds=${result.kinds.join('+')}`);
-    return { ...result, needsBridgeRestart: true };
-  });
-
   router.handle('memory:status', async (_event, payload) => {
     const settings = getSettings();
     return memoryStatus({ settings, paths, mode: memoryMode(payload) });
@@ -172,33 +166,6 @@ function registerMemoryHandlers(router, { paths, getSettings, log }) {
       backupDir: paths.stateDir
     });
     log('memory', `qqbridge import facts=${result.counts?.facts ?? '?'} events=${result.counts?.events ?? '?'} backup=${result.backupPath || 'none'}`);
-    return result;
-  });
-
-  router.handle('memory:review', async (_event, payload) => {
-    if (memoryMode(payload) === 'prod') {
-      const result = await reviewProductionCandidate({
-        settings: getSettings(), paths,
-        id: Number(payload?.id) || 0,
-        action: String(payload?.action || ''),
-        edit: payload?.edit || null,
-        reason: String(payload?.reason || '').slice(0, 300),
-        requestId: payload?.requestId || null,
-        traceId: payload?.traceId || null,
-        token: payload?.token || ''
-      });
-      log('memory', `production review ${payload?.action} candidate=${Number(payload?.id) || 0} trace=${result.traceId}`);
-      return result;
-    }
-    if (memoryMode(payload) !== 'test') throw new Error('未知记忆模式');
-    const action = payload?.action === 'reject' ? 'reject' : 'apply';
-    const result = await reviewCandidate({
-      settings: getSettings(), paths,
-      id: Number(payload?.id) || 0,
-      action,
-      reason: String(payload?.reason || '').slice(0, 200)
-    });
-    log('memory', `test review ${action} candidate=${Number(payload?.id) || 0} -> ${result.status || result.action || 'ok'}`);
     return result;
   });
 }

@@ -244,6 +244,7 @@ async fn client(mut socket: TcpStream, port: u16, status: Status, events: Tx) {
     let mut hosts = 0;
     let mut private = false;
     let mut token_header = None;
+    let mut compact_status = false;
     for line in lines {
         let Some((k, v)) = line.split_once(':') else {
             return;
@@ -261,6 +262,7 @@ async fn client(mut socket: TcpStream, port: u16, status: Status, events: Tx) {
                     return response(socket, "403 Forbidden", "{}".into()).await;
                 }
             }
+            "x-dafiyu-status" => compact_status = v.trim() == "metrics",
             "x-console-token" => {
                 if token_header.is_some() {
                     return;
@@ -317,7 +319,12 @@ async fn client(mut socket: TcpStream, port: u16, status: Status, events: Tx) {
             return;
         }
         current.as_object_mut().unwrap().remove("boundAccount");
-        current["activity"] = json!(activity_tail());
+        if compact_status {
+            // Desktop probes never display chat log text. Leave the console contract intact.
+            current.as_object_mut().unwrap().remove("activity");
+        } else {
+            current["activity"] = json!(activity_tail());
+        }
         let body = current.to_string();
         return response(socket, "200 OK", body).await;
     }
@@ -525,6 +532,129 @@ fn check_expiry_and_isolation() {
     assert_eq!(a, json!({"sleep:private:22":9999}));
     assert_eq!(claim_checks(&mut a, "11", 100000), json!({}));
 }
+// The worker borrows the entire state file. While delivery is already in flight,
+// spend at most three free slots on unrelated texts before yielding to media.
+const MEDIA_BYPASS: usize = 3;
+
+enum Admission {
+    Accepted,
+    Busy,
+    Handoff,
+}
+
+fn dispatch_ready(
+    waiting: &mut VecDeque<Event>,
+    account: &str,
+    budget: &mut usize,
+    mut admit: impl FnMut(&V, &str, &str, bool) -> Admission,
+) {
+    let mut held = std::collections::HashSet::new();
+    let mut media = false;
+    let mut i = 0;
+    while i < waiting.len() {
+        let f = match &waiting[i] {
+            Event::Alarm("feeds" | "growth" | "friends" | "memory" | "maintenance")
+            | Event::FeedItems(_) => {
+                i += 1;
+                continue;
+            }
+            Event::Message(f) if f["post_type"] == "message" => f,
+            _ => break,
+        };
+        let Some((key, mid)) = direct::identity(f) else {
+            break;
+        };
+        let private_media = f["message_type"] == "private"
+            && !account.is_empty()
+            && scalar(&f["self_id"]) == account
+            && scalar(&f["user_id"]) != account
+            && f["message"].as_array().is_some_and(|parts| {
+                !parts.is_empty()
+                    && parts
+                        .iter()
+                        .all(|p| matches!(p["type"].as_str(), Some("image" | "face")))
+            });
+        if private_media && *budget == 0 {
+            // Preserve duplicate suppression, even when the worker can start now.
+            if !held.contains(&key) && matches!(admit(f, &key, &mid, false), Admission::Accepted) {
+                waiting.remove(i);
+                continue;
+            }
+            break;
+        }
+        if private_media {
+            media = true;
+        } else if !held.contains(&key) {
+            if media && (*budget == 0 || f["message_type"] != "private" || !direct::ordinary_text(f)) {
+                break;
+            }
+            match admit(f, &key, &mid, media) {
+                Admission::Accepted => {
+                    if media {
+                        *budget -= 1;
+                    }
+                    waiting.remove(i);
+                    continue;
+                }
+                Admission::Handoff => break,
+                Admission::Busy => (),
+            }
+        }
+        // Later messages must not overtake an earlier turn of the same chat.
+        held.insert(key);
+        i += 1;
+    }
+}
+
+#[test]
+fn independent_messages_respect_media_order_and_budget() {
+    let msg = |uid, id, kind, text: &str| {
+        Event::Message(json!({"post_type":"message",
+        "message_type":"private","user_id":uid,"self_id":9,"message_id":id,
+        "message":[{"type":kind,"data":{"text":text}}]}))
+    };
+    let text = |uid, id| msg(uid, id, "text", "早安");
+    let mut q = VecDeque::from([msg(1, 1, "image", ""), text(1, 2), text(2, 3), text(3, 4)]);
+    let mut seen = Vec::new();
+    let mut budget = 1;
+    for _ in 0..2 {
+        dispatch_ready(&mut q, "9", &mut budget, |f, _, _, _| {
+            if f["message_id"] == 1 {
+                return Admission::Handoff;
+            }
+            seen.push(f["message_id"].clone());
+            Admission::Accepted
+        });
+    }
+    assert_eq!(seen, vec![json!(3)]);
+    assert_eq!(q.len(), 3);
+    assert_eq!(budget, 0);
+    dispatch_ready(&mut q, "9", &mut budget, |f, _, _, _| {
+        assert_eq!(f["message_id"], 1);
+        Admission::Busy
+    });
+    assert_eq!(q.len(), 3);
+    for barrier in [
+        Event::Alarm("stop"),
+        Event::Fallback(json!({})),
+        Event::Message(json!({"post_type":"notice"})),
+        msg(4, 6, "text", "/指令"),
+    ] {
+        let mut pending = VecDeque::from([msg(1, 5, "face", ""), barrier, text(2, 7)]);
+        dispatch_ready(&mut pending, "9", &mut { MEDIA_BYPASS }, |_, _, _, _| {
+            panic!("crossed barrier")
+        });
+    }
+    let mut busy = VecDeque::from([text(1, 8), text(1, 9), text(2, 10)]);
+    dispatch_ready(&mut busy, "9", &mut budget, |f, _, _, _| {
+        match f["message_id"].as_u64() {
+            Some(8) => Admission::Busy,
+            Some(10) => Admission::Accepted,
+            _ => panic!("overtook same key"),
+        }
+    });
+    assert_eq!(busy.len(), 2);
+}
 pub async fn run() -> Result<()> {
     let root = std::env::current_dir().map_err(err)?;
     let exe = std::env::current_exe().map_err(err)?;
@@ -605,6 +735,10 @@ pub async fn run() -> Result<()> {
         &cfg,
     );
     let mut snapshot = blank(&cfg);
+    let embedded = std::env::var_os("DAFIYU_HARNESS_HOME").is_some();
+    let host_idle = cfg["harnessIdleSeconds"].as_u64().map(|n|Duration::from_secs(n.clamp(3,300)));
+    snapshot["embeddedHarness"] = json!(embedded);
+    snapshot["harnessAccount"] = json!(embedded && std::env::var("DAFIYU_HARNESS_ACCOUNT").as_deref()==Ok("1"));
     snapshot["chatPolicy"] = json!(window.policy.name());
     snapshot["adapterReady"] = json!(false);
     snapshot["adapterBusy"] = json!(false);
@@ -653,7 +787,7 @@ pub async fn run() -> Result<()> {
         s["fullEngine"]["replyLanes"] = json!(0);
         drop(s);
         if cfg["socialV2"]["memory"]["enabled"] != false
-            && cfg["socialV2"]["memory"]["autoReview"]["enabled"] == true
+            && cfg["socialV2"]["memory"]["extract"] == true
             && archive::compatible(&cfg)
         {
             if let Ok(file) = archive::location(&cfg) {
@@ -665,9 +799,12 @@ pub async fn run() -> Result<()> {
     let mut worker_base = V::Null;
     let mut friend_probe: Option<(String, i64)> = None;
     let mut waiting = VecDeque::new();
+    let mut media_budget = MEDIA_BYPASS;
     let mut recent = std::collections::HashSet::new();
     let mut order: VecDeque<(Instant, String)> = VecDeque::new();
     let mut retry = Instant::now();
+    let mut sleep_backoff = Duration::ZERO;
+    let mut next_report = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut adapter_retry = Instant::now();
@@ -705,7 +842,9 @@ pub async fn run() -> Result<()> {
                   _=pool.join_next(),if !stop_requested=>{if !*quit.borrow(){return Err(err("服务任务意外结束"))}stop_requested=true;None},
                   _=tick.tick()=>{
                      let t=now();
-                     {
+                     // Idle: publish counters once per second. Timer checks and I/O remain immediate.
+                     if worker.is_some() || !waiting.is_empty() || Instant::now()>=next_report {
+                        next_report=Instant::now()+Duration::from_secs(1);
                         let mut state=status.lock().unwrap();
                         state["uptimeSec"]=json!(started.elapsed().as_secs());
                         state["queuedWork"]=json!(waiting.len());
@@ -930,6 +1069,7 @@ pub async fn run() -> Result<()> {
                                 .await;
                         }
                     }
+                    sleep_backoff = Duration::ZERO;
                     task.ready = true;
                     adapter_failures = 0;
                     let mut s = status.lock().unwrap();
@@ -939,6 +1079,8 @@ pub async fn run() -> Result<()> {
                     last = Instant::now();
                 }
                 if v["busy"] == true {
+                    // Long tool calls may veto sleep repeatedly. A shutdown bypasses the idle delay.
+                    sleep_backoff = (sleep_backoff + Duration::from_secs(5)).min(Duration::from_secs(25));
                     task.exiting = false;
                     retry = Instant::now() + Duration::from_millis(300);
                     last = Instant::now();
@@ -991,7 +1133,7 @@ pub async fn run() -> Result<()> {
                     .is_ok_and(|r| r.is_ok_and(|s| s.code() == Some(23)));
                 {
                     let mut s = status.lock().unwrap();
-                    for name in ["adapterRunning", "adapterReady", "adapterBusy", "dshReady"] {
+                    for name in ["adapterRunning", "adapterReady", "adapterBusy", "dshReady","harnessStarting"] {
                         s[name] = json!(false);
                     }
                 }
@@ -1116,6 +1258,7 @@ pub async fn run() -> Result<()> {
                     window.touch(Instant::now());
                     status.lock().unwrap()["adapterBusy"] = json!(true);
                 }
+                sleep_backoff = Duration::ZERO;
                 waiting.push_back(v);
                 last = Instant::now();
             }
@@ -1127,32 +1270,26 @@ pub async fn run() -> Result<()> {
             break;
         }
         if primary && worker.is_none() {
-            let mut i = 0;
-            while i < waiting.len() {
-                // Background work cannot hold up independent fast turns.
-                // Never overtake a console mutation, unhandled message or recall.
-                if matches!(
-                    &waiting[i],
-                    Event::Alarm("feeds" | "growth" | "friends" | "memory" | "maintenance")
-                        | Event::FeedItems(_)
-                ) {
-                    i += 1;
-                    continue;
-                }
-                let Event::Message(f) = &waiting[i] else {
-                    break;
-                };
-                if f["post_type"] != "message" {
-                    break;
-                }
-                if !direct.available(f) {
-                    i += 1;
-                    continue;
-                }
-                if !direct.admission(f, &status, &events, &mut agenda) {
-                    break;
-                }
-                waiting.remove(i);
+            if direct.idle() {
+                media_budget = 0;
+            }
+            if !waiting.is_empty() {
+                let me = scalar(&status.lock().unwrap()["boundAccount"]);
+                dispatch_ready(&mut waiting, &me, &mut media_budget, |f, key, mid, bypass| {
+                    if bypass && direct.pending_tool(key) {
+                        return Admission::Handoff;
+                    }
+                    if !direct.available(key, mid) {
+                        Admission::Busy
+                    } else if direct.admission(f, &status, &events, &mut agenda) {
+                        Admission::Accepted
+                    } else {
+                        Admission::Handoff
+                    }
+                });
+            }
+            if waiting.is_empty() {
+                media_budget = MEDIA_BYPASS;
             }
             {
                 let mut s = status.lock().unwrap();
@@ -1217,7 +1354,7 @@ pub async fn run() -> Result<()> {
             }
             continue;
         };
-        if !task.ready && task.since.elapsed() > Duration::from_secs(25) {
+        if !task.ready && task.since.elapsed() > Duration::from_secs(if embedded { 75 } else { 25 }) {
             if !primary {
                 return Err(err("初始化超时"));
             }
@@ -1251,7 +1388,9 @@ pub async fn run() -> Result<()> {
             || !stop_requested
                 && last.elapsed()
                     >= if primary {
-                        window.idle.min(Duration::from_secs(5))
+                        if embedded && status.lock().unwrap()["dshReady"] == true {
+                            host_idle.unwrap_or(window.idle.min(Duration::from_secs(5))) + sleep_backoff
+                        } else { window.idle.min(Duration::from_secs(5)) + sleep_backoff }
                     } else {
                         window.idle
                     }

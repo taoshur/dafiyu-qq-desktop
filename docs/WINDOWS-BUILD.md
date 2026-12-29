@@ -1,6 +1,25 @@
 # Windows x64 构建与验收
 
-## 4.9.0 标准完整版验收
+## 4.13.0 标准完整版验收
+
+发布版在仓库根目录执行 `npm run build`，对应 `pwsh -File rust-manager/scripts/build.ps1 -Standard -WithHarness`。打包前准备 SnowLuma、随包 Node、离线依赖和内置 DSH 所需文件。只构建桌面 DSH 接入时可以不传 `-WithHarness`。
+
+桥接工具回归在 `rust-manager` 目录运行，使用模拟网关和隔离目录。
+
+```powershell
+$env:DF_RESIDENT='1'
+$env:DF_DIRECT='1'
+$env:DF_TEST_FAST='1'
+$env:DF_TEST_POLICY='balanced'
+foreach ($case in 'signature','post') {
+    $env:DF_SOCIAL=$case
+    node core/tests/loopback.mjs
+    if ($LASTEXITCODE) { throw "工具回归失败 $case" }
+}
+Remove-Item Env:DF_SOCIAL
+```
+
+## 历史版本覆盖验收
 
 覆盖安装测试可使用 4.8.0 或 4.6.0 标准完整版作为基线。隔离安装不会清理本机旧程序，旧版移除逻辑需要用独立样本测试。发布时同时上传 `Dafiyu-Rust-Setup.exe` 和 `SHA256SUMS.txt`。
 
@@ -44,12 +63,12 @@ node rust-manager/core/tests/cleanup.mjs
 node rust-manager/core/tests/qzone.mjs
 ```
 
-`npm run build` 调用 [build.ps1 -Standard](../rust-manager/scripts/build.ps1)，编译桥接与管理器，测试原生模块，生成 `rust-manager/dist/Dafiyu-Rust-Setup.exe` 和 `SHA256SUMS.txt`。`verify:build` 通过 `/ISOLATED` 检查安装文件、组件部署、模拟数据、WebView 页面和卸载。仅发布安装包与校验清单，不上传私有构建目录、测试结果、独立 SnowLuma 文件或旧版更新清单。
+`npm run build` 调用 [build.ps1 -Standard -WithHarness](../rust-manager/scripts/build.ps1)，编译桥接与管理器，测试原生模块，生成 `rust-manager/dist/Dafiyu-Rust-Setup.exe` 和 `SHA256SUMS.txt`。`verify:build` 通过 `/ISOLATED` 检查安装文件、组件部署、模拟数据、WebView 页面和卸载。仅发布安装包与校验清单，不上传私有构建目录、测试结果、独立 SnowLuma 文件或旧版更新清单。
 
-验证从 GitHub 版 2.1.0 覆盖安装时，可将旧安装包保存在单独的目录，用绝对路径运行下列命令。脚本校验旧包摘要，在隔离目录安装旧版、覆盖安装新版并验证卸载时保留用户文件。
+验证从 GitHub 版 4.9.0 覆盖安装时，可将旧安装包保存在单独的目录，用绝对路径运行下列命令。脚本校验旧包摘要，在隔离目录安装旧版、覆盖安装新版并验证卸载时保留用户文件。
 
 ```powershell
-pwsh -File rust-manager/scripts/verify.ps1 -PreviousInstaller 'D:\Dafiyu-4.8.0\Dafiyu-Rust-Setup.exe'
+pwsh -File rust-manager/scripts/verify.ps1 -PreviousInstaller 'D:\Dafiyu-4.9.0\Dafiyu-Rust-Setup.exe'
 ```
 
 ## 从旧版控制中心切换到 Rust 版

@@ -336,7 +336,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     return { ok: true, record };
   }
 
-  async function startUnlocked(id, { env = {}, maintenance = false } = {}) {
+  async function startUnlocked(id, { env = {} } = {}) {
     if (!enabled()) return { ok: false, reason: '真实控制未启用，请先在服务页显式开启' };
     const defs = buildDefinitions();
     const def = defs[id];
@@ -373,8 +373,8 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
 
     log('control', `start ${id}`);
     if (def.launcher === 'vbs') return startHiddenSnowluma(def, state);
-    if (def.launcher === 'vbs-bridge' && !maintenance) return startHiddenBridge(def, state);
-    if (def.scriptFile && def.launcher !== 'vbs-bridge') {
+    if (def.launcher === 'vbs-bridge') return startHiddenBridge(def, state);
+    if (def.scriptFile) {
       const scriptPath = path.join(stateDir, def.scriptFile);
       fs.mkdirSync(stateDir, { recursive: true });
       fs.writeFileSync(scriptPath, `& "${path.join(getSettings().snowlumaRoot, 'node.exe')}" "index.mjs"\r\n`, 'utf8');
@@ -459,7 +459,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     saveState(state);
     clearStoppedByUser(stateDir, id);
     // 启动成功后，只释放「桌面创建」的哨兵；用户自己的哨兵永远不会被删。
-    if (!maintenance && readSentinelMarker()?.createdByDesktop) removeSentinel();
+    if (readSentinelMarker()?.createdByDesktop) removeSentinel();
     log('control', `started ${id} pid=${record.pid}`);
     if (def.ports && def.ports.length && !(await allPortsOpen(def.ports))) {
       return {
@@ -878,52 +878,6 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     return withServiceLock(id, () => stopUnlocked(id, options));
   }
 
-  function withBridgeMaintenance(repoRoot, apply) {
-    return withServiceLock('bridge', async () => {
-      const assertRoot = () => {
-        if (getSettings().repoRoot !== repoRoot) throw new Error('桥接目录已经改变，请重新发起更新');
-      };
-      assertRoot();
-      if (getSettings().safeMode) throw new Error('安全模式下不能更新桥接');
-      const ports = buildDefinitions().bridge.ports;
-      const wasRunning = await anyPortOpen(ports);
-      if (wasRunning) {
-        if (!(await describe('bridge')).owned) throw new Error('桥接由外部启动，请先正常停止后再更新');
-        assertRoot();
-        const result = await stopUnlocked('bridge');
-        if (!result.ok) throw new Error(result.reason);
-      } else if (isAlive(await readBridgeChild()) || (await describe('bridge')).owned) {
-        throw new Error('桥接进程仍在运行，请等待服务稳定后再更新');
-      }
-
-      const sentinel = ensureSentinel();
-      let running = false;
-      try {
-        if (await anyPortOpen(ports) || isAlive(await readBridgeChild())) {
-          throw new Error('桥接未完全停稳，已取消代码替换');
-        }
-        assertRoot();
-        return await apply({
-          wasRunning,
-          async start() {
-            assertRoot();
-            const result = await startUnlocked('bridge', { maintenance: true });
-            if (!result.ok) throw new Error(result.reason);
-            running = true;
-          },
-          async stopReplacement() {
-            assertRoot();
-            const result = await stopUnlocked('bridge', { confirmBusy: true });
-            if (!result.ok) throw new Error(result.reason);
-            running = false;
-          }
-        });
-      } finally {
-        if (getSettings().repoRoot === repoRoot && (sentinel.created || running)) restoreSentinel();
-      }
-    });
-  }
-
   return {
     start,
     stop,
@@ -933,7 +887,6 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     describe,
     recoverSentinel,
     startOriginalBridge: () => withServiceLock('bridge', startOriginalBridgeUnlocked),
-    withBridgeMaintenance,
     preflight,
     enabled,
     records: () => loadState().services,

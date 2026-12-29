@@ -12,4 +12,7 @@
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS diary_origins (
+      date TEXT PRIMARY KEY, account TEXT NOT NULL, conv TEXT NOT NULL, updated_at INTEGER NOT NULL
+    );
     CREATE INDEX IF NOT EXISTS idx_diary_updated ON diary_entries(updated_at DESC);

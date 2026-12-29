@@ -1,4 +1,4 @@
-//! Only the unmodified 4.1 through 4.8 loaders may use the bundled 4.9 binding in memory.
+//! Only the unmodified 4.1 through 4.12 loaders may use the bundled 4.13 binding in memory.
 pub fn compatible(rel: &str, local: &[u8], stock: &[u8]) -> bool {
     if local == stock {
         return true;
@@ -9,10 +9,10 @@ pub fn compatible(rel: &str, local: &[u8], stock: &[u8]) -> bool {
     let Ok(binding) = std::str::from_utf8(stock) else {
         return false;
     };
-    let check = "core.coreVersion() !== '4.9.0'";
+    let check = "core.coreVersion() !== '4.13.0'";
     binding.matches(check).count() == 1
         && [
-            "4.1.0", "4.2.0", "4.3.0", "4.4.0", "4.5.0", "4.6.0", "4.7.0", "4.8.0",
+            "4.1.0", "4.2.0", "4.3.0", "4.4.0", "4.5.0", "4.6.0", "4.7.0", "4.8.0", "4.9.0", "4.10.0", "4.11.0", "4.12.0",
         ]
         .iter()
         .any(|v| {
@@ -30,7 +30,11 @@ mod tests {
         let stock = include_bytes!("../adapter/native.js");
         let old = std::str::from_utf8(stock)
             .unwrap()
-            .replace("4.9.0", "4.1.0");
+            .replace("4.13.0", "4.1.0");
+        for version in ["4.11.0", "4.12.0"] {
+            let prior = std::str::from_utf8(stock).unwrap().replace("4.13.0", version);
+            assert!(compatible("src/native.js", prior.as_bytes(), stock));
+        }
         assert_ne!(stock.as_slice(), old.as_bytes());
         assert!(compatible("src/native.js", old.as_bytes(), stock));
         assert!(!compatible(

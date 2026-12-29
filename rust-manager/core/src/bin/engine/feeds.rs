@@ -38,22 +38,37 @@ fn endpoint(cfg: &V) -> Option<Url> {
     Some(u)
 }
 async fn post(cfg: &V, method: &str, body: V) -> Result<V> {
+    // Bound both attempts together. Only these two read operations can retry.
+    if !matches!(method, "get_qzone_feeds" | "get_qzone_msg_detail") {
+        return Err(err("unsupported feed method"));
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let first = fetch(cfg, method, &body, 12).await;
+        if !matches!(first.as_ref().err().map(String::as_str), Some("connection" | "interrupted" | "transient")) {
+            return first;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        fetch(cfg, method, &body, 8).await
+    }).await.map_err(|_| err("timeout"))?
+}
+async fn fetch(cfg: &V, method: &str, body: &V, seconds: u64) -> Result<V> {
     let mut u = endpoint(cfg).ok_or("endpoint")?;
     u.set_path(method);
-    let mut req = HTTP.post(u).json(&body);
+    let mut req = HTTP.post(u).timeout(Duration::from_secs(seconds)).json(body);
     if let Some(k) = cfg["snowluma"]["accessToken"]
         .as_str()
         .filter(|v| !v.is_empty())
     {
         req = req.bearer_auth(k)
     }
-    let mut stream = req
+    let response = req
         .send()
         .await
-        .map_err(|_| err("connection"))?
-        .error_for_status()
-        .map_err(|_| err("http"))?
-        .bytes_stream();
+        .map_err(|_| err("connection"))?;
+    if !response.status().is_success() {
+        return Err(err(if matches!(response.status().as_u16(), 500 | 502 | 503 | 504) { "transient" } else { "http" }));
+    }
+    let mut stream = response.bytes_stream();
     let mut raw = Vec::new();
     while let Some(part) = stream.next().await {
         let part = part.map_err(|_| err("interrupted"))?;

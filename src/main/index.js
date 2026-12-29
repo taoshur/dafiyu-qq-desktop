@@ -20,7 +20,7 @@ if (process.env.DAFIYU_ENABLE_GPU !== '1') app.disableHardwareAcceleration();
 
 const userDataDir = app.getPath('userData');
 const paths = createPaths(userDataDir);
-const settingsMigration = migrateSettings(paths);
+migrateSettings(paths);
 let settings = loadSettings(paths);
 let tray = null;
 let mainWindow = null;

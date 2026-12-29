@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=prices.tmp");
     println!("cargo:rerun-if-changed=ui");
     println!("cargo:rerun-if-changed=channels.tmp");
     println!("cargo:rerun-if-changed=node.tmp");

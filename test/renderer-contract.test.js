@@ -40,19 +40,6 @@ test('select interactions are driven by change, not the opening click', () => {
 });
 
 
-test('update progress polls before the long update download IPC resolves', () => {
-  const start = app.indexOf('async function performManagerUpdate()');
-  const end = app.indexOf('function downloadUpdate()', start);
-  assert.ok(start >= 0 && end > start);
-  const body = app.slice(start, end);
-  assert.ok(body.includes('const request = api.updateDownload()'));
-  assert.ok(body.indexOf('pollUpdate()') < body.indexOf('await request'));
-  const poll = app.slice(app.indexOf('function pollUpdate()'), app.indexOf('function downloadUpdate()'));
-  assert.ok(poll.includes('startedAt'), 'poll must tolerate the task not appearing immediately');
-  assert.ok(poll.includes('15000'), 'poll must have a bounded startup grace period');
-});
-
-
 test('memory page exposes the MaiBot import entry point', () => {
   const memory = fs.readFileSync(path.join(renderer, 'pages', 'memory.js'), 'utf8');
   assert.ok(memory.includes('memory-maibot-import'));
@@ -126,34 +113,20 @@ test('light theme active navigation remains readable', () => {
 });
 
 
-test('startup update check immediately renders the available-version banner', () => {
-  assert.ok(app.includes('notifiedVersion'));
-  assert.ok(app.includes("if (state.page !== 'about') render();"));
+test('retired update checks and downloads have no UI or preload channel', () => {
+  const preload = fs.readFileSync(path.join(renderer, '../preload/index.js'), 'utf8');
+  assert.doesNotMatch(fs.readFileSync(path.join(renderer,'styles.css'),'utf8'), /\.(?:update-panel|update-metrics|update-status|migration-diff)\b/);
+  assert.doesNotMatch(preload, /'(update|component):(check|download|update|status)'/);
+  assert.doesNotMatch(app, /refreshUpdate|refreshComponent|componentUpdate|updateDownload|notifiedVersion/);
+  for (const file of ['backups.js','about.js']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(renderer,'pages',file),'utf8'), /updatePanel|componentPanel|component-live/);
+  }
 });
 
-
-test('qqbridge one-click component update is wired', () => {
-  const backups = fs.readFileSync(path.join(renderer, 'pages', 'backups.js'), 'utf8');
-  const about = fs.readFileSync(path.join(renderer, 'pages', 'about.js'), 'utf8');
-  assert.ok(app.includes('componentCheck'));
-  assert.ok(app.includes('componentUpdate'));
-  assert.ok(backups.includes('component-update-qqbridge'));
-  assert.ok(about.includes('component-live'));
-});
-
-
-test('all-update orchestration updates qqbridge before manager installer', () => {
-  assert.ok(app.includes('async function updateAllComponents'));
-  assert.ok(app.includes('await api.componentUpdate();'));
-  assert.ok(app.indexOf('await api.componentUpdate();') < app.indexOf('await performManagerUpdate();'));
-  assert.ok(fs.readFileSync(path.join(renderer, 'pages', 'backups.js'), 'utf8').includes('update-all'));
-});
-
-
-
-test('light theme recent log preview has readable background', () => {
-  const css = fs.readFileSync(path.join(renderer, 'styles.css'), 'utf8');
-  assert.ok(css.includes('html[data-theme="light"] .log-preview'));
+test('home uses daily metrics without fetching the old activity preview', () => {
+  const overview=fs.readFileSync(path.join(renderer,'pages','overview.js'),'utf8');
+  assert.ok(overview.includes('home-tokens') && overview.includes('home-cost'));
+  assert.ok(!app.includes('loadRecentLog') && !overview.includes('recent-log'));
 });
 
 
@@ -162,4 +135,52 @@ test('diary page and manager toggle are wired', () => {
   assert.ok(diary.includes('diary-enabled-toggle'));
   assert.ok(app.includes('refreshDiary'));
   assert.ok(app.includes('diarySetEnabled'));
+});
+
+test('diary reader collapses blank lines without changing the saved text', () => {
+  const { runInNewContext } = require('node:vm');
+  const source = ['core/format.js', 'pages/diary.js']
+    .map(name => fs.readFileSync(path.join(renderer, name), 'utf8')).join('\n');
+  const render = detail => runInNewContext(source + '\ndiaryPage()', { state: { diary: { detail } } });
+  const body = '  开头\r\n \r\n\r\n第二段\n\n<em>第三段</em>\r';
+  const detail = { date: '2026-12-27', title: '<标题>', body, mood: [' '], highlights: [] };
+  const page = render(detail);
+  assert.ok(page.includes('<div class="diary-body"><p>  开头</p><p>第二段</p><p>&lt;em&gt;第三段&lt;/em&gt;</p></div>'));
+  assert.ok(page.includes('<h2>&lt;标题&gt;</h2>'));
+  assert.strictEqual(detail.body, body);
+  assert.doesNotMatch(page, /diary-moods|diary-highlights/);
+  const filled = render({ ...detail, mood: ['开心'], highlights: ['<片段>', ' '] });
+  assert.match(filled, /class="diary-moods".*开心/);
+  assert.ok(filled.includes('<ul><li>&lt;片段&gt;</li></ul>'));
+  assert.match(render(null), /class="diary-empty"/);
+});
+
+test('diary refresh keeps both scroll positions, changing date resets only the reader', () => {
+  const { runInNewContext } = require('node:vm');
+  const source = ['core/format.js', 'pages/diary.js']
+    .map(name => fs.readFileSync(path.join(renderer, name), 'utf8')).join('\n');
+  const state = { page: 'diary', diary: { detail: { date: '2026-12-27' } } };
+  const panels = [];
+  const view = { querySelector: () => null, querySelectorAll: selector =>
+    selector.includes('[data-scroll-key]') ? panels : [] };
+  const context = { state, window: {}, document: { getElementById: () => view } };
+  const helpers = app.slice(app.indexOf('const viewScrollSelector'), app.indexOf('function normalizeMemoryReviewSession'));
+  const { diaryPage, captureViewState, restoreViewState } = runInNewContext(
+    source + '\n' + helpers + '\n({ diaryPage, captureViewState, restoreViewState })', context);
+  function render() {
+    const saved = captureViewState();
+    panels.length = 0;
+    for (const [, scrollKey] of diaryPage().matchAll(/data-scroll-key="([^"]+)"/g)) {
+      panels.push({ dataset: { scrollKey }, scrollTop: 0, scrollLeft: 0 });
+    }
+    restoreViewState(saved);
+  }
+  render();
+  panels[0].scrollTop = 140;
+  panels[1].scrollTop = 960;
+  render();
+  assert.deepStrictEqual(panels.map(p => p.scrollTop), [140, 960]);
+  state.diary.detail.date = '2026-12-26';
+  render();
+  assert.deepStrictEqual(panels.map(p => p.scrollTop), [140, 0]);
 });

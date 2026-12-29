@@ -16,20 +16,32 @@ const retired = {
   "src/core/session-router.test.mjs": "eb2a4d29b1ced6fbea8d7ae7770db2d71ea6f12aa34e4a903c4109e73c99534d"
 };
 
+// SHA-256 inventory of files removed from the published 4.9.0 standard
+// installer (C62908EAB1F3E14229879E5784BDDE8DB906AC639D81B9EE01EBFA1A9FE5C2FF).
+// Only bundled resources are in scope. Do not enter user projects.
+const obsolete = require('./retired-4.9.json');
 function retire(root) {
+  root = path.resolve(root);
+  if (fs.lstatSync(root).isSymbolicLink()) return;
+  const resources = path.join(root, 'resources');
+  const candidates = Object.entries(retired).map(([name, hash]) => ['qq-bridge/' + name, hash]);
+  candidates.push(...Object.entries(obsolete));
   const dirs = new Set();
-  for (const [name, hash] of Object.entries(retired)) {
+  for (const [name, hash] of candidates) {
+    if (name.includes('\\') || name.includes(':') || name.split('/').some(p => !p || p === '.' || p === '..')) continue;
     try {
       let file = root;
-      for (const part of ['resources', 'qq-bridge', ...name.split('/')]) {
+      for (const part of ['resources', ...name.split('/')]) {
         file = path.join(file, part);
         if (fs.lstatSync(file).isSymbolicLink()) throw new Error('linked path');
       }
       const stat = fs.lstatSync(file);
-      if (!stat.isFile() || stat.size > 1024 * 1024 || stat.nlink !== 1) continue;
+      if (!stat.isFile() || stat.size > 4 * 1024 * 1024 || stat.nlink !== 1) continue;
       if (createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== hash) continue;
       fs.unlinkSync(file);
-      dirs.add(path.dirname(file));
+      for (let dir = path.dirname(file); dir.startsWith(resources + path.sep); dir = path.dirname(dir)) {
+        dirs.add(dir);
+      }
     } catch (err) {
       if (err.code !== 'ENOENT') console.warn('Kept previous file:', name);
     }
@@ -45,4 +57,4 @@ if (require.main === module) {
     retire(root);
   }
 }
-module.exports = { retire, retired };
+module.exports = { retire, retired, obsolete };

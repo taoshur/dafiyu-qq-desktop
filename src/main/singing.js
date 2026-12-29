@@ -9,7 +9,7 @@ const { readJsonSafe } = require('./paths');
 
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.flac', '.ogg', '.opus', '.m4a', '.aac']);
 const GENERATED_COVER = /^sing-dafiyu-[a-f0-9]{20}\.mp3$/i;
-const LIBRARIES = { shared: 'audio', private: 'state/owner-songs' };
+const LIBRARIES = { shared: 'audio', private: 'state/owner-songs', friend: 'state/friend-songs' };
 const ENGINE_LABELS = { 'rvc-v4': 'RVC V4', 'soulx-svc': 'SoulX-Singer-SVC', 'seed-vc': 'Seed-VC' };
 const exec = promisify(execFile);
 const WORKER = String.raw`
@@ -31,7 +31,8 @@ try {
   for (const song of songs) {
     try {
       const cover = await makeDafiyuCover(root, song.file, config, coverLimits, {
-        title: song.title, privateSource: song.library === 'private', cacheOnly: action !== 'generate'
+        title: song.title, privateSource: song.library === 'private',
+        library: song.library === 'private' ? 'owner' : song.library, cacheOnly: action !== 'generate'
       });
       results[song.id] = cover ? { name: cover.name, cached: cover.cached } : null;
     } catch (error) {
@@ -79,6 +80,7 @@ function getSingingAssets(repoRoot) {
 function listLibrary(repoRoot, subdir = 'audio') {
   const directory = path.join(repoRoot, subdir);
   try {
+    if (!fs.lstatSync(directory).isDirectory()) return [];
     return fs.readdirSync(directory, { withFileTypes: true })
       .filter((entry) => entry.isFile() && AUDIO_EXTENSIONS.has(path.extname(entry.name).toLowerCase()))
       .map((entry) => {
@@ -91,7 +93,7 @@ function listLibrary(repoRoot, subdir = 'audio') {
 }
 
 function librarySources(entries) {
-  return entries.filter((entry) => !/^(?:sing-|say-|tts-)/i.test(entry.name))
+  return entries.filter((entry) => !/^(?:sing-|say-|tts-|qwen-)/i.test(entry.name))
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
 }
 
@@ -157,18 +159,18 @@ function getSingingStatus(repoRoot, bridge, qq) {
   const entries = listLibrary(repoRoot);
   const latest = latestCover(entries);
   const last = readJsonSafe(path.join(repoRoot, 'state', 'singing-last.json'), null);
-  const failure = last?.ok === false && Object.hasOwn(LAST_STAGES, last.stage) ? LAST_STAGES[last.stage] : '';
+  const failure = last?.ok === false && Date.now() >= last.at && Date.now() - last.at < 30 * 60_000 && Object.hasOwn(LAST_STAGES, last.stage) ? LAST_STAGES[last.stage] : '';
   const missing = renderRequirements(repoRoot, assets);
   if (!hasFixedSinging(repoRoot) && !missing.includes('固定音色桥接')) missing.push('固定音色桥接');
-  if (social.voice?.enabled === false || social.tools?.say === false) missing.push('桥接音频能力开关');
+  if (social.voice?.enabled === false || social.tools?.sendVoice === false) missing.push('桥接音频能力开关');
 
-  const ready = !missing.length && qq?.state === 'ready' && bridge?.dshReady === true;
+  const ready = !missing.length && qq?.state === 'ready' && (bridge?.dshReady === true || (bridge?.nativeDispatch === true && bridge?.replyEnabled === true && !bridge?.adapterRunning));
   return {
     state: ready ? 'ready' : 'waiting',
     label: ready ? '翻唱已就绪' : missing.length ? '翻唱环境缺项' : '等待 QQ 或智能体就绪',
     missing,
     reference: referencePath ? path.basename(referencePath) : '',
-    libraryCount: librarySources(entries).length + librarySources(listLibrary(repoRoot, LIBRARIES.private)).length,
+    libraryCount: listSongs(repoRoot).length,
     delivery: config.delivery === 'file' ? '文件' : '语音',
     failure,
     lastAt: typeof last?.at === 'number' ? last.at : null,
@@ -179,10 +181,9 @@ function getSingingStatus(repoRoot, bridge, qq) {
 function listSongs(repoRoot) {
   return Object.entries(LIBRARIES).flatMap(([library, subdir]) =>
     librarySources(listLibrary(repoRoot, subdir))
-      .filter(({ name }) => !/^qwen-/i.test(name))
       .map(({ name }) => {
         const stem = path.parse(name).name;
-        const split = /^(.+?)\s*[-–—]\s*(.+)$/u.exec(stem);
+        const split = /^(.+?)\s+[-–—]\s+(.+)$/u.exec(stem) ?? /^(.+?)\s*[-–—]\s*(.+)$/u.exec(stem);
         return { id: library + ':' + name, library, name,
           title: split?.[1] ?? stem, artist: split?.[2] ?? '', file: path.join(repoRoot, subdir, name) };
       })
@@ -196,6 +197,7 @@ function publicSettings({ config, referencePath, installDir }) {
     delivery: config.delivery === 'file' ? 'file' : 'voice',
     engine: isPortable(installDir) ? 'Seed-VC 双遍翻唱' : ENGINE_LABELS[config.engine || 'seed-vc'] ?? '未知引擎',
     reference: referencePath ? path.basename(referencePath) : null,
+    inactiveRepairs: (config.engine === 'rvc-v4' || isPortable(installDir)) && Array.isArray(config.repairTitles) ? config.repairTitles.length : 0,
     originalKey: !Object.values(config.pitchByTitle ?? {}).some(Boolean)
   };
 }
@@ -273,7 +275,12 @@ function createSingingLibrary({ getSettings, runWorker = runSingingWorker } = {}
         warning = '暂时无法核对成品缓存，请刷新后重试。';
       }
     }
-    return { settings: publicSettings(assets), missing, safeMode: Boolean(safeMode), warning, task: getTask(repoRoot),
+    const libraries = Object.entries(LIBRARIES).map(([key, dir]) => ({
+      key, total: songs.filter(song => song.library === key).length,
+      cached: listLibrary(repoRoot, key === 'shared' ? dir : path.join(dir,'covers'))
+        .filter(x => GENERATED_COVER.test(x.name) && x.bytes > 1024).length
+    }));
+    return { libraries, settings: publicSettings(assets), missing, safeMode: Boolean(safeMode), warning, task: getTask(repoRoot),
       songs: songs.map(({ file, ...song }) => {
         const match = results?.[song.id];
         return { ...song, cover: GENERATED_COVER.test(match?.name ?? ''),
@@ -290,9 +297,9 @@ function createSingingLibrary({ getSettings, runWorker = runSingingWorker } = {}
     const missing = renderRequirements(repoRoot, assets);
     if (missing.length) throw new Error('缺少 ' + missing.join('、'));
     const song = songById(repoRoot, id);
-    const task = { root: repoRoot, view: { id: song.id, title: song.title, status: 'running' } };
+    const task = { root: repoRoot, view: { id: song.id, title: song.title, status: 'running', startedAt: Date.now() } };
     latestTask = task;
-    Promise.resolve().then(() => runWorker(repoRoot, 'generate', [song], assets)).then((results) => {
+    require('./render-slot').withRenderSlot(() => runWorker(repoRoot, 'generate', [song], assets)).then((results) => {
       const result = results[song.id];
       if (!GENERATED_COVER.test(result?.name ?? '')) throw new Error(result?.error || '翻唱未生成可用文件');
       task.view = { ...task.view, status: 'done', cached: Boolean(result.cached) };
@@ -312,13 +319,40 @@ function createSingingLibrary({ getSettings, runWorker = runSingingWorker } = {}
     const matches = await runWorker(repoRoot, 'lookup', [song], assets);
     const name = matches[song.id]?.name;
     if (!GENERATED_COVER.test(name ?? '')) throw new Error('这首歌还没有当前设置的翻唱成品');
-    const directory = song.library === 'private' ? 'state/owner-songs/covers' : LIBRARIES.shared;
+    const directory = song.library === 'shared' ? LIBRARIES.shared : path.join(LIBRARIES[song.library], 'covers');
+    if (!fs.lstatSync(path.join(repoRoot,directory)).isDirectory()) throw new Error('成品目录不可用');
     const file = path.join(repoRoot, directory, name);
     if (!isFile(file)) throw new Error('翻唱成品暂不可用');
     return file;
   }
 
-  return { list, start, playback, task: () => getTask(getSettings().repoRoot), save(payload) {
+  async function cache(payload) {
+    if (payload?.action==='gpu') return require('./render-slot').gpuMemory();
+    const {repoRoot:root}=getSettings();
+    const assets=getSingingAssets(root), stamp=JSON.stringify(assets.social);
+    const check=()=>{
+      const current=getSettings();
+      return current.repoRoot===root && !current.safeMode && latestTask?.view.status!=='running' &&
+        stamp===JSON.stringify(getSingingAssets(root).social);
+    };
+    if (!check()) throw Error('只读或正在翻唱');
+    return require('./cover-cache').manage(payload,{
+      root,install:assets.installDir,dirs:LIBRARIES,check,
+      async index(){
+        if (renderRequirements(root,assets).length) throw Error('翻唱环境不完整');
+        const songs=listSongs(root), matches=[];
+        for(let i=0;i<songs.length;i+=20){
+          const batch=songs.slice(i,i+20), result=await runWorker(root,'lookup',batch,assets);
+          for(const song of batch){
+            if(!Object.hasOwn(result,song.id)||result[song.id]?.error) throw Error('无法核对当前成品');
+            if(result[song.id]) matches.push({library:song.library,name:result[song.id].name});
+          }
+        }
+        return matches;
+      }
+    });
+  }
+  return { cache, list, start, playback, task: () => getTask(getSettings().repoRoot), save(payload) {
     const { repoRoot, safeMode } = getSettings();
     if (safeMode) throw new Error('安全模式下仅可浏览和试听曲库');
     if (latestTask?.view.status === 'running') throw new Error('请等待翻唱完成后再保存设置');

@@ -35,6 +35,7 @@ function registerSystemHandlers(router, { paths, getSettings, getRecords = () =>
 
   router.handle('config:summary', async () => readProjectConfig(getSettings().repoRoot));
 
+  router.handle('singing:cache', (_event, payload) => singing.cache(payload));
   router.handle('singing:library', () => singing.list());
   router.handle('singing:generate', (_event, payload) => singing.start(payload?.id));
   router.handle('singing:task', () => singing.task());

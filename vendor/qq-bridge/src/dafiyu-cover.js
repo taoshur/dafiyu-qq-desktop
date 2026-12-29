@@ -76,6 +76,7 @@ export async function makeDafiyuCover(root, source, settings, voiceLimits, {
   if (!Number.isInteger(semitones) || Math.abs(semitones) > 12) {
     throw new Error('翻唱升降调配置必须是 -12 到 12 的整数半音');
   }
+  let previousKey;
   const hash = createHash('sha256');
   // Including the exact inputs prevents stale covers after the song or voice changes.
   hash.update(inputBytes);
@@ -119,10 +120,22 @@ export async function makeDafiyuCover(root, source, settings, voiceLimits, {
         if (bytes) hash.update(kind).update(bytes);
       }
     }
+    const legacy = portable ? null : hash.copy();
+    const revisions = [];
     for (const file of rvcAssets) {
       const stat = await fs.stat(file);
       if (!stat.isFile()) throw new Error('RVC V4 翻唱模型或分离权重缺失');
-      hash.update(`${stat.size}:${stat.mtimeMs};`);
+      const revision = String(stat.size) + ':' + stat.mtimeMs + ';';
+      revisions.push(revision);
+      hash.update(revision);
+    }
+    // Existing desktop projects used the same inputs with the centroids last.
+    // Do not accept historical renders from a different source, model or pitch.
+    if (legacy) {
+      for (const index of [0,2,3,4,5,1]) legacy.update(revisions[index]);
+      legacy.update('rvc-v4');
+      if (semitones) legacy.update(';semitones=' + semitones);
+      previousKey = legacy.digest('hex').slice(0,20);
     }
     hash.update('rvc-v4');
     if (semitones) hash.update(`;semitones=${semitones}`);
@@ -159,10 +172,27 @@ export async function makeDafiyuCover(root, source, settings, voiceLimits, {
   }
   const name = `sing-dafiyu-${hash.digest('hex').slice(0, 20)}.mp3`;
   const outputDir = library === 'shared' ? audioDir : path.join(audioDir, 'covers');
-  await fs.mkdir(outputDir, { recursive: true });
+  if (!cacheOnly) await fs.mkdir(outputDir, { recursive: true });
+  const directory = await fs.lstat(outputDir).catch(e => {
+    if (cacheOnly && e.code === 'ENOENT') return null;
+    throw e;
+  });
+  if (directory && !directory.isDirectory()) throw new Error('翻唱缓存目录无效');
   const output = path.join(outputDir, name);
-  const isReady = async () => (await fs.stat(output).catch(() => null))?.size > 1024;
+  const isReady = async (file = output) => {
+    const info = await fs.lstat(file).catch(e => {
+      if (e.code === 'ENOENT') return null;
+      throw e;
+    });
+    if (info && !info.isFile()) throw new Error('翻唱缓存文件无效');
+    return info?.size > 1024;
+  };
   if (await isReady()) return { name, output, cached: true };
+  if (previousKey) {
+    const oldName = 'sing-dafiyu-' + previousKey + '.mp3';
+    const oldOutput = path.join(outputDir, oldName);
+    if (await isReady(oldOutput)) return { name: oldName, output: oldOutput, cached: true };
+  }
   if (cacheOnly) return null;
 
   const env = { ...process.env, PYTHONUTF8: '1' };

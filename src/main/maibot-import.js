@@ -4,7 +4,7 @@
  * Generic MaiBot memory importer.
  *
  * MaiBot's memory model is not the same as Memory V4. The safe conversion is
- * one-way and review-first: every source row becomes a pending event candidate.
+ * one-way: preserve archived source rows outside chat recall.
  * Nothing is written to facts/events/traits, so personality and the existing
  * memory baseline cannot be overwritten by an import.
  */
@@ -263,14 +263,14 @@ function importMaiBot({ sourcePath, targetPath, limit = MAX_IMPORT_ROWS, backupD
         (kind, summary, detail, participants, confidence, scope, visibility,
          dedupe_key, batch_key, conv_key, source_type, status, reason, quality, category,
          evidence_count, self_stated, expires_at, happened_at, time_precision, created_at${cols.has('trace_id') ? ', trace_id' : ''})
-        VALUES('event',?,?,?,?,?,?,?,?,?,'maibot','pending',?,?,?,?,?,?,?,?,?${cols.has('trace_id') ? ',?' : ''})`);
+        VALUES('event',?,?,?,?,?,?,?,?,?,'maibot','rejected',?,?,?,?,?,?,?,?,?${cols.has('trace_id') ? ',?' : ''})`);
       for (const row of rows) {
         const mapped = mapRow(sourceDb, source, row, { fingerprint, batchKey, streamMap });
         if (!mapped) { skipped += 1; continue; }
         const values = [
           mapped.summary, mapped.detail, JSON.stringify(mapped.participants), mapped.confidence,
           mapped.scope, mapped.visibility, mapped.dedupeKey, mapped.batchKey, mapped.convKey,
-          'MaiBot 导入，待人工审核', 'review', 'social', 1, 0, null,
+          'auto:external MaiBot 导入', 'review', 'social', 1, 0, null,
           mapped.happenedAt, mapped.timePrecision, Date.now()
         ];
         if (cols.has('trace_id')) values.push(mapped.traceId);

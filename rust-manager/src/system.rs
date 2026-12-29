@@ -376,7 +376,9 @@ pub fn check(ctx: &Context) -> Result<()> {
     let call = |ch: &str| ctx.run(ch, json!({}));
     let mut report = json!({});
     let all = ctx.worker.call("@channels", Value::Null)?;
-    for ch in include_str!("../channels.tmp").lines() {
+    let expected = include_str!("../channels.tmp");
+    ensure!(all.as_array().is_some_and(|items| items.len() == expected.lines().count()), "兼容接口清单不一致");
+    for ch in expected.lines() {
         ensure!(
             all.as_array().unwrap().iter().any(|v| v == ch),
             "兼容接口缺失 {ch}"
@@ -489,6 +491,11 @@ pub fn check(ctx: &Context) -> Result<()> {
 }
 pub fn inspect(ctx: &Context) -> Result<()> {
     ensure!(ctx.safe && !ctx.test, "只读检查未开启");
+    let file = env::temp_dir().join(format!("df-inspect-{}.json", std::process::id()));
+    // Exercise the same sanitized report as the window, without launching a WebView.
+    if flag("--diagnostics") {
+        return config::save(&file, &diagnostics::inspect(ctx, false)?);
+    }
     let s = ctx.settings();
     let snap = health::snapshot(ctx, &s)?;
     let mem = ctx.run("memory:status", json!({"quick":true}))?;
@@ -498,7 +505,6 @@ pub fn inspect(ctx: &Context) -> Result<()> {
         .iter()
         .map(|v| json!({"id":v["id"],"state":v["state"],"owned":v["owned"]}))
         .collect();
-    let file = env::temp_dir().join(format!("df-inspect-{}.json", std::process::id()));
     config::save(
         &file,
         &json!({"safe":ctx.safe,"legacy":ctx.legacy,"controlDisabled":s["controlEnabled"]==false,"hasSettings":ctx.home.join("config/config.json").is_file(),"hasProject":snap["config"]["valid"],"memoryFound":mem["exists"],"memoryReadOk":mem["error"].is_null(),"services":items,"qq":snap["qq"]["state"],"singing":snap["singing"]["state"],"statusMs":snap["elapsedMs"]}),

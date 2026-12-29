@@ -23,8 +23,8 @@ function overviewMemory(mem,job){
   if(mem.integrity && mem.integrity!=='ok')return '记忆库完整性异常';
   const c=mem.counts;
   if(![c?.pending,c?.facts,c?.events,c?.messages].every(Number.isSafeInteger))return '统计结果尚不可用';
-  if(!c.pending&&!c.facts&&!c.events&&!c.messages)return '未查到消息、事实、事件或待确认记录';
-  return `${c.pending} 条待确认 · ${c.facts} 条事实 · ${c.events} 条事件 · ${c.messages} 条消息`;
+  if(!c.pending&&!c.facts&&!c.events&&!c.messages)return '未查到消息、事实或事件';
+  return `${c.facts} 条事实 · ${c.events} 条事件 · ${c.messages} 条消息`;
 }
 function bridgeDiagnostics(engine) {
   if(!engine?.nativeDispatch)return '';
@@ -54,10 +54,28 @@ function overview(snapshot) {
   const services = snapshot.services || [];
   const qq = snapshot.qq;
   const qqReady = qq?.state === 'ready';
-  const onlineCount = services.filter((service) => service.state === 'running').length;
-  const needsLogin = qq?.needsLogin || (!qqReady && services.some((service) => service.id === 'snowluma' && service.state === 'starting'));
-  const next = needsLogin ? ['embed', '打开 QQ 登录']
-    : qq?.state === 'degraded' ? ['logs', '查看运行日志'] : ['services', '查看服务'];
+  const embedded = snapshot.plan?.some(item=>item.id==='dsh' && item.embedded);
+  const counted = embedded ? services.filter(s=>s.id!=='dsh') : services;
+  const onlineCount = counted.filter(service=>service.state==='running').length;
+  const host = embedded && services.find(s=>s.id==='dsh');
+  const hostLabel = host ? ' · 内置 DSH '+servicePhase(host,snapshot) : '';
+  const gateway=services.find(service=>service.id==='snowluma');
+  const needsLogin=qq?.needsLogin || (!qqReady && gateway?.state==='starting');
+  const canLogin=needsLogin || (!qqReady && gateway?.state==='running');
+  const engine=snapshot.residentEngine;
+  const bridge=services.find(s=>s.id==='bridge');
+  const paused=engine?.paused===true;
+  const active=engine?.nativeBusy || engine?.adapterBusy || engine?.extracting || engine?.queuedWork>0;
+  const enabled=state.control?.enabled && !state.info?.safeMode && !['blocked','checking'].includes(state.info?.profileStartup?.state);
+  const record=state.control?.records?.bridge;
+  const owned=bridge?.owned && record?.pid && record?.startMs;
+  const busy=state.serviceAction || state.batchStop || state.homeStarting;
+  const ready=qqReady && bridge?.state==='running';
+  const heading=needsLogin?'等待 QQ 登录':ready?(paused?'自动回复已暂停':engine?.replyEnabled===false?'自动回复未开启':'大肥鱼在线'):qq?.state==='degraded'?'消息接收异常':bridge?.state==='starting'?'大肥鱼正在启动':'大肥鱼未就绪';
+  const activity=busy?.label || (needsLogin?'请扫码或完成账号验证':!ready?qq?.label:paused?'QQ 保持连接，恢复后继续自动回复':engine?.extracting?'正在整理记忆':active?'正在处理消息或工具任务':'QQ 已连接');
+  const startable=enabled && !services.some(s=>s.recovering) && startAllTargets(snapshot).length>0;
+  const canPause=enabled && owned && api.pauseReplies && typeof engine?.paused==='boolean' && engine.replyEnabled===true;
+  const disabled=busy?'disabled':'';
   const mem = state.memoryOverview;
   const counts = mem?.error ? {} : mem?.counts || {};
   const memoryState = !mem ? '统计中' : mem.error ? '读取失败' : mem?.exists ? (mem.integrity === 'ok' ? '正常' : '需检查') : '未连接';
@@ -71,17 +89,24 @@ function overview(snapshot) {
 
   return `
     ${profileStartupNotice()}
-    <section class="overview-banner ${qqReady ? 'is-ok' : 'is-warn'}" aria-label="QQ 状态">
-      <div>
-        <h3><i class="dot ${qqReady ? 'ok' : 'warn'}" aria-hidden="true"></i>${esc(qq?.label || 'QQ 连接待确认')}</h3>
-        <p>${onlineCount}/${services.length || 3} 个组件在线</p>
+    <section class="overview-banner ${ready && !paused && engine?.replyEnabled!==false ? 'is-ok' : 'is-warn'}" data-guide-target="overview-status" aria-label="大肥鱼状态">
+      <div><h3><i class="dot ${ready && !paused && engine?.replyEnabled!==false?'ok':'warn'}" aria-hidden="true"></i>${esc(heading)}</h3>
+        <p role="status">${esc(activity || '正在检查连接')}</p></div>
+      <div class="home-actions">
+        ${canLogin && !state.info?.safeMode?'<button class="btn primary" id="home-login" data-open-page="login" type="button">登录 QQ</button>':''}
+        ${!enabled && !state.info?.safeMode ? '<button class="btn" data-open-page="services" type="button">检查启动设置</button>':''}
+        ${startable && !needsLogin?`<button class="btn primary" id="control-start-all" type="button" ${disabled}>启动大肥鱼</button>`:''}
+        ${canPause?`<button class="btn ${paused?'primary':''}" id="home-pause" type="button" ${disabled}>${paused?'恢复回复':'暂停回复'}</button>`:''}
+        ${enabled && owned?`<button class="btn ghost" data-control-restart="bridge" type="button" ${disabled}>重启回复服务</button>`:''}
+        ${enabled && managedStopTargets(snapshot,state.control).length?`<button class="btn ghost" type="button" id="control-stop-all" ${disabled}>停止托管</button>`:''}
+        ${qq?.state==='degraded'?'<button class="btn" id="overview-next" data-open-page="logs" type="button">查看运行日志</button>':''}
       </div>
-      <button class="btn ${qqReady ? '' : 'primary'}" id="overview-next" data-open-page="${next[0]}" type="button">${next[1]}</button>
     </section>
-    <section class="overview-services" data-guide-target="overview-status" aria-label="服务状态">
-      ${services.map(serviceCard).join('')}
+    <section class="home-today" aria-label="今日对话">
+      <div class="card"><span>今日收录消息</span><strong>${Number.isSafeInteger(mem?.todayReceived)?mem.todayReceived.toLocaleString():'—'}</strong><small>仅统计已入库的来信</small></div>
+      <button class="card" type="button" data-open-page="usage"><span>今日 Token</span><strong id="home-tokens">—</strong><small id="home-requests">查看模型用量 →</small></button>
+      <button class="card" type="button" data-open-page="usage"><span>今日预估费用</span><strong id="home-cost">—</strong><small id="home-cost-note">按已记录用量估算 →</small></button>
     </section>
-    ${bridgeDiagnostics(snapshot.residentEngine)}
     ${showSetup ? `<div class="newbie-bar">
       <span class="newbie-label">首次设置</span>
       <button class="btn" data-open-page="setup" type="button">打开设置向导</button>
@@ -90,7 +115,7 @@ function overview(snapshot) {
     <section class="card overview-items" aria-label="记忆与活动">
       <div class="overview-item">
         <div><h3>长期记忆</h3><p>${esc(overviewMemory(mem,state.info?.profileStartup))}</p></div>
-        <button class="btn" data-open-page="memory" type="button">${counts.pending ? '审核记忆' : '查看记忆'}</button>
+        <button class="btn" data-open-page="memory" type="button">查看记忆</button>
       </div>
       <div class="overview-item">
         <div><h3>平台活动</h3>${douyin?.lastRunAt ? `<p>抖音上次值班 ${esc(fmtTime(douyin.lastRunAt))}</p>` : ''}</div>
@@ -105,17 +130,39 @@ function overview(snapshot) {
       </div>` : ''}
     </section>
     ${memErrors.length ? `<div class="notice">近 24 小时抽取失败：${memErrors.map((item) => `${esc(fmtTime(item.updated_at))} · ${esc(String(item.last_error || '').slice(0, 80))}`).join('；')}</div>` : ''}
-    <div class="grid grid-2 overview-diagnostics">
-      <section class="card panel">
-        <div class="section-title"><h3>体检摘要</h3>${api.diagnostics?'<button type="button" class="btn" data-diagnose>一键诊断</button>':''}<button class="btn ghost" data-open-page="env" type="button">环境检查</button></div>
-        <div class="env-mini">${envMini(snapshot)}</div>
-        <p class="service-detail">记忆库${esc(memoryState)}${mem?.exists ? ` · 观察模式${mem.observeOnly ? '开启' : '关闭'}` : ''} · 检测耗时 ${esc(snapshot.elapsedMs || 0)} ms</p>
-      </section>
-      <section class="card panel">
-        <div class="section-title"><h3>桥接最近日志</h3><button class="btn ghost" data-open-page="logs" type="button">运行日志</button></div>
-        <pre class="log-preview" id="recent-log">读取中…</pre>
-      </section>
+    <div class="home-foot">
+      <span>${onlineCount}/${counted.length || 3} 个组件在线${esc(hostLabel)} · 记忆库${esc(memoryState)}</span>
+      <button class="btn ghost" data-open-page="services" data-guide-target="services-nav" type="button">组件管理</button>
+      ${api.diagnostics?'<button type="button" class="btn ghost" data-diagnose>一键诊断</button>':''}
+      <button class="btn ghost" type="button" data-open-page="logs">运行日志</button>
     </div>`;
+}
+
+let homeRead=0;
+async function refreshHomeStats(){
+  if (!api.dailyUsage || document.hidden || ['checking','blocked'].includes(state.info?.profileStartup?.state))return;
+  const seq=++homeRead;
+  const report=await api.dailyUsage().catch(()=>null);
+  if (seq!==homeRead || state.page!=='overview' || !$('home-cost'))return;
+  if (!report || !report.requests) {
+    $('home-cost-note').textContent=report?'今日暂无计费明细':'暂无可用账本';
+    return;
+  }
+  $('home-tokens').textContent=report.tokens.toLocaleString();
+  $('home-requests').textContent=report.requests.toLocaleString()+' 次请求 · 查看明细 →';
+  $('home-cost').textContent=(report.symbol || '')+report.cost.toFixed(4);
+  if (report.partial)$('home-cost-note').textContent='账本部分可用 · 查看明细 →';
+}
+
+async function toggleReplyPause(){
+  const rec=state.control?.records?.bridge;
+  const old=state.snap?.residentEngine?.paused;
+  if (!state.control?.enabled || !rec || typeof old!=='boolean' || state.serviceAction)return;
+  try {
+    await runServiceAction('bridge',old?'正在恢复回复…':'正在暂停回复…',()=>api.pauseReplies(!old,rec.pid,rec.startMs));
+    toast(old?'已恢复自动回复':'已暂停自动回复，QQ 保持在线');
+  } catch(error){toast(error.message)}
+  if(state.page==='overview')await refresh(true);
 }
 
 async function refreshSetup() {

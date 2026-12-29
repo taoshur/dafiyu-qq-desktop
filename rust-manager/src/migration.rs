@@ -795,7 +795,7 @@ fn run(home: &Path, expected: &str, undo: bool, parent: &Path, bundle: &Path) ->
         check(original)?;
         upgrade::guard(original)?;
         copy(&file, &folder.join(format!("before-return-{}.json", now())))?;
-        for k in ["repoRoot", "residentTools", "migrationOrigin"] {
+        for k in ["repoRoot", "residentTools", "embeddedHarness", "migrationOrigin"] {
             if let Some(v) = saved.get(k) {
                 raw[k] = v.clone()
             } else {

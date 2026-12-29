@@ -49,10 +49,16 @@ fn candidates(dir: &Path, title: &str, partial: bool) -> Result<Vec<PathBuf>> {
             continue;
         };
         let key = fold(stem)?;
-        if ["sing-", "say-", "tts-"].iter().any(|p| key.starts_with(p)) {
+        if ["sing-", "say-", "tts-", "qwen-"]
+            .iter()
+            .any(|p| key.starts_with(p))
+        {
             continue;
         }
-        let component = partial && key.rsplit(" - ").next().is_some_and(|x| x == request);
+        let component = partial
+            && key
+                .split_once(['-', '–', '—'])
+                .is_some_and(|(x, _)| x.trim() == request);
         if key == request || component {
             matches.push(path)
         }
@@ -61,6 +67,9 @@ fn candidates(dir: &Path, title: &str, partial: bool) -> Result<Vec<PathBuf>> {
 }
 fn track(dir: &Path, title: &str) -> Result<Option<PathBuf>> {
     let mut matches = candidates(dir, title, false)?;
+    if matches.is_empty() {
+        matches = candidates(dir, title, true)?;
+    }
     Ok(if matches.len() == 1 {
         matches.pop()
     } else {
@@ -496,47 +505,22 @@ mod tests {
     }
 }
 
-pub(super) fn versions(dir: &Path, title: &str) -> Result<Vec<String>> {
-    if !fs::symlink_metadata(dir).map_err(err)?.is_dir() {
-        return Ok(vec![]);
-    }
-    let files = candidates(dir, title, true)?;
-    let mut names = std::collections::BTreeMap::new();
-    for path in files {
-        let Some(name) = path.file_stem().and_then(|v| v.to_str()) else {
-            continue;
-        };
-        if name.chars().count() > 100
-            || name.contains(['[', ']', '<', '>', '/', '\\', ':'])
-            || name.chars().any(char::is_control)
-        {
-            continue;
-        }
-        let key = fold(name)?;
-        if names.insert(key, name.to_owned()).is_some() {
-            return Ok(vec![]);
-        }
-    }
-    if names.len() > 5 || names.is_empty() || names.contains_key(&fold(title)?) && names.len() == 1
-    {
-        return Ok(vec![]);
-    }
-    Ok(names.into_values().collect())
-}
 #[test]
-fn choices_only_include_shared_versions() {
-    let root = std::env::temp_dir().join(format!("df45-choices-{}-{}", std::process::id(), now()));
+fn match_title_before_artist() {
+    let root = std::env::temp_dir().join(format!("df410-choices-{}-{}", std::process::id(), now()));
     fs::create_dir(&root).unwrap();
     for n in [
-        "甲 - 示例.wav",
-        "乙 - 示例.mp3",
-        "sing-x - 示例.mp3",
-        "丙 - 示例2.mp3",
-        "丁 - 示例.txt",
+        "示例 - 甲.wav",
+        "示例 - 乙.mp3",
+        "qwen-sample.mp3",
+        "示例2 — 丙.mp3",
     ] {
-        fs::write(root.join(n), []).unwrap()
+        fs::write(root.join(n), []).unwrap();
     }
-    assert_eq!(versions(&root, "示例").unwrap().len(), 2);
-    assert!(versions(&root, "其他").unwrap().is_empty());
+    assert_eq!(candidates(&root, "示例", true).unwrap().len(), 2);
+    assert!(track(&root, "示例").unwrap().is_none());
+    assert!(track(&root, "示例2").unwrap().is_some());
+    assert!(track(&root, "qwen-sample").unwrap().is_none());
+    assert!(track(&root, "甲").unwrap().is_none());
     fs::remove_dir_all(root).unwrap();
 }

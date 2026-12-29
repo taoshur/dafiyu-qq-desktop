@@ -19,7 +19,8 @@ test('no manager or bridge updaters in the Rust distribution',()=>{
     assert.equal(fs.existsSync(path.join(base,'src/main',name)),false,name);
   }
   const {CHANNELS}=require(path.join(base,'src/main/ipc/contracts'));
-  assert.equal(CHANNELS.length,101);
+  assert(!CHANNELS.includes('memory:review') && !CHANNELS.includes('memory:auto-review-save'));
+  assert(CHANNELS.includes('singing:cache'));
   assert(!CHANNELS.some(ch => /^(update|component):/.test(ch)));
 });
 

@@ -7,6 +7,8 @@ use std::{collections::HashSet, io::Write};
 pub(super) mod notes;
 #[path = "stickers.rs"]
 mod stickers;
+#[path = "usage.rs"]
+mod usage;
 const FILE: &str = "state/social-v2.json";
 const PEOPLE: &str = "state/persons.json";
 const NOTES: &str = "state/native-post.json";
@@ -73,7 +75,7 @@ fn permitted(cfg: &V, kind: &str, id: &str) -> bool {
             .and_then(V::as_array)
             .is_some_and(|xs| xs.iter().any(matches))
 }
-fn identity(f: &V) -> Option<(String, String)> {
+pub(super) fn identity(f: &V) -> Option<(String, String)> {
     let group = f["message_type"] == "group" || f["notice_type"] == "group_recall";
     let id = scalar(if group { &f["group_id"] } else { &f["user_id"] });
     let mid = scalar(&f["message_id"]);
@@ -231,10 +233,13 @@ pub(super) struct Turn {
     account: String,
     card: String,
     frame: V,
+    preface: Option<String>,
     start: Instant,
     queued_ms: u64,
     preparation_ms: u64,
     memory_ms: u64,
+    context_sizes: [usize; 4],
+    recall_counts: [usize; 2],
     kind: String,
     dest: u64,
     body: String,
@@ -242,6 +247,9 @@ pub(super) struct Turn {
 }
 // Explicit group mentions are safe to strip only for this account. Mixed
 // recipients, forwards, quoted messages and attachments need the full context.
+pub(super) fn ordinary_text(f: &V) -> bool {
+    plain_text(f, false, "").is_some_and(|s| !s.starts_with('/') && tools::command(&s).is_none())
+}
 fn plain_text(f: &V, group: bool, me: &str) -> Option<String> {
     let mut text = String::new();
     let mut mentioned = false;
@@ -303,8 +311,15 @@ impl Turn {
             .as_f64()
             .unwrap_or(if group { 120. } else { 160. });
         static EXTRA: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"(?i)角色|换人设|翻唱|点歌|歌单|放歌|来首|听歌|版本|发图|表情|转发|视频|语音|照片|文件|音频|mp3|ｍｐ３|帮我|打开|撤回|\[CQ:|二维码|选第|选这|我想听|来一首").unwrap()
+            regex::Regex::new(r"(?i)角色|换人设|翻唱|点歌|点一首|歌单|放歌|来首|听歌|版本|发图|表情|转发|视频|语音|照片|文件|音频|mp3|ｍｐ３|帮我|打开|撤回|\[CQ:|二维码|选第|选这|我想听|来一首").unwrap()
         });
+        // All singing paths share the same library, delivery guard and verified
+        // send budget, including the first request after the worker sleeps.
+        if tools::command(&text).is_some_and(|(kind, _)| kind == "cover")
+            || matches!(text.as_str(), "取消点歌" | "重发上首" | "再发一次文件")
+        {
+            return Ok(None);
+        }
         let follow = previous.and_then(|p| p.resolve(me, &key, &text));
         let command = tools::command(&text)
             .map(|(k, v)| (k, v.to_owned()))
@@ -330,12 +345,26 @@ impl Turn {
             return Ok(None);
         }
         let st = &mut session["conversations"][&key];
+        if command.is_none() && !group && st["recentMessages"].as_array().is_some_and(|rows|
+            !shared::action_topic(&text, rows, now()).is_empty()) {
+            return Ok(None);
+        }
         if st.is_null() {
             if s["wake"]["recommendedDefaultInfinite"] == false {
                 return Ok(None);
             }
             *st = new_state()?;
             st["wakeConfig"] = console::defaults(&cfg);
+        }
+        // Numbered selections must reach the same menu after worker sleep.
+        if st["songMenus"].as_array().is_some_and(|menus| {
+            menus.iter().any(|m| {
+                m["who"] == user
+                    && m["choices"].is_array()
+                    && m["until"].as_i64().is_some_and(|end| end > now())
+            })
+        }) {
+            return Ok(None);
         }
         if !st.is_object()
             || !st["pendingOwnerCover"].is_null()
@@ -405,6 +434,8 @@ impl Turn {
             Err(_) => return Ok(None),
         };
         // Explicit owner tools do not submit a chat prompt or use retrieved memories.
+        let mut context_sizes = [0; 4];
+        let mut recall_counts = [0; 2];
         let (body, memory_ms) = if command.is_some() {
             (String::new(), 0)
         } else {
@@ -417,11 +448,12 @@ impl Turn {
             } else {
                 fallback_memory(st, &V::Null)
             };
-            let retrieved = if casual {
-                String::new()
+            let recall = if casual {
+                archive::Recall::default()
             } else {
                 archive::recall(db.as_ref(), &cfg, &key, st)?
             };
+            let retrieved = &recall.text;
             let memory_ms = memory_start.elapsed().as_millis() as u64;
             let memory = if retrieved.is_empty() {
                 old
@@ -450,6 +482,8 @@ impl Turn {
                     memory: &memory,
                     me,
                     key: &key,
+                    diary_path: (s["diary"]["enabled"] != false && s["tools"]["diary"] != false)
+                        .then_some("state/diary.db"),
                 })
             } else {
                 let history = st["recentMessages"].as_array().unwrap();
@@ -470,8 +504,8 @@ impl Turn {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-                json!({"card":clip(&card,fast["roleChars"].as_u64().unwrap_or(4000) as usize),
-                   "memory":clip(&memory,fast["memoryChars"].as_u64().unwrap_or(800) as usize),
+                json!({"card":crate::dialog::card_for(&card,&text,owner,true,fast,&history),
+                   "memory":crate::dialog::fit_memory(&memory,fast["memoryChars"].as_u64().unwrap_or(800) as usize),
                    "summary":clip(&scalar(&st["summary"]),400),"history":history})
             };
             let stream = fast["stream"].as_bool().unwrap_or_else(|| {
@@ -479,8 +513,20 @@ impl Turn {
                     url::Url::parse(s).is_ok_and(|u| u.host_str() == Some("api.deepseek.com"))
                 })
             });
+            recall_counts = recall.finish(
+                db.as_ref(),
+                &cfg,
+                context["memory"].as_str().unwrap_or_default(),
+            );
+            context_sizes = ["card", "history", "memory", "summary"].map(|k| {
+                context[k]
+                    .as_str()
+                    .unwrap_or_default()
+                    .encode_utf16()
+                    .count()
+            });
             let body = shared::chat_body(
-                json!({"model":fast["model"].as_str().unwrap_or("deepseek-chat"),"stream":stream,"role":role["role"],"card":context["card"],"private":!group,"owner":owner,"memory":context["memory"],"summary":context["summary"],"history":context["history"],"text":text,"sender":nick}),
+                json!({"model":fast["model"].as_str().unwrap_or("deepseek-chat"),"stream":stream,"role":role["role"],"card":context["card"],"private":!group,"owner":owner,"memory":context["memory"],"summary":context["summary"],"diaryFact":context["diaryFact"],"history":context["history"],"text":text,"sender":nick}),
             );
             (body, memory_ms)
         };
@@ -527,6 +573,7 @@ impl Turn {
         }
         Ok(Some(Self {
             cfg,
+            preface: None,
             card,
             role,
             account: me.into(),
@@ -534,6 +581,8 @@ impl Turn {
             queued_ms: received.map_or(0, |t| admitted.saturating_sub(t).max(0) as u64),
             preparation_ms: start.elapsed().as_millis() as u64,
             memory_ms,
+            context_sizes,
+            recall_counts,
             kind: kind.into(),
             dest,
             mid,
@@ -570,11 +619,27 @@ fn trace_turn(status: &Status, t: &Turn, outcome: &str, trace: &V, ack: Option<(
         true,
         json!({"kind":t.kind,"lane":if t.command.is_some(){"tool"}else{"fast"},
         "outcome":outcome,"queue":t.queued_ms,"prepare":t.preparation_ms,"memory":t.memory_ms,
+        "cardChars":t.context_sizes[0],"historyChars":t.context_sizes[1],
+        "memoryChars":t.context_sizes[2],"memoryFound":t.recall_counts[0],"memoryUsed":t.recall_counts[1],"summaryChars":t.context_sizes[3],
+        "inputTokens":trace["data"]["usage"]["prompt_tokens"],"outputTokens":trace["data"]["usage"]["completion_tokens"],
+        "cachedTokens":trace["data"]["usage"]["prompt_cache_hit_tokens"].as_u64()
+            .or_else(||trace["data"]["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64()),
         "firstToken":trace["firstMs"],"modelComplete":trace["completeMs"],
         "send":ack.map(|a|a.0),"gateway":ack.map(|a|a.1),"total":t.queued_ms+t.start.elapsed().as_millis() as u64}),
     );
 }
+// Hold only explicit sentence openers. Independent conversations never wait.
+fn preface(f: &V) -> bool {
+    f["message_type"] == "private"
+        && plain_text(f, false, "").is_some_and(|s| {
+            matches!(
+                s.trim_end_matches(['，', ',', '…', '：', ':']),
+                "我跟你说" | "跟你说个事" | "我跟你讲" | "有件事想跟你说"
+            )
+        })
+}
 struct Flight {
+    gate: Option<Arc<tokio::sync::Mutex<bool>>>,
     turn: Turn,
     abort: tokio::task::AbortHandle,
     ack: Option<(String, Instant, V, String)>,
@@ -624,6 +689,26 @@ impl Direct {
             inc(&mut status.lock().unwrap(), "gatewayDuplicates");
             return true;
         }
+        // The network task takes the same gate immediately before dispatch.
+        // Never abort a request already submitted or coalesce tools, media or commands.
+        let gate = self.flights.get(&key).and_then(|job| job.gate.clone());
+        let guard = if let Some(g) = gate.as_ref() {
+            let Ok(active) = g.try_lock() else {
+                return false;
+            };
+            if *active
+                || f["message_type"] != "private"
+                || preface(f)
+                || !ordinary_text(f)
+                || self.follow.as_ref().is_some_and(|v| v.key == key)
+                || self.flights[&key].turn.account != me
+            {
+                return false;
+            }
+            Some(active)
+        } else {
+            None
+        };
         let Ok(Some(mut turn)) = Turn::prepare(
             f,
             &me,
@@ -637,6 +722,13 @@ impl Direct {
         };
         if self.follow.as_ref().is_some_and(|x| x.key == key) {
             self.follow = None;
+        }
+        if let Some(mut active) = guard {
+            *active = true;
+            let first = self.flights.remove(&key).unwrap();
+            first.abort.abort();
+            turn.preface = Some(first.turn.mid);
+            inc(&mut status.lock().unwrap(), "mergedPrefaces");
         }
         let fast = &turn.cfg["socialV2"]["fastPath"];
         let (base, token, deadline) = (
@@ -653,41 +745,33 @@ impl Direct {
         let tool_cfg = command.as_ref().map(|_| turn.cfg.clone());
         let events = tx.clone();
         let conv = key.clone();
+        let gate = (command.is_none() && preface(f) && fast["mergePrefaces"] != false)
+            .then(|| Arc::new(tokio::sync::Mutex::new(false)));
+        let delay = gate.clone();
         let task = tokio::spawn(async move {
+            if let Some(gate) = delay {
+                tokio::time::sleep(Duration::from_millis(380)).await;
+                let mut active = gate.lock().await;
+                if *active {
+                    return;
+                }
+                *active = true;
+            }
             let result = if let Some((kind, param)) = command {
                 let cfg = tool_cfg.unwrap();
-                let options = if kind == "cover" {
-                    tools::versions(&param).await
-                } else {
-                    Vec::new()
-                };
-                let allowed = kind != "cancelCover"
-                    && options.is_empty()
-                    && store::Store::open(&cfg)
-                        .and_then(|mut db| {
-                            db.login(&me);
-                            db.reserve_tool(kind, &cfg)
-                        })
-                        .unwrap_or(false);
-                let (reply, part) = if kind == "cancelCover" {
-                    let text = "已取消这次点歌。";
-                    (text.to_owned(), json!({"type":"text","data":{"text":text}}))
-                } else if !options.is_empty() {
-                    let mut label =
-                        "共享曲库里有这些版本，3 分钟内回复“选第一个”等序号，也可以回复“取消点歌”。".to_owned();
-                    for (i, s) in options.iter().enumerate() {
-                        label.push_str(&format!("\n{}. {}", i + 1, s))
-                    }
-                    (label.clone(), json!({"type":"text","data":{"text":label}}))
-                } else if allowed {
+                let allowed = store::Store::open(&cfg)
+                    .and_then(|mut db| {
+                        db.login(&me);
+                        db.reserve_tool(kind, &cfg)
+                    })
+                    .unwrap_or(false);
+                let (reply, part) = if allowed {
                     tools::render(kind, &param).await
                 } else {
                     let text = "工具调用次数已达上限或配额不可用，请稍后再试。";
                     (text.to_owned(), json!({"type":"text","data":{"text":text}}))
                 };
-                Some(
-                    json!({"toolOptions":options,"localPart":part,"data":{"choices":[{"message":{"content":reply}}]}}),
-                )
+                Some(json!({"localPart":part,"data":{"choices":[{"message":{"content":reply}}]}}))
             } else {
                 timeout(
                     Duration::from_millis(deadline),
@@ -699,29 +783,42 @@ impl Direct {
             };
             let _ = events.send(Event::Answer(conv, mid, result)).await;
         });
+        let merged = turn.preface.is_some();
         self.flights.insert(
             key,
             Flight {
+                gate,
                 turn,
                 abort: task.abort_handle(),
                 ack: None,
             },
         );
         let mut s = status.lock().unwrap();
-        for name in ["attempted", "routed"] {
-            inc(&mut s["fastStats"], name)
+        if !merged {
+            for name in ["attempted", "routed"] {
+                inc(&mut s["fastStats"], name)
+            }
         }
         inc(&mut s, "nativeReceived");
         true
     }
-    pub fn available(&mut self, f: &V) -> bool {
-        if let Some(pair) = identity(f) {
-            if self.flights.len() >= 6 || self.flights.contains_key(&pair.0) {
-                if self.arrivals.len() < 256 {
-                    self.arrivals.entry(pair).or_insert_with(now);
-                }
-                return false;
+    pub fn pending_tool(&self, key: &str) -> bool {
+        self.follow.as_ref().is_some_and(|p| p.key == key)
+    }
+    pub fn available(&mut self, key: &str, mid: &str) -> bool {
+        let flight = self.flights.get(key);
+        if let Some(g) = flight.and_then(|v| v.gate.as_ref()) {
+            if g.try_lock().is_ok_and(|started| !*started) {
+                return true;
             }
+        }
+        if self.flights.len() >= 6 || flight.is_some() {
+            if self.arrivals.len() < 256 {
+                self.arrivals
+                    .entry((key.to_owned(), mid.to_owned()))
+                    .or_insert_with(now);
+            }
+            return false;
         }
         true
     }
@@ -791,11 +888,9 @@ impl Direct {
                 m["hasForward"] = json!(false);
             }
         }
-        if self
-            .flights
-            .get(&key)
-            .is_some_and(|job| job.turn.mid == mid && job.ack.is_none())
-        {
+        if self.flights.get(&key).is_some_and(|job| {
+            (job.turn.mid == mid || job.turn.preface.as_ref() == Some(&mid)) && job.ack.is_none()
+        }) {
             if let Some(job) = self.flights.remove(&key) {
                 trace_turn(status, &job.turn, "recalled", &V::Null, None);
                 job.abort.abort()
@@ -838,7 +933,7 @@ impl Direct {
                     .ok()
                     .and_then(|u| u.host_str().map(String::from))
                     .unwrap_or_default();
-            let _ = posts(
+            usage::record(
                 json!({"usage":data["usage"],"key":key,"channel":"fast-reply","model":data["model"].as_str().or(fp["model"].as_str()).unwrap_or("deepseek-chat"),"provider":host,"at":now()}),
             );
         }
@@ -850,6 +945,7 @@ impl Direct {
             .trim_end_matches(['"', '”', '」'])
             .trim();
         if text.is_empty()
+            || (t.command.is_none() && !shared::action_claims(text, "").is_empty())
             || text.encode_utf16().count() > 4096
             || text.to_ascii_lowercase().contains("[cq:")
             || [
@@ -935,14 +1031,7 @@ impl Direct {
             )),
         );
         if let Some((kind, param)) = &t.command {
-            let options = serde_json::from_value::<Vec<String>>(trace["toolOptions"].clone())
-                .unwrap_or_default();
-            if !options.is_empty()
-                || matches!(
-                    trace["localPart"]["type"].as_str(),
-                    Some("image" | "record")
-                )
-            {
+            if trace["localPart"]["type"] == "image" {
                 self.follow = Some(tools::Followup {
                     key: t.key.clone(),
                     mid: t.mid.clone(),
@@ -950,7 +1039,6 @@ impl Direct {
                     when: Instant::now(),
                     kind,
                     param: param.clone(),
-                    options,
                 });
             }
             inc(&mut status.lock().unwrap(), "nativeTools")
@@ -1035,25 +1123,45 @@ fn finish(
     if !st.is_object() {
         return Err(err("会话已更新"));
     }
-    let mut trivial = false;
+    let covered = |m: &V| {
+        m["messageId"] == t.mid || t.preface.as_ref().is_some_and(|id| m["messageId"] == *id)
+    };
+    let mut fast_seqs = Vec::new();
+    let mut trivial = true;
+    let mut important = false;
     for m in st["recentMessages"]
         .as_array_mut()
         .into_iter()
         .flatten()
-        .filter(|m| m["messageId"] == t.mid)
+        .filter(|m| covered(m))
     {
-        trivial = crate::dialog::small(m["text"].as_str().unwrap_or_default());
+        let msg = m["text"].as_str().unwrap_or_default();
+        trivial &= crate::dialog::exchange::low_signal(msg);
+        important |= [
+            "我决定",
+            "我改主意",
+            "取消了",
+            "不再喜欢",
+            "请记住",
+            "记得提醒我",
+            "改到下周",
+        ]
+        .iter()
+        .any(|w| msg.contains(w));
+        if let Some(seq) = m["seq"].as_u64() {
+            fast_seqs.push(seq);
+        }
         m["answeredBy"] = json!("fast")
     }
     if let Some(a) = st["unread"].as_array_mut() {
-        a.retain(|m| m["messageId"] != t.mid)
+        a.retain(|m| !covered(m))
     }
     let body = clip(reply, 200);
     let s = &t.cfg["socialV2"];
     push(
         st,
         "recentMessages",
-        json!({"sender":"我","text":body,"plain":body,"isSelf":true,"isOwner":true,"ownerLabel":"我","quoteTargetIsSelf":false,"time":now()}),
+        json!({"sender":"我","fastReplySeqs":fast_seqs,"text":body,"plain":body,"isSelf":true,"isOwner":true,"ownerLabel":"我","quoteTargetIsSelf":false,"time":now()}),
         s["context"]["recentLimit"]
             .as_u64()
             .unwrap_or(100)
@@ -1076,13 +1184,23 @@ fn finish(
         if s[setting]["enabled"] == false {
             continue;
         }
-        if t.kind == "private" && (trivial || t.command.is_some()) {
+        if t.kind == "private" && ((trivial && !fast_seqs.is_empty()) || t.command.is_some()) {
             continue;
         }
         inc(st, count);
-        if st[count].as_u64().unwrap_or_default()
-            >= s[setting][every].as_u64().unwrap_or(default).clamp(2, 200)
-        {
+        let turns = st[count].as_u64().unwrap_or_default();
+        let threshold = s[setting][every].as_u64().unwrap_or(default).clamp(2, 200);
+        // Preserve explicit user cadence. For defaults, handle corrections
+        // sooner and bound the wait on sparse conversations at the next turn.
+        let early = t.kind == "private"
+            && setting == "summary"
+            && s[setting][every].is_null()
+            && turns >= 2
+            && (important
+                || st["summaryAt"]
+                    .as_i64()
+                    .is_some_and(|at| now().saturating_sub(at) > 3600000));
+        if turns >= threshold || early {
             if setting == "memoryDigest" {
                 st["digestDue"] = json!(true);
                 st["digestDueAt"] = json!(now());

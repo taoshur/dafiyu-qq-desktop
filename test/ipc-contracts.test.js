@@ -32,6 +32,10 @@ test('IPC channel contract matches ipc.js/handlers and preload', () => {
   assert.equal(new Set(CHANNELS).size, CHANNELS.length, 'channel names must be unique');
 
   const preload = fs.readFileSync(path.join(__dirname, '..', 'src', 'preload', 'index.js'), 'utf8');
+  for (const key of ['memory:review', 'memory:auto-review-save']) {
+    assert.ok(!CHANNELS.includes(key));
+    assert.ok(!preload.includes("ipcRenderer.invoke('" + key + "'"));
+  }
   for (const channel of CHANNELS) {
     assert.ok(preload.includes(`ipcRenderer.invoke('${channel}'`), `preload missing invoke for ${channel}`);
   }

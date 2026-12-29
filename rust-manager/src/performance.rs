@@ -16,7 +16,7 @@ pub struct Monitor {
     last_check: Option<Instant>,
     check: Value,
 }
-fn usage(pid: u32) -> Option<(u64, u64, u64)> {
+pub(super) fn usage(pid: u32) -> Option<(u64, u64, u64)> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
         if handle.is_null() {
@@ -400,15 +400,22 @@ pub fn schedule(ctx: Arc<Context>) {
     if ctx.test || ctx.safe {
         return;
     }
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(
-            config::resources(&ctx.settings()).sample_s,
-        ));
-        if ctx.exit.load(Ordering::Relaxed) {
-            break;
-        }
-        if let Ok(mut m) = ctx.performance.try_lock() {
-            let _ = sample(&ctx, &mut m);
+    std::thread::spawn(move || {
+        let mut storage_check = None::<Instant>;
+        loop {
+            std::thread::sleep(Duration::from_secs(
+                config::resources(&ctx.settings()).sample_s,
+            ));
+            if ctx.exit.load(Ordering::Relaxed) {
+                break;
+            }
+            if storage_check.is_none_or(|at| at.elapsed() >= Duration::from_secs(86400)) {
+                maintenance::scheduled(&ctx);
+                storage_check = Some(Instant::now());
+            }
+            if let Ok(mut m) = ctx.performance.try_lock() {
+                let _ = sample(&ctx, &mut m);
+            }
         }
     });
 }

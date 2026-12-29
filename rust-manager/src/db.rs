@@ -82,6 +82,24 @@ pub fn location(repo: &Path) -> PathBuf {
             .unwrap_or("state/memory.db"),
     )
 }
+const OPEN_PLAN:&str="status='active' AND kind='temporal' AND valid_to>CAST(strftime('%s','now') AS INTEGER)*1000 AND EXISTS(SELECT 1 FROM memory_candidates c WHERE c.applied_ref_type='fact' AND c.applied_ref_id=facts.id AND c.status='applied' AND c.category='plan')";
+
+// Only old messages without any batch link qualify as historical. A missing
+// table, malformed metadata or an unknown date must not suppress an alert.
+fn failure_metadata(db: &Connection, extraction: &mut Value, at: u64) {
+    let cutoff = at.saturating_sub(7 * 86_400_000);
+    let q = "SELECT COUNT(*), (SELECT COUNT(*) FROM extract_dead_letters)
+        FROM messages m WHERE m.extracted=2 AND (m.batch_key IS NULL OR m.batch_key='')
+        AND m.sent_at>=1000000000000 AND m.sent_at<?1
+        AND NOT EXISTS(SELECT 1 FROM extract_dead_letters d,json_each(d.message_ids) j
+                       WHERE d.conv_key=m.conv_key AND j.value=m.id)";
+    if let Ok((historical, batches)) = db.query_row(q, [cutoff], |r| {
+        Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?))
+    }) {
+        extraction["historical"] = json!(historical);
+        extraction["deadBatches"] = json!(batches);
+    }
+}
 fn status(file: &Path, test: &Path, mode: &str, cfg: &Value, full: bool) -> Value {
     let m = &cfg["memory"];
     let mut out = json!({"mode":mode,"dbPath":file,"testDbPath":test,"testDbExists":test.is_file(),"exists":file.is_file(),
@@ -102,13 +120,25 @@ fn status(file: &Path, test: &Path, mode: &str, cfg: &Value, full: bool) -> Valu
         } else {
             "SELECT COUNT(*) FROM events"
         };
+        // Older databases may lack one of these columns. Unknown is distinct from zero.
+        out["todayReceived"] = json!(count("SELECT COUNT(*) FROM messages WHERE is_self=0 AND sent_at>=unixepoch('now','localtime','start of day','utc')*1000 AND sent_at<unixepoch('now','localtime','start of day','+1 day','utc')*1000").ok());
         out["counts"] = json!({"facts":count("SELECT COUNT(*) FROM facts WHERE status='active'")?,"events":count(event)?,"messages":count("SELECT COUNT(*) FROM messages")?,"pending":count("SELECT COUNT(*) FROM memory_candidates WHERE status='pending'")?,"applied":count("SELECT COUNT(*) FROM memory_candidates WHERE status='applied'")?});
         if full && cols(&db, "messages").contains("extracted") {
             out["extraction"]=db.query_row(
                 "SELECT COUNT(*) FILTER(WHERE extracted=0),COUNT(*) FILTER(WHERE extracted=1),COUNT(*) FILTER(WHERE extracted=2) FROM messages",
                 [],|r| Ok(json!({"pending":r.get::<_,i64>(0)?,"done":r.get::<_,i64>(1)?,"failed":r.get::<_,i64>(2)?})))?;
+            failure_metadata(&db, &mut out["extraction"], now());
         }
         if full {
+            // All diagnostics are read-only and optional on legacy schemas.
+            out["quality"] = json!({
+              "plans":count(&format!("SELECT COUNT(*) FROM facts WHERE {OPEN_PLAN}")).ok(),
+              "watching":count("SELECT COUNT(*) FROM memory_candidates WHERE status='pending' AND source_type='auto'").ok(),
+              "archived":count("SELECT COUNT(*) FROM memory_candidates WHERE status='rejected' AND (reason LIKE 'auto:archived%' OR reason LIKE 'auto:external%')").ok(),
+              "superseded":count("SELECT COUNT(*) FROM facts WHERE status='superseded'").ok(),
+              "orphaned":count("SELECT COUNT(*) FROM messages m WHERE extracted=2 AND NOT EXISTS (SELECT 1 FROM extract_dead_letters d, json_each(d.message_ids) j WHERE d.conv_key=m.conv_key AND j.value=m.id)").ok(),
+              "imports":rows(&db,"SELECT source_type,substr(summary,1,180) AS summary FROM memory_candidates WHERE source_type IN ('maibot','douyin') AND (status='pending' OR reason LIKE 'auto:external%') ORDER BY id DESC LIMIT 30",&[]).unwrap_or_default()
+            });
             for (k, q) in [
                 ("activeTraits", "traits WHERE status='active'"),
                 ("candidateTraits", "traits WHERE status='candidate'"),
@@ -192,6 +222,16 @@ fn search(db: &Connection, p: &Value, kind: &str, single: bool) -> Result<Value>
     let mut params: Vec<Param> = vec![];
     let mut cond = vec!["1".to_owned()];
     if kind == "facts" {
+        if p["plansOnly"] == true {
+            if db
+                .prepare(&format!("SELECT 1 FROM facts WHERE {OPEN_PLAN}"))
+                .is_ok()
+            {
+                cond.push(OPEN_PLAN.into());
+            } else {
+                cond.push("0".into());
+            }
+        }
         cond.push(
             if p["includeDeleted"] == true {
                 "status IN ('active','retracted')"
@@ -440,5 +480,20 @@ fn retry_dead_rollback() -> Result<()> {
             .get::<_, i64>(0))?,
         4
     );
+    Ok(())
+}
+
+#[test]
+fn old_unlinked_flags_exclude_retryable_and_recent_messages() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE messages(id INTEGER PRIMARY KEY,extracted,conv_key,sent_at,batch_key);
+        CREATE TABLE extract_dead_letters(conv_key,message_ids);
+        INSERT INTO messages VALUES(1,2,'a',1700000000000,NULL),(2,2,'a',1700000000000,NULL),
+        (3,2,'a',1799999999999,NULL),(4,2,'a',1700000000000,'b'),(5,2,'a',NULL,NULL);
+        INSERT INTO extract_dead_letters VALUES ('a','[2]');PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
+    let mut e = json!({"failed":5});
+    failure_metadata(&db, &mut e, 1800000000000);
+    assert_eq!(e["historical"], 1);
+    assert_eq!(e["deadBatches"], 1);
     Ok(())
 }

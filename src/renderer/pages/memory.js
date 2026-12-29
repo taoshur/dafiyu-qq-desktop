@@ -15,7 +15,7 @@ function memoryKindLabel(kind) {
 }
 
 function memoryStatusLabel(status) {
-  if (status === 'pending') return '待确认';
+  if (status === 'pending') return '观察中';
   if (status === 'applied') return '已采纳';
   if (status === 'rejected') return '已拒绝';
   return status || '—';
@@ -59,9 +59,8 @@ function memoryPage() {
   const counts = status.counts || {};
   const modeTest = m.mode === 'test';
   const rows = m.list?.rows || [];
-  const sourceLabel = modeTest ? '练习副本' : '真实记忆（只读）';
+  const sourceLabel = modeTest ? '练习副本' : '真实记忆';
   const testExists = status.testDbExists;
-  const reviewDisabled = !(modeTest || (m.mode === 'prod' && m.reviewUnlocked)) || !m.selected;
   const table = rows.map((item) => {
     const id = Number(item.id);
     const recordKind = item.type === 'fact' || item.type === 'event' ? item.type : (item.kind || item.type);
@@ -121,10 +120,10 @@ function memoryPage() {
           : m.reviewUnlocked
             ? `<button class="btn" data-confirmed-edit="${selected.id}" data-confirmed-type="${selected.type}" type="button">编辑</button>
                <button class="btn danger" data-confirmed-delete="${selected.id}" data-confirmed-type="${selected.type}" type="button">删除</button>`
-            : '<span class="meta-pill">解锁生产审核后可编辑 / 删除</span>'}
+            : '<span class="meta-pill">解锁编辑后可编辑 / 删除</span>'}
       </div>` : ''}
     ${m.changeAudit?.length ? `<div class="section-title" style="margin-top:16px"><h3>修改记录</h3><span>手动编辑与软删除</span></div><div class="memory-audit">${m.changeAudit.slice(0, 8).map((a) => `<div class="memory-evidence"><span class="meta-pill">${esc(a.action)}</span><span class="meta-pill">${esc(a.actor || '—')}</span><span class="meta-pill">${fmtTime(a.at)}</span><p>${esc(a.reason || '—')}</p></div>`).join('')}</div>` : ''}
-    ${m.audit?.length ? `<div class="section-title" style="margin-top:14px"><h3>审核记录</h3><span>本地审计，不保存聊天原文</span></div><div class="memory-audit">${m.audit.map((a) => `<div class="memory-evidence"><span class="meta-pill">${esc(a.action)}</span><span class="meta-pill">${esc(a.actor || '—')}</span><span class="meta-pill">${fmtTime(a.at)}</span><span class="meta-pill">${esc(a.trace_id || '—')}</span><p>${esc(a.status_before || '—')} → ${esc(a.status_after || '—')}${a.reason ? ` · ${esc(a.reason)}` : ''}${a.source_trace ? ` · 来源 ${esc(a.source_trace)}` : ''}</p></div>`).join('')}</div>` : ''}
+    ${m.audit?.length ? `<div class="section-title" style="margin-top:14px"><h3>历史记录</h3><span>本地审计，不保存聊天原文</span></div><div class="memory-audit">${m.audit.map((a) => `<div class="memory-evidence"><span class="meta-pill">${esc(a.action)}</span><span class="meta-pill">${esc(a.actor || '—')}</span><span class="meta-pill">${fmtTime(a.at)}</span><span class="meta-pill">${esc(a.trace_id || '—')}</span><p>${esc(a.status_before || '—')} → ${esc(a.status_after || '—')}${a.reason ? ` · ${esc(a.reason)}` : ''}${a.source_trace ? ` · 来源 ${esc(a.source_trace)}` : ''}</p></div>`).join('')}</div>` : ''}
     <div class="section-title" style="margin-top:14px"><h3>来源消息</h3><span>${evidence.length ? `${evidence.length} 条 · 仅在本机显示` : '仅在本机显示，不导出'}</span></div>
     <div class="memory-source-scroll">
       ${evidence.length ? evidence.map((msg) => `
@@ -135,45 +134,38 @@ function memoryPage() {
           <p>${esc(msg.text || msg.media_note || '（无文本）')}</p>
         </div>`).join('') : '<div class="log-empty" style="padding:12px">这条记忆找不到原始消息（可能来自旧数据或已清理的消息）</div>'}
     </div>
-    ${reviewDisabled ? '<div class="notice" style="margin-top:14px">真实记忆只能看；要审核请先解锁生产审核，或切换到「练习副本」。</div>' : `<div class="flow-actions" style="margin-top:14px">
-      ${selected.status === 'pending' ? `<button class="btn primary" data-memory-review="apply" data-memory-id="${selected.id}" type="button">${modeTest ? '确认并写入练习副本' : '批准写入生产记忆'}</button>
-      ${modeTest ? '' : `<button class="btn" data-memory-edit="${selected.id}" type="button">编辑</button>`}
-      <button class="btn danger" data-memory-review="reject" data-memory-id="${selected.id}" type="button">拒绝</button>` : ''}
-      ${selected.status === 'applied' && selected.applied_ref_type ? `<button class="btn danger" data-memory-review="undo" data-memory-id="${selected.id}" type="button">撤销这次写入</button>` : ''}
-      ${selected.status === 'rejected' ? '<span class="meta-pill">已拒绝，可重新打开候选后编辑</span>' : ''}
-    </div>`}
   `;
 
   return `
-    <div class="notice">${modeTest ? '你正在看「练习副本」：这里的批准/拒绝只影响练习数据，不会改动真实记忆。' : m.reviewUnlocked ? '生产审核已解锁：批准/编辑/拒绝/撤销都会写入本地审计日志；observeOnly 仍保持。' : '你正在看真实记忆：默认只读。需要审核时请显式解锁生产审核。'}</div>
-    <p class="service-detail" style="margin:8px 0 0">这里不是聊天记录，而是大肥鱼对人和事形成的长期印象。AI 先把它觉得值得记的内容放进「待确认」，确认后才会成为正式事实或事件。</p>
+    <p class="service-detail">${modeTest ? '练习副本仅供查看，不影响真实记忆。' : '大肥鱼会根据对话来源和内容自动整理记忆。需要纠错时可以解锁编辑，日记里的感受不会直接写成事实。'}</p>
     <div class="memory-toolbar" style="margin-top:12px">
       <div class="segmented">
-        <button class="btn ${m.mode === 'prod' ? 'primary' : ''}" data-memory-mode="prod" type="button">真实记忆（只读）</button>
+        <button class="btn ${m.mode === 'prod' ? 'primary' : ''}" data-memory-mode="prod" type="button">真实记忆</button>
         <button class="btn ${m.mode === 'test' ? 'primary' : ''}" data-memory-mode="test" type="button">练习副本</button>
       </div>
-      <span class="meta-pill">${sourceLabel}</span>
       ${modeTest && !testExists ? '<button class="btn" id="memory-init-test" type="button">创建练习副本</button>' : ''}
-      ${m.mode === 'prod' && !m.reviewUnlocked ? '<button class="btn danger" id="memory-unlock" type="button">解锁生产审核</button>' : ''}
-      ${m.mode === 'prod' && m.reviewUnlocked ? '<span class="meta-pill">生产审核已解锁</span>' : ''}
+      ${m.mode === 'prod' && !m.reviewUnlocked ? '<button class="btn danger" id="memory-unlock" type="button">解锁编辑</button>' : ''}
+      ${m.mode === 'prod' && m.reviewUnlocked ? '<span class="meta-pill">已解锁编辑</span>' : ''}
       <button class="btn" id="memory-refresh" type="button">刷新</button>
     </div>
     <div class="grid grid-4 memory-stats">
-      <section class="card stat"><span>观察模式</span><b class="${status.observeOnly ? 'warn' : 'ok'}">${status.observeOnly ? '开启' : '关闭'}</b><small>${status.observeOnly ? '只生成候选，不自动写入' : '会自动写入正式记忆'} · 检索${status.retrieval ? '已开启' : '关闭'}</small></section>
-      <section class="card stat"><span>已确认事实 / 已记录事件</span><b>${counts.facts} / ${counts.events}</b><small>已生效事实 / 已记录事件</small></section>
-      <section class="card stat"><span>待你确认</span><b class="${counts.pending ? 'warn' : ''}">${counts.pending}</b><small>其中已采纳 ${counts.applied} 条</small></section>
+      <section class="card stat"><span>有效事实</span><b>${counts.facts}</b><small>人物与偏好</small></section>
+      <section class="card stat"><span>经历与事件</span><b>${counts.events}</b><small>按发生时间查看</small></section>
+      <section class="card stat"><span>进行中的安排</span><b>${status.quality?.plans ?? '—'}</b><small>仍在有效期内的计划</small></section>
       <section class="card stat"><span>数据库自检</span><b class="${status.integrity === 'ok' ? 'ok' : 'warn'}">${status.integrity === 'ok' ? '正常' : '需检查'}</b><small>数据库 ${fmtSize(status.file.size)} + 写日志 ${fmtSize(status.wal.size)}</small></section>
     </div>
     ${status.extraction ? `<section class="card panel" style="margin-top:14px">
       <div class="section-title"><h3>消息提取</h3><span>共 ${Number(counts.messages)} 条消息</span></div>
       <div class="actions"><span class="meta-pill">已处理 ${Number(status.extraction.done)}</span>
         <span class="meta-pill">待提取 ${Number(status.extraction.pending)}</span>
-        <span class="meta-pill ${status.extraction.failed ? 'warn' : ''}">提取失败 ${Number(status.extraction.failed)}</span></div>
-      ${status.extraction.failed ? '<p class="service-detail">原消息仍在库中。排查下方的失败原因后，可以按批次重新提取。</p>' : ''}
+        <span class="meta-pill ${status.extraction.failed > (status.extraction.historical ?? 0) ? 'warn' : ''}">提取失败 ${Number(status.extraction.failed) - (status.extraction.historical ?? 0)}</span>
+        ${status.extraction.historical ? `<span class="meta-pill">历史失败标记 ${Number(status.extraction.historical)}</span>` : ''}</div>
+      ${status.extraction.historical ? '<p class="service-detail">历史标记来自 7 天前的消息，未关联重试批次。原消息仍保留，不会自动重发。</p>' : ''}
+      ${status.extraction.failed > (status.extraction.historical ?? 0) ? '<p class="service-detail">仅有完整失败批次的消息可手动重试，不会自动重发旧消息。</p>' : ''}
     </section>` : ''}
     ${m.dead && m.dead.length ? `<section class="card panel" style="margin-top:14px">
       <div class="section-title"><h3>提取失败的批次</h3><span>${m.dead.length} 个失败批次</span></div>
-      <p class="service-detail">重试会将本批次的消息重新排队，沿用现有模型和审核设置。</p>
+      <p class="service-detail">重试会将本批次的消息重新排队，沿用现有模型和自动整理规则。</p>
       <div class="memory-table-wrap"><table class="table memory-table">
         <thead><tr><th>批次</th><th>会话</th><th>消息数</th><th>尝试</th><th>错误</th><th>操作</th></tr></thead>
         <tbody>${m.dead.map((row) => `<tr>
@@ -187,81 +179,29 @@ function memoryPage() {
       </table></div>
     </section>` : ''}
     <section class="card panel" style="margin-top:14px">
-      <div class="section-title"><h3>审核状态总览</h3><span>事实、人格与候选分开显示</span></div>
-      <div class="grid grid-4 memory-stats">
-        <div class="stat"><span>正式记忆</span><b>${counts.facts} 事实 / ${counts.events} 事件</b><small>已进入 facts/events</small></div>
-        <div class="stat"><span>待审记忆候选</span><b class="${counts.pending ? 'warn' : ''}">${counts.pending}</b><small>observeOnly=${status.observeOnly ? '开启' : '关闭'}</small></div>
-        <div class="stat stat-clickable" data-memory-growth="1" role="button" tabindex="0" title="查看人格成长详情"><span>人格成长</span><b>${status.growth?.activeTraits || 0} 生效 / ${status.growth?.candidateTraits || 0} 候选</b><small>另有 ${status.growth?.pendingCandidates || 0} 条成长候选待审</small></div>
-        <div class="stat"><span>自动表达调整</span><b class="${status.growth?.autoApplyExpression ? 'warn' : 'ok'}">${status.growth?.autoApplyExpression ? '允许小步自动' : '仅候选'}</b><small>与事实提取 observeOnly 是两个独立开关</small></div>
+      <div class="section-title"><h3>记忆质量</h3><span>${modeTest?'练习副本':status.extract && status.ingest ? '自动整理' : '提取已停用'}</span></div>
+      <div class="actions">
+        <span class="meta-pill">后台观察 ${status.quality?.watching ?? '—'}</span>
+        <span class="meta-pill">自动归档 ${status.quality?.archived ?? '—'}</span>
+        <span class="meta-pill">已替代事实 ${status.quality?.superseded ?? '—'}</span>
+        <span class="meta-pill">历史失败标记无重试批次 ${status.quality?.orphaned ?? '—'}</span>
+        <button class="btn" data-open-page="performance" type="button">查看召回用量</button>
+        <button class="btn" data-memory-growth="1" type="button">人格成长</button>
       </div>
+      <details style="margin-top:10px"><summary>来源与存储</summary><p class="service-detail">${esc(status.dbPath)}</p>
+        <p class="service-detail">最近 30 条外部参考资料单独保存，不会自动转为 QQ 长期事实。</p>
+        ${status.quality?.imports?.map(row=>`<p>${row.source_type==='douyin'?'抖音':'MaiBot'} · ${esc(row.summary)}</p>`).join('') || ''}
+      </details>
     </section>
-    <section class="card panel" style="margin-top:14px">
-      <div class="section-title"><h3>自动审核设置</h3><span>修改后重启 qqbridge 生效</span></div>
-      ${(() => {
-        const a = m.autoReview || { enabled: false, minConfidence: 0.55, maxPerDay: 0, kinds: ['fact', 'event'] };
-        const kinds = Array.isArray(a.kinds) ? a.kinds : [];
-        return `
-          <div class="auto-review-bar">
-            <div class="auto-review-bar-copy">
-              <div class="auto-review-title-line">
-                <b>自动审核</b>
-                <span class="auto-review-state ${a.enabled ? 'on' : 'off'}">${a.enabled ? '已开启' : '已关闭'}</span>
-              </div>
-              <small>${a.enabled ? '符合条件的候选会自动采纳，其余继续待确认。' : '关闭后所有候选都进入待确认。'}</small>
-            </div>
-            <label class="auto-review-switch" aria-label="开启自动审核">
-              <input id="auto-review-enabled" type="checkbox" ${a.enabled ? 'checked' : ''}>
-              <span class="auto-review-switch-track"><span></span></span>
-            </label>
-          </div>
-          <div class="auto-review-grid2">
-            <label class="auto-card">
-              <span class="auto-card-label">可信度阈值</span>
-              <div class="auto-input-wrap">
-                <input id="auto-review-min-confidence" type="number" min="0.05" max="1" step="0.05" value="${esc(a.minConfidence)}">
-                <span>0.05 ~ 1</span>
-              </div>
-              <small>越高越保守，当前 ${esc(a.minConfidence)}</small>
-            </label>
-            <label class="auto-card">
-              <span class="auto-card-label">每日上限</span>
-              <div class="auto-input-wrap">
-                <input id="auto-review-max-per-day" type="number" min="0" step="1" value="${esc(a.maxPerDay)}">
-                <span>条 / 天</span>
-              </div>
-              <small>0 表示不限制数量</small>
-            </label>
-            <div class="auto-card">
-              <span class="auto-card-label">审核类型</span>
-              <div class="auto-kind-list">
-                <label class="auto-kind"><input id="auto-review-fact" type="checkbox" ${kinds.includes('fact') ? 'checked' : ''}> <span>事实</span><small>偏好、计划、关系</small></label>
-                <label class="auto-kind"><input id="auto-review-event" type="checkbox" ${kinds.includes('event') ? 'checked' : ''}> <span>事件</span><small>当天发生的事</small></label>
-              </div>
-            </div>
-          </div>
-          <div class="auto-review-footer">
-            <button class="btn primary" id="auto-review-save" type="button">保存设置</button>
-            <span class="backup-hint">只自动采纳质量通过、来源存在、超过阈值的候选；敏感内容仍人工。</span>
-          </div>`;
-
-
-      })()}
-    </section>
-    <div class="notice" style="margin-top:12px">数据库位置：${esc(status.dbPath)} ${status.error ? ` · 读取错误：${esc(status.error)}` : ''}</div>
     <section class="card panel" style="margin-top:14px">
       <div class="section-title"><h3>查找记忆</h3><span>当前查看：${sourceLabel}</span></div>
       <div class="memory-filters">
         <div class="segmented">
-          ${['candidates', 'events', 'facts'].map((t) => `<button class="btn ${m.type === t ? 'primary' : ''}" data-memory-type="${t}"  type="button">${t === 'candidates' ? '待确认候选' : t === 'events' ? '已记录事件' : '已确认事实'}</button>`).join('')}
+          ${Object.entries({facts:'人物与事实',events:'经历与事件',plans:'进行中'}).map(([t,label]) => `<button class="btn ${m.type === t ? 'primary' : ''}" data-memory-type="${t}" type="button">${label}</button>`).join('')}
         </div>
         <input id="memory-search" class="input" placeholder="搜索内容、人物或关键词" value="${esc(m.q)}" />
         <input id="memory-from" class="input" type="date" value="${esc(m.dateFrom)}" title="起始日期" />
         <input id="memory-to" class="input" type="date" value="${esc(m.dateTo)}" title="结束日期" />
-        ${m.type === 'candidates' ? `<select id="memory-status" class="input">
-          <option value="pending" ${m.statusFilter === 'pending' ? 'selected' : ''}>待确认</option>
-          <option value="applied" ${m.statusFilter === 'applied' ? 'selected' : ''}>已采纳</option>
-          <option value="rejected" ${m.statusFilter === 'rejected' ? 'selected' : ''}>已拒绝</option>
-        </select>` : ''}
         <button class="btn primary" id="memory-apply-filters" type="button">筛选</button>
         <button class="btn" id="memory-insights" type="button">记忆体检与整理</button>
           <button class="btn" id="memory-reset-filters" type="button">重置</button>
@@ -272,7 +212,6 @@ function memoryPage() {
         <button class="btn" id="memory-qqbridge-import" type="button">导入旧 qqbridge 记忆库</button>
       </div>
       <div class="memory-result-meta">共 ${m.list?.total ?? 0} 条，显示 ${rows.length} 条
-        ${m.type === 'candidates' ? `<select id="memory-sort" class="input" style="max-width:160px;display:inline-block"><option value="newest" ${m.sort === 'newest' ? 'selected' : ''}>最新优先</option><option value="oldest" ${m.sort === 'oldest' ? 'selected' : ''}>最早优先</option><option value="confidence" ${m.sort === 'confidence' ? 'selected' : ''}>可信度优先</option><option value="happened" ${m.sort === 'happened' ? 'selected' : ''}>发生时间优先</option></select>` : ''}
         <button class="btn" id="memory-prev" type="button" ${m.page <= 1 ? 'disabled' : ''}>上一页</button>
         <span class="meta-pill">第 ${m.page} 页</span>
         <button class="btn" id="memory-next" type="button" ${(m.page * m.pageSize) >= (m.list?.total ?? 0) ? 'disabled' : ''}>下一页</button>
@@ -311,9 +250,7 @@ async function openMemoryInsights() {
     ${data.unsupported.length?`<p>以下数据表缺失或结构不兼容，已跳过 ${esc(data.unsupported.join('、'))}</p>`:''}
     <div class="growth-list">${rows.join('')||'未发现需核对的条目'}</div>
     <h3>重要事件</h3><div class="growth-list">${data.events.map(e=>`<p>#${Number(e.id)} · ${esc(memoryDate(e))} · ${esc(e.summary)} ${source("event",e)}</p>`).join('')||'暂无'}</div>
-    <h3>最近待审候选 · 最多 60 条</h3>
-    <div class="growth-list">${data.pending.map(r=>`<label class="growth-row"><input type="checkbox" value="${Number(r.id)}" ${unlocked?'':'disabled'}> #${Number(r.id)} · ${esc(maskQq(r.subject_qq))} ${esc(r.attr||r.kind)} ${esc(r.value||r.summary||'')}</label>`).join('')||'暂无'}</div>
-    <div class="modal-actions">${unlocked?'<button class="btn" data-batch="reject">拒绝所选</button><button class="btn" data-batch="apply">批准所选</button>':'修改前请先解锁生产审核'}
+    <div class="modal-actions">
     <button class="btn" data-close>关闭</button></div></div></div>`;
   root.querySelector('.modal-mask').onclick=async e=>{
     if(e.target.matches('[data-close],.modal-mask')){root.innerHTML='';return}
@@ -333,26 +270,5 @@ async function openMemoryInsights() {
     }
     if(!unlocked || m.reviewBusy || normalizeMemoryReviewSession() || mode!==m.mode || repo!==state.settings?.repoRoot) return;
     if(e.target.dataset.retire) return askConfirmedDelete('fact',Number(e.target.dataset.retire));
-    const action=e.target.dataset.batch;
-    if(!['apply','reject'].includes(action))return;
-    const ids=[...root.querySelectorAll('input:checked')].map(el=>Number(el.value));
-    if(!ids.length)return toast('请先选择候选');
-    const token=m.reviewToken;
-    showModal({title:`确认${action==='apply'?'批准':'拒绝'} ${ids.length} 条候选？`,
-      body:'按顺序逐条审核并记录审计，遇错停止，已完成的操作保留。候选编号 '+ids.join('、'),danger:true,
-      onConfirm:async()=>{
-        if(m.reviewBusy)return;
-        m.reviewBusy=true;
-        let done=0;
-        try{
-          for(const id of ids){
-            if(!m.reviewUnlocked||normalizeMemoryReviewSession()||token!==m.reviewToken||mode!==m.mode||repo!==state.settings?.repoRoot)throw Error('项目或审核授权已变化');
-            await api.memoryReview({mode,id,action,token,edit:null,requestId:Date.now()+'-'+id+'-'+Math.random().toString(16).slice(2),reason:'desktop batch '+action});
-            done++;
-          }
-          toast('已处理 '+done+' 条候选');
-        }catch(e){toast(`完成 ${done}/${ids.length}，已暂停。${e.message}`)}
-        finally{m.reviewBusy=false;m.selected=null;await refreshMemory()}
-      }});
   };
 }

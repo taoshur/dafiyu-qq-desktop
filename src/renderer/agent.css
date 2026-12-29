@@ -1,0 +1,28 @@
+.ag-live{display:grid;grid-template-columns:2fr repeat(3,1fr);align-items:center;gap:18px}
+#agent-page{display:grid;gap:16px;min-width:0;margin-top:14px}
+#agent-page .panel{margin:0;padding:22px 26px;min-width:0}
+#agent-page h3{margin:0;font-size:1.06rem}
+#agent-page small{display:block;color:var(--text-dim);font-size:.88em;line-height:1.65;margin-block:4px}
+.ag-live b{font-size:1.18em;font-variant-numeric:tabular-nums}
+.ag-status,.ag-line,.ag-buttons,.ag-tabs{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.ag-status{flex-wrap:nowrap}.ag-dot{flex:none;width:10px;height:10px;background:var(--text-faint);border-radius:100%}
+.ag-dot.up{background:var(--teal);box-shadow:0 0 0 5px var(--teal-soft)}
+.ag-line{justify-content:space-between}
+.ag-rule{border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
+.ag-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:16px}
+.ag-grid label,.ag-rule>label:not(.chat-switch){display:grid;gap:8px;min-width:0;color:var(--text-dim)}
+.ag-grid .input,#ag-note,#ag-text{width:100%;min-width:0;box-sizing:border-box}
+.ag-rule input[type=number]{width:108px}
+.ag-tabs{border-bottom:1px solid var(--line);gap:6px}
+.ag-tabs .btn{margin-left:auto;margin-bottom:4px}
+.ag-tabs .section-link{font-size:inherit;background:none;border:none;border-bottom:2px solid transparent;border-radius:0;color:var(--text-dim);padding:9px 14px;cursor:pointer}
+.ag-tabs .section-link.is-active{border-color:var(--teal);color:var(--text);font-weight:bold}
+#ag-notice{background:var(--teal-soft);padding:10px 14px;border-radius:10px;margin:0 0 16px;overflow-wrap:anywhere}
+.ag-thread{display:flex;flex-direction:column;gap:10px;min-height:128px;max-height:35vh;overflow:auto;padding:14px;background:var(--surface-1);border-radius:12px;margin:14px 0}
+.ag-empty{margin:auto;color:var(--text-dim);padding:20px;text-align:center}
+.ag-msg{border:1px solid var(--line);padding:10px 14px;max-width:82%;border-radius:14px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;align-self:flex-start}
+.ag-msg.user{align-self:flex-end;background:var(--teal-soft)}
+#ag-text{resize:vertical;min-height:80px;margin:10px 0}
+.ag-size{margin-left:auto;text-align:right;font-variant-numeric:tabular-nums}
+.ag-size progress{display:block;accent-color:var(--teal);height:6px;margin-top:4px}
+@media(max-width:1000px){.ag-live{grid-template-columns:1fr 1fr}.ag-grid{grid-template-columns:1fr}#agent-page .panel{padding:16px}}

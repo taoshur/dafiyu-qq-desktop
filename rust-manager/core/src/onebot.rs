@@ -262,6 +262,44 @@ pub fn can_send(
 ) -> bool {
     allowed && policy == current && (session.is_empty() || session == actual)
 }
+// A notice has no message id. Never infer the peer from a nickname, or
+// forward the customizable OneBot action/suffix as a user instruction.
+#[napi]
+pub fn private_poke_action(input: V) -> &'static str {
+    let me = value(&input["account"]);
+    let peer = value(&input["peer"]);
+    let valid =
+        |id: &str| !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit()) && !id.is_empty();
+    let seq = input["seq"].as_u64().unwrap_or(0);
+    let last = input["last"].as_u64().unwrap_or(0);
+    if !valid(&me)
+        || !valid(&peer)
+        || me == peer
+        || input["key"] != format!("private:{peer}")
+        || input["target"] != me
+        || input["toSelf"] != true
+        || !input["group"].is_null()
+        || seq == 0
+        || last < seq
+    {
+        return "agent";
+    }
+    // The fixed line can still be in flight after a later text reply.
+    // Only the caller holding its actual delivery promise can settle it.
+    if input["fixed"] == true {
+        return "receipt";
+    }
+    if last == seq {
+        return "fast";
+    }
+    // A newer confirmed exchange already superseded the notice. Only
+    // consume it when the separate QQ poke was also acknowledged.
+    if input["returned"] == true && input["answered"].as_u64() == Some(last) {
+        return "covered";
+    }
+    "agent"
+}
+
 #[napi]
 pub fn full_fast_candidate(
     text: String,

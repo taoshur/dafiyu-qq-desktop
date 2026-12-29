@@ -2,7 +2,10 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),{execFileSync}=require('node:child_process'),assert=require('node:assert/strict');
 const target=path.join(__dirname,'../target');
-const dir=fs.mkdtempSync(path.join(target,'1x-fixtures-'));
+const dir=process.argv[2]?fs.realpathSync(process.argv[2]):fs.mkdtempSync(path.join(target,'1x-fixtures-'));
+assert.equal(path.dirname(dir),fs.realpathSync(target));
+assert.match(path.basename(dir),/^1x-fixtures-[a-zA-Z0-9_-]+$/);
+assert.equal(fs.readdirSync(dir).length,0);
 const git=(...args)=>execFileSync('git',args,{cwd:path.resolve(__dirname,'../..'),maxBuffer:8*1024*1024,encoding:'utf8',windowsHide:true});
 const tags=git('tag','-l','v1.*').trim().split(/\r?\n/).filter(t=>/^v1\.\d+\.\d+$/.test(t));
 assert.ok(tags.includes('v1.0.1')&&tags.includes('v1.3.0'));

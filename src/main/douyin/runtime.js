@@ -13,7 +13,6 @@ const { createWebWriteExecutor } = require('./adapters/write');
 const { createOpenAIJudge, createLocalJudge } = require('./adapters/judge');
 const { createDouyinCommentReader } = require('./adapters/comments');
 const { createDouyinNoticeReader } = require('./adapters/notifications');
-const { createMockJudge, createMockCollector, createMockMemory, createMockShare } = require('./adapters/mock');
 
 const SESSION_VALID_MS = 5 * 60_000;
 const SESSION_RETRY_MS = 60_000;
@@ -92,12 +91,10 @@ function createDouyinRuntime({
     const settings = getSettings() || {};
     const bridgeConfig = readJson(path.join(settings.repoRoot || '', 'config.json'), {});
     const ownerQQ = String(bridgeConfig?.ownerQQ || '');
-    const merged = normalizeConfig({
+    return normalizeConfig({
       ...(saved && typeof saved === 'object' ? saved : {}),
       share: { ...(saved?.share || {}), ownerQQ: saved?.share?.ownerQQ || ownerQQ }
     });
-    if (merged.judge.provider === 'mock') merged.judge.provider = 'local';
-    return merged;
   }
 
   function saveConfig(input) {
@@ -195,9 +192,7 @@ function createDouyinRuntime({
         model: judgeOptions.model || config.judge.model || fastPath.model || 'deepseek-chat',
         log
       })
-      : config.judge.provider === 'mock'
-        ? createMockJudge()
-        : createLocalJudge({ minScore: Math.max(0.5, Number(config.judge.minConfidence)) });
+      : createLocalJudge({ minScore: Math.max(0.5, Number(config.judge.minConfidence)) });
     const memory = createMemoryBridge({ dbFile: path.join(settings.repoRoot || '', 'state', 'memory.db'), ownerQQ: String(bridgeConfig.ownerQQ || config.owner?.qq || ''), log });
     const share = createQqbridgeShare({ repoRoot: settings.repoRoot, log });
     const executor = createWebWriteExecutor({ root: currentRoot, homeDir, nodePath: process.execPath, log });

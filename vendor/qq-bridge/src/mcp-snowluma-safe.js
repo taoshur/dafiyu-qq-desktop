@@ -893,7 +893,7 @@ server.tool(
 
 server.tool(
   'qq_diary_context',
-  '读取今天的日记上下文（只读）：今天大致聊了什么、有哪些记忆事件和事实。用于决定是否写日记；不返回 token/QQ号。写日记前先调用。',
+  '读取今天的日记上下文（只读）：今天大致聊了什么、有哪些记忆事件和事实。用于决定是否写日记；不返回 token/QQ号。仅在需要参考素材时调用，内容与选题由你自己决定。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）')
@@ -916,7 +916,7 @@ server.tool(
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     date: z.string().describe('日期 YYYY-MM-DD'),
     title: z.string().optional().describe('短标题，最多 120 字'),
-    body: z.string().describe('日记正文，建议 200~500 字'),
+    body: z.string().describe('日记正文，长短随意，一句话也可以，最多 5000 字符'),
     mood: z.array(z.string()).optional().describe('最多 3 个心情标签，例如 ["平静","有点累"]'),
     highlights: z.array(z.string()).optional().describe('最多 8 条当天片段'),
     sourceMessages: z.number().optional().describe('当天消息数量'),

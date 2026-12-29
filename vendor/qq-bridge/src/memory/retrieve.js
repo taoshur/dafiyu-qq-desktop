@@ -9,7 +9,7 @@ import { searchMemory } from './db.js';
 import { parseTimeRange } from './time-range.js';
 import crypto from 'node:crypto';
 import { recallMemoryV4, recordRecallDiagnostics } from './recall-v4.js';
-import { sweepLifecycle, touchRecalled, lifecycleConfig } from './lifecycle.js';
+import { sweepLifecycle, touchRecalled } from './lifecycle.js';
 
 export const DEFAULT_BUDGET = 600; // tokens
 

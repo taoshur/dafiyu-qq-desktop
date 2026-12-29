@@ -14,7 +14,7 @@ async function run(){
  const db=new DatabaseSync(file);
  try{
    db.exec('PRAGMA busy_timeout=150;PRAGMA foreign_keys=ON');
-   const result=await runExtractionCycle({db,config:{...mem,ownerQQ:raw.ownerQQ,model:mem.model||fp.model,observeOnly:mem.observeOnly!==false},
+   const result=await runExtractionCycle({db,config:{...mem,ownerQQ:raw.ownerQQ,model:mem.model||fp.model,observeOnly:true,autoReview:{...mem.autoReview,enabled:true}},
     callModel:async({prompt,model})=>{
       const q=new core.Completion();
       const response=await q.request(fp.baseUrl,fp.apiKey,JSON.stringify({model,messages:[{role:'system',content:'你是记忆抽取器，只输出 JSON。'},{role:'user',content:prompt}],temperature:0.1,max_tokens:800,response_format:{type:'json_object'},stream:false}),60000);

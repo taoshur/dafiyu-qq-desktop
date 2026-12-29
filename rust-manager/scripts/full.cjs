@@ -25,12 +25,12 @@ const standard=process.argv.includes('--standard');
 if(standard)fs.copyFileSync(path.join(__dirname,'dsh-setup.cjs'),path.join(offline,'dsh-setup.cjs'));
 const bundled=standard?['MicrosoftEdgeWebview2Setup.exe']:['DeepSeekHarness-Setup.exe','WebView2-x64.exe'];
 for(const f of [...bundled,'Node-LICENSE.txt']) fs.copyFileSync(path.join(inputs,f),path.join(offline,f));
-fs.cpSync(process.env.DF_PY_HOME,path.join(res,'python'),{recursive:true,filter:f=>!['__pycache__'].includes(path.basename(f))});
+fs.cpSync(process.env.DF_PY_HOME,path.join(res,'python'),{recursive:true,filter:f=>require('./runtime-files.cjs').python(process.env.DF_PY_HOME,f)});
 let readme=fs.readFileSync(path.join(__dirname,'full-readme.md'),'utf8');
 if(standard)readme=readme.replace('Rust 完整版','Rust 标准完整版')
  .replace('系统缺少 WebView2 时会调用内置的微软安装程序。','系统缺少 WebView2 时会提示联网安装。也可以稍后运行 resources/offline/MicrosoftEdgeWebview2Setup.exe。')
- .replace(/^3\. 需要 DeepSeek Harness.*$/m,'3. 安装器检测到已有 DeepSeek Harness 时会跳过下载。缺少时可选择从官网下载安装，完成数字签名验证后打开安装向导。如果跳过或下载失败，稍后可从 https://deepseek.com/harness/ 安装。首次使用需本人登录。')
- .replace('Python、WebView2 和可选 DSH 安装程序','Python 和 WebView2 在线引导程序。完整 WebView2 和 DSH 按需联网下载');
+ .replace(/^3\. 需要 DeepSeek Harness.*$/m,'3. 带内置 DSH 的版本可直接在「智能体」中选择账号或 API。需要单独使用桌面版时，可从 https://deepseek.com/harness/ 下载安装并登录。')
+ .replace('Python、WebView2 和可选 DSH 安装程序','Python 和 WebView2 在线引导程序。完整 WebView2 和桌面版 DSH 按需联网下载');
 fs.writeFileSync(path.join(offline,'README.md'),readme);
 edit(path.join(res,'compat/worker.cjs'),[
  ["process.resourcesPath = path.join(__dirname, '..');", "process.resourcesPath = path.join(__dirname, '..');\nprocess.env.DAFIYU_DOUYIN_PYTHON ||= path.join(process.resourcesPath,'python','python.exe');"]
@@ -50,7 +50,7 @@ edit(path.join(ui,'pages/bilibili.js'),[
 const cat=path.join(main,'install-catalog.js');
 edit(cat,[
  [/version: 'v2\.2\.1',[\s\S]*?size: 43015802,/,"version: 'v2.4.0',\n  kind: 'binary-zip',\n  offlineRuntime: true,\n  url: null,\n  sha256: null,\n  size: "+bytes(snow)+","],
- ["version: 'v0.2.0-r4-custom.10'","version: 'v0.2.0-r4-custom.10 + Rust 4.9.0'"],
+ ["version: 'v0.2.0-r4-custom.10'","version: 'v0.2.0-r4-custom.10 + Rust 4.13.0'"],
  ['size: 3802044','size: '+bytes(bridge)],
  ['steps: item.bundled',"steps: item.offlineRuntime ? ['check', 'copy', 'verify'] : item.bundled"],
  [/reason: '官方仓库没有提供.*?'/,"reason: '运行安装目录下 resources/offline/DeepSeekHarness-Setup.exe 并完成首次登录。'"]

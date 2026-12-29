@@ -1,7 +1,7 @@
 // Compare Rust cache keys with the original JS renderer over disposable assets.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const base=path.resolve(__dirname,'../../target');
-const tmp=fs.mkdtempSync(path.join(base,'cover44-')), audio=path.join(tmp,'audio');
+const tmp=fs.mkdtempSync(path.join(process.argv[2]||base,'cover44-')), audio=path.join(tmp,'audio');
 const put=(f,data=f)=>{const file=path.join(tmp,f);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,data);return file};
 async function main(){
  const js=fs.readFileSync(path.resolve(__dirname,'../../../vendor/qq-bridge/src/dafiyu-cover.js'),'utf8')
@@ -23,6 +23,25 @@ async function main(){
    const config={...opts,installDir,pitchByTitle:{'测试曲目':2}};
    const output=await makeDafiyuCover(tmp,input,config,{},{title:'测试曲目',cacheOnly:true});
    assert.match(output,/^sing-dafiyu-[a-f0-9]{20}\.mp3$/);
+   if(opts.engine==='rvc-v4'&&!opts.portable){
+     // Historical non-portable builds placed the centroids after the other weights.
+     const old=js.replace('for (const file of rvcAssets) {',
+       'for (const file of [0,2,3,4,5,1].map(i=>rvcAssets[i])) {');
+     const prior=await import('data:text/javascript;base64,'+Buffer.from(old).toString('base64'));
+     const query={title:'测试曲目',cacheOnly:true};
+     const name=await prior.makeDafiyuCover(tmp,input,config,{},query);
+     assert.notEqual(output,name);
+     put('audio/'+name,Buffer.alloc(2048));
+     const hit=await makeDafiyuCover(tmp,input,config,{},query);
+     assert.equal(hit.name,name);
+     assert.equal(hit.cached,true);
+     const other=await makeDafiyuCover(tmp,input,{...config,pitchByTitle:{}},{},query);
+     assert.equal(typeof other,'string','pitch change must miss old cache');
+     const owner=await makeDafiyuCover(tmp,put('state/owner-songs/测试曲目.mp3','audio/测试曲目.mp3'),
+       config,{},{...query,library:'owner',privateSource:true});
+     assert.equal(typeof owner,'string');
+     assert.ok(!fs.existsSync(path.join(tmp,'state/owner-songs/covers')));
+   }
    cases.push({config,input,output});
  }
  console.log(put('cases.json',JSON.stringify(cases)));

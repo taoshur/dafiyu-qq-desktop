@@ -17,7 +17,6 @@ function createServiceSupervisor({ controller }) {
     preflight: () => controller.preflight(),
     recoverSentinel: () => controller.recoverSentinel(),
     startOriginalBridge: () => controller.startOriginalBridge(),
-    withBridgeMaintenance: (repoRoot, apply) => controller.withBridgeMaintenance(repoRoot, apply),
     stopOwnedServices: () => controller.stopOwnedServices(),
     stopOwnedServicesFast: () => controller.stopOwnedServicesFast()
   };

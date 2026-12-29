@@ -9,6 +9,7 @@ const run=(exe,args,options={})=>cp.execFileSync(exe,args,{cwd:bridge,windowsHid
 fs.copyFileSync(path.join(__dirname,'adapter/memory-once.mjs'),path.join(resources,'memory-once.mjs'));
 fs.copyFileSync(dll,native);
 fs.copyFileSync(path.join(__dirname,'adapter/resident.mjs'),path.join(resources,'resident.mjs'));
+fs.copyFileSync(path.join(__dirname,'adapter/songbook.mjs'),path.join(resources,'songbook.mjs'));
 fs.copyFileSync(path.join(__dirname,'adapter/full-engine.mjs'),path.join(resources,'full-engine.mjs'));
 fs.copyFileSync(path.join(__dirname,'adapter/native.js'),path.join(src,'native.js'));
 function change(file, edits){
@@ -85,7 +86,7 @@ for(const part of ['package.json','package-lock.json','.npmrc'])fs.copyFileSync(
 run(process.env.ComSpec||'cmd.exe',['/d','/s','/c','npm ci --legacy-peer-deps --ignore-scripts --omit=dev --no-audit --no-fund --prefer-offline --no-bin-links'],{cwd:deps});
 fs.cpSync(path.join(deps,'node_modules'),path.join(bridge,'node_modules'),{recursive:true,filter:f=>{
  if(fs.lstatSync(f).isSymbolicLink())throw Error('Dependency link: '+f);
- return true;
+ return require('../scripts/runtime-files.cjs').bridge(path.join(deps,'node_modules'),f);
 }});
 run(node,['scripts/patch-snowluma-sdk.mjs']);
 run(node,['--input-type=module','-e',"import {core} from './src/native.js';import '@snowluma/sdk';import './src/dsh-client.js';if(!core)process.exit(1);console.log('Rust bridge '+core.coreVersion())"]);
@@ -99,7 +100,8 @@ change('memory/db.js',[add('core','..'),['const scores = new Map();', [
 ].join('\n')]]);
 require('./adapter/relay.cjs')({change,desktop});
 require('./adapter/integrate.cjs')({change,desktop,link,fs,path,root});
-for (const suite of ['full','qzone','cleanup','context-quality']) {
+run(node,[path.join(__dirname,'prepare-entry.mjs'),resources],{cwd:root});
+for (const suite of ['full','qzone','cleanup','songbook','combined','context-quality','persona-quality']) {
   run(node,[path.join(__dirname,'tests',suite+'.mjs')],{cwd:root,env:{...process.env,DF_TEST_BUILD:path.join(root,'stage')}});
 }
 run(node,['--test','--test-timeout=15000',path.join(__dirname,'tests/core.test.mjs')],{cwd:root});

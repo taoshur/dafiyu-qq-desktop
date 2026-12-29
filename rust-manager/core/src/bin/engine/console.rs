@@ -134,7 +134,7 @@ pub fn projection(target: &str, c: &V) -> Option<V> {
         }
         "/api/pending" => return Some(json!({"pending":[]})),
         "/api/sessions" => {
-            let v = optional("state/sessions.json").ok()?;
+            let v = optional(if std::env::var_os("DAFIYU_HARNESS_HOME").is_some() { if std::env::var("DAFIYU_HARNESS_ACCOUNT").as_deref()==Ok("1") { "state/sessions-harness-account.json" } else { "state/sessions-harness.json" } } else { "state/sessions.json" }).ok()?;
             let owner = format!("private:{}", scalar(&c["ownerQQ"]));
             let items: Vec<_> = v["sessions"]
                 .as_object()

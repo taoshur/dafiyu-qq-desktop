@@ -7,7 +7,7 @@ function aboutPage() {
         <h3>大肥鱼 · 桌面控制台</h3>
         <p>版本 ${esc(info.version || '0.1.0')} · 阶段 ${esc(info.phase || 'phase-2-mock')}<br/>
         Electron ${esc(info.electron || '—')} · Chromium ${esc(info.chrome || '—')} · Node ${esc(info.node || '—')}</p>
-        <p style="margin-top:10px">控制中心管理 SnowLuma、QQ Bridge 和 DSH，提供服务监控、记忆管理、翻唱和备份。接入已有机器人时可以保留原版，也可以预览文件差异后升级 QQ Bridge。</p>
+        <p style="margin-top:10px">管理器支持全新安装或原样接入已有机器人，沿用原有配置与记忆。</p>
       </div>
       <button class="btn primary" id="guide-start" type="button" style="align-self:flex-start">重新观看新手教程</button>
     </section>
@@ -40,7 +40,5 @@ function aboutPage() {
         <div class="kv"><span>桌面日志</span><b>${esc(info.paths?.logs || '—')}</b></div>
       </div>
     </section>
-    <div id="update-live">${updatePanel()}</div>
-    <div id="component-live">${componentPanel()}</div>
 `;
 }

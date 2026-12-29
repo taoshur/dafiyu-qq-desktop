@@ -1,4 +1,4 @@
-param([switch]$SkipCompile,[switch]$Full,[switch]$Standard)
+param([switch]$SkipCompile,[switch]$Full,[switch]$Standard,[switch]$WithHarness)
 if ($Full -and $Standard) { throw "Choose one installer variant" }
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
@@ -12,8 +12,31 @@ if (!$SkipCompile) {
   node scripts/prepare.cjs
   Assert-BuildExit
   if ($Full -or $Standard) {
-    . "$PSScriptRoot/full-input.ps1"
-    if ($Standard) { node scripts/full.cjs --standard } else { node scripts/full.cjs }
+    $priorPython=$env:DF_PY_HOME
+    $scratchName='py-'+[guid]::NewGuid().ToString('N')
+    $inputRoot=Get-Item -LiteralPath (Join-Path (Get-Location).Path 'target/full-input')
+    if ($inputRoot.LinkType -or $inputRoot.Parent.LinkType) {throw 'Unexpected staging directory'}
+    $scratch=Join-Path $inputRoot.FullName $scratchName
+    if (Test-Path -LiteralPath $scratch) {throw 'Temporary runtime already exists'}
+    try {
+      . "$PSScriptRoot/full-input.ps1" -TemporaryName $scratchName
+      if ($Standard) { node scripts/full.cjs --standard } else { node scripts/full.cjs }
+      Assert-BuildExit
+    } finally {
+      $env:DF_PY_HOME=$priorPython
+      if (Test-Path -LiteralPath $scratch -PathType Container) {
+        $runtime=Get-Item -LiteralPath $scratch
+        if ((Resolve-Path -LiteralPath $scratch).ProviderPath -ne $scratch -or
+            $runtime.Parent.FullName -ne $inputRoot.FullName -or $runtime.Name -ne $scratchName -or
+            $runtime.LinkType -or $runtime.Parent.LinkType -or $runtime.Parent.Parent.LinkType) {throw 'Unexpected runtime path'}
+        Remove-Item -LiteralPath $scratch -Recurse -Force
+      }
+    }
+  }
+  if ($WithHarness) {
+    npm.cmd ci --prefix harness --omit=dev --ignore-scripts --no-audit --no-fund --prefer-offline
+    Assert-BuildExit
+    node harness/pack.cjs --stage
     Assert-BuildExit
   }
   cargo build --locked --release -j 8
@@ -27,6 +50,9 @@ if (!$nsis) {
   $nsis=Get-ChildItem "$env:LOCALAPPDATA\electron-builder\Cache\nsis-*\*\makensis.exe" -File | Select-Object -First 1 -ExpandProperty FullName
 }
 if (!$nsis) { throw 'NSIS 3 (Unicode) required' }
+# A package file must never be on the old-version cleanup list.
+node -e "const fs=require('node:fs');for(const name of Object.keys(require('./scripts/retired-4.9.json')))if(fs.existsSync('stage/resources/'+name))throw Error('Reintroduced file: '+name)"
+Assert-BuildExit
 $base=(Resolve-Path stage).Path
 $lines=Get-ChildItem -LiteralPath 'stage\resources' -Recurse -File | ForEach-Object {
   $relative=$_.FullName.Substring($base.Length+1).Replace('$','$$')
@@ -43,7 +69,10 @@ if ($Standard.IsPresent -ne (Test-Path 'stage/resources/offline/dsh-setup.cjs'))
 $flags=@('/INPUTCHARSET','UTF8','/V2')
 if ($Full) { $flags+='/DFULL' }
 if ($Standard) { $flags+='/DSTANDARD' }
+if ($WithHarness.IsPresent -ne (Test-Path 'stage/resources/harness/build.json')) { throw 'Harness build variant mismatch' }
+if ($WithHarness) { $flags+='/DHARNESS' }
 & $nsis @flags 'installer.nsi'
 Assert-BuildExit
 Get-FileHash dist/Dafiyu-Rust-Setup.exe -Algorithm SHA256 | ForEach-Object { $_.Hash+'  Dafiyu-Rust-Setup.exe' } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+if ($Standard) { node scripts/archive-release.cjs; Assert-BuildExit }
 Get-Item stage/dafiyu-rs.exe,dist/Dafiyu-Rust-Setup.exe | Select-Object FullName,Length

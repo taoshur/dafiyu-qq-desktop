@@ -67,12 +67,37 @@ fn report(
             "services",
         );
     }
+    // Use the running bridge's effective mode, not an unconfirmed settings change.
+    let embedded = snap["plan"].as_array().is_some_and(|plan| {
+        plan.iter()
+            .any(|v| v["id"] == "dsh" && v["embedded"] == true)
+    });
+    let bridge_verified =
+        service("bridge").is_some_and(|b| b["state"] == "running" && b["consoleVerified"] == true);
+    let engine = &snap["residentEngine"];
+    // The resident engine first publishes adapterInitFailures on a start failure
+    // or a successful handshake. Before the first attempt the field is absent.
+    let cold = engine["adapterStarts"] == 0
+        && engine["adapterInitFailures"].is_null()
+        && engine["adapterReady"] == false
+        && engine["adapterBusy"] == false;
+    let standby = bridge_verified
+        && embedded
+        && snap["harnessAvailable"] == true
+        && engine["nativeDispatch"] == true
+        && engine["adapterRunning"] == false
+        && (cold || engine["adapterInitFailures"].as_u64() == Some(0));
     for (id, name) in [
         ("snowluma", "SnowLuma"),
         ("dsh", "DeepSeek Harness"),
         ("bridge", "QQ Bridge"),
     ] {
         let v = service(id).unwrap_or(&Value::Null);
+        let name = if id == "dsh" && embedded {
+            "内置 DSH"
+        } else {
+            name
+        };
         let (level, msg, action) = match txt(&v["state"]) {
             "running" if id == "bridge" && v["consoleVerified"] != true => {
                 ("warn", "控制台身份尚未确认。", "services")
@@ -85,6 +110,20 @@ fn report(
                     "服务在线。"
                 },
                 "",
+            ),
+            "stopped" if id == "dsh" && standby => {
+                ("ok", "已待命。需要使用智能体时由回复服务唤醒。", "")
+            }
+            "stopped" if id == "dsh" && embedded => (
+                "warn",
+                if snap["harnessAvailable"] == false {
+                    "未找到内置 DSH 运行文件，请检查安装。"
+                } else if !bridge_verified {
+                    "回复服务尚未就绪，暂时无法确认内置 DSH 状态。"
+                } else {
+                    "尚未确认内置 DSH 就绪，请在智能体页检查连接与预设。"
+                },
+                "services",
             ),
             "stopped" if id == "dsh" => (
                 "warn",
@@ -153,16 +192,38 @@ fn report(
     } else {
         add("memory", "ok", "记忆库", "数据库快速完整性检查通过。", "");
     }
-    if memory["extraction"]["failed"].as_u64().unwrap_or(0) > 0 {
-        add(
-            "failed",
-            "warn",
-            "记忆提取",
-            "存在失败记录。请在记忆页查看原因后决定是否重试。",
-            "memory",
-        );
+    if let Some(failed) = memory["extraction"]["failed"].as_u64() {
+        let history = memory["extraction"]["historical"].as_u64().unwrap_or(0);
+        if failed > 0 && (history != failed || memory["extraction"]["deadBatches"] != 0) {
+            add(
+                "failed",
+                "warn",
+                "记忆提取",
+                if memory["extraction"]["deadBatches"] == 0 {
+                    "存在未关联重试批次的失败记录，请在记忆页检查。"
+                } else {
+                    "存在提取失败记录，请在记忆页核对批次。"
+                },
+                "memory",
+            );
+        } else if failed > 0 {
+            add(
+                "history",
+                "ok",
+                "记忆提取",
+                &format!("有 {history} 条历史失败标记，无对应重试批次。原消息仍保留。"),
+                "memory",
+            );
+        } else if memory["extraction"]["deadBatches"].as_u64().unwrap_or(0) > 0 {
+            add(
+                "failed",
+                "warn",
+                "记忆提取",
+                "仍有失败批次，请在记忆页核对。",
+                "memory",
+            );
+        }
     }
-    let engine = &snap["residentEngine"];
     if engine["retryReadFailed"] == true || engine["retryPending"].as_u64().unwrap_or(0) > 0 {
         add(
             "pending",
@@ -251,4 +312,84 @@ fn never_forward_raw_diagnostic_values() {
             .iter()
             .any(|i| i["code"] == code && i["level"] != "ok"));
     }
+}
+
+#[test]
+fn distinguishes_embedded_standby_from_a_missing_host() {
+    let mut snap = json!({"harnessAvailable":true,"plan":[{"id":"dsh","embedded":true}],
+        "services":[{"id":"dsh","state":"stopped"},{"id":"bridge","state":"running","consoleVerified":true}],
+        "residentEngine":{"nativeDispatch":true,"adapterRunning":false,"adapterInitFailures":0}});
+    let level = |s: &Value| {
+        report(s, &Value::Null, &Value::Null, "", true, false, false)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["code"] == "dsh")
+            .unwrap()["level"]
+            .clone()
+    };
+    assert_eq!(level(&snap), "ok");
+    for field in [
+        "/harnessAvailable",
+        "/plan/0/embedded",
+        "/services/1/consoleVerified",
+        "/residentEngine/nativeDispatch",
+    ] {
+        let mut bad = snap.clone();
+        *bad.pointer_mut(field).unwrap() = json!(false);
+        assert_eq!(level(&bad), "warn");
+    }
+    let mut cold = snap.clone();
+    cold["residentEngine"] = json!({"nativeDispatch":true,"adapterRunning":false,
+        "adapterBusy":false,"adapterReady":false,"adapterStarts":0});
+    assert_eq!(level(&cold), "ok");
+    cold["residentEngine"]["adapterInitFailures"] = json!(1);
+    assert_eq!(level(&cold), "warn");
+    cold["residentEngine"]["adapterInitFailures"] = Value::Null;
+    cold["residentEngine"]["adapterStarts"] = json!(1);
+    assert_eq!(level(&cold), "warn");
+    for failures in [json!(1), Value::Null] {
+        let mut bad = snap.clone();
+        bad["residentEngine"]["adapterInitFailures"] = failures;
+        assert_eq!(level(&bad), "warn");
+    }
+    snap["residentEngine"]["adapterRunning"] = json!(true);
+    assert_eq!(level(&snap), "warn");
+    snap["services"][0]["state"] = json!("degraded");
+    assert_eq!(level(&snap), "error");
+}
+
+#[test]
+fn old_flags_remain_visible_and_recent_or_unverified_failures_warn() {
+    let check = |e: Value| {
+        let data = report(
+            &Value::Null,
+            &Value::Null,
+            &json!({"extraction":e}),
+            "",
+            false,
+            false,
+            false,
+        );
+        let row = data["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["label"] == "记忆提取")
+            .unwrap();
+        row["level"].clone()
+    };
+    assert_eq!(
+        check(json!({"failed":5,"historical":5,"deadBatches":0})),
+        "ok"
+    );
+    assert_eq!(
+        check(json!({"failed":6,"historical":5,"deadBatches":0})),
+        "warn"
+    );
+    assert_eq!(
+        check(json!({"failed":5,"historical":5,"deadBatches":1})),
+        "warn"
+    );
+    assert_eq!(check(json!({"failed":5})), "warn");
 }

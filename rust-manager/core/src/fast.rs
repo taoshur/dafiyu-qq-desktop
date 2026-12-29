@@ -3,8 +3,32 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 #[napi]
+pub fn action_claims(text: String, context: String) -> Vec<String> {
+    crate::shared::action_claims(&text, &context)
+}
+#[napi]
+pub fn action_topic(text: String, recent: Vec<V>, now: f64) -> String {
+    crate::shared::action_topic(&text, &recent, now as i64).into()
+}
+#[napi]
 pub fn fast_eligible(text: String, limit: f64) -> bool {
     crate::shared::fast_eligible(text, limit)
+}
+#[napi]
+pub fn group_card(input: V) -> String {
+    let text = |k: &str| input[k].as_str().unwrap_or_default();
+    crate::dialog::card_for(
+        text("card"),
+        text("text"),
+        input["owner"] == true,
+        true,
+        &input["limits"],
+        text("history"),
+    )
+}
+#[napi]
+pub fn low_signal_turn(text: String) -> bool {
+    crate::dialog::exchange::low_signal(&text)
 }
 #[napi]
 pub fn private_context(input: V) -> V {
@@ -20,6 +44,7 @@ pub fn private_context(input: V) -> V {
         memory: text("memory"),
         me: text("account"),
         key: text("key"),
+        diary_path: input["diaryPath"].as_str(),
     })
 }
 

@@ -88,8 +88,15 @@ upstream `LICENSE` and the respective projects' licenses before use.
 ## DeepSeek Harness (DSH)
 
 - Upstream: https://github.com/deepseek-ai/deepseek-harness
-- This repository does not bundle DSH; it is an external application.
-- Refer to the upstream repository/package licenses.
+- The default integration uses a separately installed desktop application.
+- Optional 4.13.0 builds include a customized Web runtime from
+  `@deepseek-ai/dsh` 0.2.2-rc.5. The packer selects the QQ preset, removes
+  unused plugins and adapts the Web app configuration. The manager starts
+  this runtime with its bundled Node executable.
+- See `resources/harness/LICENSE-DSH` for the upstream license,
+  `resources/harness/components.json` for package versions and sources,
+  and the license files in the corresponding package directories.
+  The exact dependencies are locked in `rust-manager/harness/package-lock.json`.
 
 ## Windows Rust manager
 

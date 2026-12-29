@@ -14,7 +14,7 @@ const output = process.stdout.write.bind(process.stdout);
 console.log = console.info = console.warn = console.error = () => {};
 let migrationSettings;
 const settings = () => migrationSettings || loadSettings({configFile:path.join(base,'config','config.json')});
-let instance;
+let instance, accountModule;
 let reviewUntil = 0, loginUntil = 0, selecting = false, active = 0;
 function start(){
   if (instance) return instance;
@@ -37,8 +37,18 @@ async function invoke(ch,p){
     // Selection is scoped to a window. Never interrupt an active handler,
     // a login, an installation, a review session or a scheduled job.
     if(p.hidden) selecting=false;
-    return active===1 && !selecting && Date.now()>Math.max(reviewUntil,loginUntil)
+    return active===1 && !accountModule?.loginPending() && !selecting && Date.now()>Math.max(reviewUntil,loginUntil)
       && (!instance || instance.canRelease());
+  }
+  if(ch==='@agent-account'){
+    if(safe||!p.repo||settings().repoRoot!==p.repo)throw Error('项目已切换，请刷新');
+    accountModule??=await import('../harness/account.mjs');
+    return accountModule.account(path.join(base,'harness-account'),p.repo,p.op);
+  }
+  if(ch==='@agent-trial'){
+    if(safe||!p.repo||settings().repoRoot!==p.repo)throw Error('项目已切换，请刷新');
+    const {preview}=await import('../harness/preview.mjs');
+    return preview(p);
   }
   if(ch==='@environment')return require('./src/main/environment').detectEnvironment({settings:settings(),snapshot:p.snapshot,checkNetwork:p.network});
   if(ch==='@migration-record'&&!safe){start().recordCandidates(p.rows,p.append);selecting=true;return true}

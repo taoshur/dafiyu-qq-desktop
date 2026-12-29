@@ -12,7 +12,7 @@ function configPage(snapshot) {
       <p>${state.settings.existingProfile.custom?'自定义记忆库':'默认记忆库'} · ${state.settings.existingProfile.found?'文件已找到':'未找到文件'}<br><code>${esc(state.settings.existingProfile.originalMemory)}</code></p>
       <p class="service-detail">已沿用项目配置和记忆库路径。可在记忆页核对记录数，组件可以分别放在不同磁盘。</p>
     </section>` : ''}
-    <div class="notice">这里可以修改桌面自身的称呼和路径；不会显示令牌/凭据，也不会直接改写 qq-bridge 的项目 config.json。</div>
+    <div class="notice">称呼、外观和路径写入桌面配置，聊天和好友设置写入桥接配置。关闭窗口前请保存修改。</div>
     ${state.settings?.repoRoot ? `<section class="card panel" style="margin-top:14px;overflow-wrap:anywhere">
       <h3>数据与设置迁移</h3>
       ${migrationCounts(state.settings?.migrationSummary)}
@@ -25,7 +25,7 @@ function configPage(snapshot) {
         <button type="button" class="btn" id="cfg-profile-copy">复制并迁移到新项目</button>`}
     </section>`:''}
     <section class="card panel appearance-card" style="margin-top:14px">
-      <div class="section-title"><h3>外观、资源与本地工具</h3><span>界面主题 · 立即预览，保存后生效</span></div>
+      <div class="section-title"><h3>外观与资源</h3><span>界面主题 · 立即预览，保存后生效</span></div>
       <div class="theme-options">
         <button class="theme-option ${theme === 'dark' ? 'is-active' : ''}" data-theme-choice="dark" type="button">
           <span class="theme-preview theme-preview-dark"><i></i><i></i><i></i></span>
@@ -45,85 +45,16 @@ function configPage(snapshot) {
         ${[['eco','节能 · 性能页每 10 秒刷新'],['balanced','均衡 · 性能页每 5 秒刷新'],['performance','高性能 · 性能页每 3 秒刷新']].map(([id,label])=>`<option value="${id}" ${(state.settings?.resourceMode || 'balanced')===id?'selected':''}>${label}</option>`).join('')}
       </select>
       <p class="service-detail">调整后台采样频率、服务状态刷新和辅助进程空闲释放时间，保持 QQ 快速回复优先级。高性能模式关闭主窗口后最多保留 30 秒，托盘可立即释放。</p>
-      <label><input type="checkbox" id="cfg-owner-tools" ${state.settings?.residentTools ? 'checked':''} /> 主人私聊可直接调用本地绘画和翻唱</label>
-      <p class="service-detail">下次启动桥接后生效。仅限主人私聊的「/画图 描述」和「/点歌 完整曲名」，需已配置本地工具。点歌只查共享曲库，其他请求沿用原有工具权限。</p>
+      ${snapshot.harnessAvailable || state.settings?.embeddedHarness ? `<div class="notice">
+        <label><input type="checkbox" id="cfg-harness" ${state.settings?.embeddedHarness?'checked':''}> 使用内置 DSH（试用）</label>
+        <p>重启回复服务后生效。复杂任务使用${state.settings?.harnessAccount?"DeepSeek 账号授权":"官方快通道密钥，按 API 计费"}。可在「智能体」页切换授权方式。内置会话独立保存，继续使用现有记忆、日记和人格。取消勾选可切回桌面版。</p>
+        ${state.settings?.embeddedHarness && api.probeHarness ? '<button type="button" class="btn" id="cfg-check-harness">检查内置连接与 QQ 预设</button><p class="sub" role="status" id="cfg-check-result">会唤醒内置服务，不提交对话。</p>':''}
+      </div>`:''}
       <input type="hidden" id="cfg-theme" value="${esc(theme)}" />
       <div class="backup-toolbar" style="margin-bottom:0">
         <button class="btn primary" id="cfg-save-theme" type="button">保存设置</button>
         <span class="backup-hint">仅修改管理器自身设置。</span>
       </div>
-    </section>
-    <section class="card panel chat-settings-card" style="margin-top:14px">
-      <div class="section-title"><h3>聊天设置</h3><span>快速通道 · 写入 qqbridge config</span></div>
-      ${(() => {
-        const chat = state.chatSettings || {};
-        const models = Array.isArray(state.chatModels) && state.chatModels.length ? state.chatModels : [chat.model || 'deepseek-chat'];
-        const selected = chat.model || models[0];
-        return `
-          <div class="chat-toggle-bar">
-            <div class="chat-toggle-copy">
-              <div class="chat-toggle-title"><b>快速通道</b><span class="chat-toggle-state ${chat.enabled !== false ? 'on' : 'off'}">${chat.enabled !== false ? '已开启' : '已关闭'}</span></div>
-              <small>短消息由小模型直接抢答，不走 DSH；长消息和复杂任务仍交给 DSH。</small>
-            </div>
-            <label class="chat-switch" aria-label="快速通道开关">
-              <input id="chat-fast-enabled" type="checkbox" ${chat.enabled !== false ? 'checked' : ''}>
-              <span class="chat-switch-track"><span></span></span>
-            </label>
-          </div>
-          <div class="chat-form-grid">
-            <label class="chat-field">
-              <span>Base URL</span>
-              <input id="chat-base-url" type="text" value="${esc(chat.baseUrl || 'https://api.deepseek.com')}" placeholder="https://api.deepseek.com" spellcheck="false">
-              <small>OpenAI 兼容接口，检测模型时会请求 /models。</small>
-            </label>
-            <label class="chat-field">
-              <span>API Key</span>
-              <input id="chat-api-key" type="password" placeholder="${chat.hasApiKey ? '已配置，留空保留' : 'sk-...'}" autocomplete="off" spellcheck="false">
-              <small>${chat.hasApiKey ? '已保存密钥；只有填写新值才会替换。' : '只保存在本机 qqbridge config.json。'}</small>
-            </label>
-            <div class="chat-field chat-field-wide">
-              <span>模型</span>
-              <div class="chat-model-row">
-                <select id="chat-model">${models.map((m) => `<option value="${esc(m)}" ${m === selected ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
-                <button class="btn" id="chat-detect-models" type="button" ${state.chatModelsBusy ? 'disabled' : ''}>${state.chatModelsBusy ? '检测中…' : '检测模型'}</button>
-              </div>
-              <small id="chat-model-hint">${state.chatModelsError ? esc(state.chatModelsError) : '填写 Base URL / API Key 后检测可用模型。'}</small>
-            </div>
-          </div>
-          <div class="backup-toolbar" style="margin-bottom:0">
-            <button class="btn primary" id="chat-save" type="button">保存聊天设置</button>
-            <span class="backup-hint">修改后需重启 qqbridge 生效；关闭只停用短消息抢答，后台摘要仍使用这组 API 配置。</span>
-          </div>`;
-      })()}
-    </section>
-    <section class="card panel friend-settings-card" style="margin-top:14px">
-      <div class="section-title"><h3>好友与白名单</h3><span>自动审核 · 写入 qqbridge config</span></div>
-      ${(() => {
-        const friend = state.friendSettings || { autoApprove: false, maxPerDay: 5 };
-        return `
-          <div class="friend-auto-row">
-            <div class="friend-auto-copy">
-              <div class="chat-toggle-title"><b>自动通过安全好友申请</b><span class="chat-toggle-state ${friend.autoApprove ? 'on' : 'off'}">${friend.autoApprove ? '已开启' : '已关闭'}</span></div>
-              <small>只通过带正常验证消息、不含风险词的申请；通过后立即加入私聊白名单。</small>
-            </div>
-            <label class="chat-switch" aria-label="自动通过安全好友申请">
-              <input id="friend-auto-approve" type="checkbox" ${friend.autoApprove ? 'checked' : ''}>
-              <span class="chat-switch-track"><span></span></span>
-            </label>
-          </div>
-          <div class="friend-fields">
-            <label class="chat-field">
-              <span>每天最多自动通过</span>
-              <input id="friend-auto-max" type="number" min="1" step="1" value="${esc(friend.maxPerDay)}">
-              <small>超过上限后，新申请仍交给大肥鱼判断。</small>
-            </label>
-            <p class="friend-note">空验证消息、广告、验证码、转账、兼职、外链等会直接留给人工处理。已经是好友的人仍会按原逻辑自动补进白名单。</p>
-          </div>
-          <div class="backup-toolbar" style="margin-bottom:0">
-            <button class="btn primary" id="friend-save" type="button">保存好友设置</button>
-            <span class="backup-hint">修改后需重启 qqbridge 生效。</span>
-          </div>`;
-      })()}
     </section>
     <section class="card panel" style="margin-top:14px">
       <div class="section-title"><h3>桌面路径设置</h3><span>只写桌面自己的配置，不修改 qq-bridge/config.json</span></div>
@@ -156,7 +87,7 @@ function configPage(snapshot) {
     </div>
     <div class="section-title" style="margin-top:18px"><h3>运行开关</h3><span>只显示布尔状态</span></div>
     <div class="kv-grid">
-      <div class="kv"><span>观察模式（不自动写入）</span><b>${yes(flags.observeOnly)}</b></div>
+      <div class="kv"><span>人格成长观察模式</span><b>${yes(flags.observeOnly)}</b></div>
       <div class="kv"><span>语音能力</span><b>${yes(flags.voiceEnabled)}</b></div>
       <div class="kv"><span>DSH 允许远程</span><b>${yes(flags.allowRemote)}</b></div>
       <div class="kv"><span>ownerQQ 已配置</span><b>${yes(flags.hasOwnerQQ)}</b></div>
@@ -165,7 +96,7 @@ function configPage(snapshot) {
     </div>
     <div class="section-title" style="margin-top:18px"><h3>长期记忆</h3><span>只读；真实记忆不在这里修改</span></div>
     <div class="kv-grid">
-      <div class="kv"><span>观察模式</span><b>${yes(cfg.memory?.observeOnly)}</b></div>
+      <div class="kv"><span>记忆自动整理</span><b>${yes(cfg.memory?.ingest && cfg.memory?.extract)}</b></div>
       <div class="kv"><span>检索注入</span><b>${yes(cfg.memory?.retrieval)}</b></div>
       <div class="kv"><span>自动抽取</span><b>${yes(cfg.memory?.extract)}</b></div>
       <div class="kv"><span>消息入库</span><b>${yes(cfg.memory?.ingest)}</b></div>

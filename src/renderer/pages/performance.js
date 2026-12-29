@@ -32,6 +32,13 @@ function performanceContent() {
   if (data.isolated) return '<div class="notice">隔离或只读模式下已暂停性能采集。</div>';
   const c = data.current, s = c.stats || {}, mem = data.memory, rows = data.history || [];
   const diag=c.routes||{}, routes=diag.rows||[], native=routes.filter(r=>r.engine==='rust').length;
+  const confirmed=routes.filter(r=>r.lane==='fast'&&r.outcome==='confirmed');
+  const directCount=confirmed.filter(r=>r.engine==='rust').length;
+  const adapterCount=confirmed.filter(r=>r.engine==='adapter').length;
+  const recallRows=confirmed.filter(r=>Number.isSafeInteger(r.memoryFound)&&Number.isSafeInteger(r.memoryUsed));
+  const measured=confirmed.filter(r=>Number.isFinite(r.cardChars));
+  const missing=confirmed.length-measured.length;
+  const avg=k=>{const values=measured.map(r=>r[k]).filter(Number.isFinite);return values.length?values.reduce((a,b)=>a+b,0)/values.length:null};
   const ts=routes.length ? diag.timing : c.timings;
   const routeNames={rust:'Rust 直接',adapter:'兼容组件',fast:'快通道',dsh:'DSH',tool:'工具',policy:'策略',private:'私聊',group:'群聊',
     silent:'静默',confirmed:'网关已接收',scheduled:'已请求唤醒',handled:'已处理',unknown:'结果未知',duplicate:'重复',failed:'失败',recalled:'已撤回'};
@@ -64,11 +71,17 @@ function performanceContent() {
     ${routes.length?`<details><summary>查看全部匿名记录及阶段耗时</summary>${table(['序号','路径','结果','排队','准备','首字','模型完成','提交','网关','全程'],routes.map(r=>[fmt(r.seq),r.fallback?'快回复失败后转 DSH':label(r.lane),label(r.outcome),...['queue','prepare','firstToken','modelComplete','send','gateway','total'].map(k=>fmt(r[k]))]))}</details>`:''}
     ${diag.space?`<p class="service-detail">空间提醒最近上报 · 待处理 ${fmt(diag.space.pending)} · 已接收 ${fmt(diag.space.accepted)} · 过期 ${fmt(diag.space.expired)} · 超限 ${fmt(diag.space.overflow)}</p>`:''}
     ${diag.feedFailures?`<p class="notice">空间进度保存失败 ${fmt(diag.feedFailures)} 次，请检查磁盘。</p>`:''}</article>
+    <article class="card panel"><div class="section-title"><h3>对话分析</h3><span>最近 ${routes.length} 条记录 · 已确认快回复 ${confirmed.length} 条 · Rust 直接 ${directCount} · 兼容组件 ${adapterCount}</span></div>
+    ${measured.length?`<p class="service-detail">平均人设 ${fmt(avg('cardChars'))} 字符 · 平均输入 ${fmt(avg('inputTokens'))} Token · 平均输出 ${fmt(avg('outputTokens'))} Token。按实际返回值分别计算，缺失显示为 —。字符数按 UTF-16 计，不等于 Token。</p>`:''}
+    ${recallRows.length?`<p class="service-detail">长期记忆 · ${recallRows.length} 次有统计的已确认快回复中，选出 ${recallRows.reduce((n,r)=>n+r.memoryFound,0)} 条，最终带入 ${recallRows.reduce((n,r)=>n+r.memoryUsed,0)} 条。仅统计完整条目，重复调用分别计数。</p>`:''}
+    ${missing?`<p class="service-detail">其中 ${missing} 条快回复未上报上下文用量，不计入平均值。可在消息处理记录中查看耗时。</p>`:''}
+    ${measured.length?table(['序号','场景','处理方式','人设','近聊','记忆','摘要','输入 Token','缓存命中','输出 Token'],measured.slice(0,10).map(r=>[fmt(r.seq),label(r.kind),label(r.engine),...['cardChars','historyChars','memoryChars','summaryChars','inputTokens','cachedTokens','outputTokens'].map(k=>fmt(r[k]))])):confirmed.length?'':routes.length?'<p>最近的记录中暂无网关已确认的快回复。工具、DSH 和静默消息不计入。</p>':'<p>暂无消息记录。收到快回复的网关回执后，这里会显示用量。</p>'}</article>
+    <article class="card panel"><button type="button" class="btn" data-open-page="storage">查看存储占用与清理选项</button></article>
     ${c.historyError || !data.history ? '<div class="notice">趋势缓存不可用</div>' : ''}
     <div class="perf-pair">${perfPlot(rows,1,'私有内存合计',' MiB',c.at)}${perfPlot(rows,2,'CPU 占用','%',c.at)}</div>
     ${perfPlot(rows,3,'快速回复平均耗时',' ms',c.at)}
     <article class="card panel"><div class="section-title"><h3>记忆库检查</h3><span>只读 · 最多每 10 分钟检查一次</span></div>
-    <p class="service-detail">${!mem?'未找到可检查的记忆库或数据库正在忙。':!mem.ok?'数据库快速检查异常，请先备份。':'SQLite 快速检查通过。待审事实中，缺少主体 QQ '+fmt(mem.missing)+' 条，重复 '+fmt(mem.duplicates)+' 条，同一会话、主体和属性存在不同值 '+fmt(mem.conflicts)+' 组。'}</p>
+    <p class="service-detail">${!mem?'未找到可检查的记忆库或数据库正在忙。':!mem.ok?'数据库快速检查异常，请先备份。':'SQLite 快速检查通过。后台观察的事实中，缺少主体 QQ '+fmt(mem.missing)+' 条，重复 '+fmt(mem.duplicates)+' 条，同一会话、主体和属性存在不同值 '+fmt(mem.conflicts)+' 组。'}</p>
     <button type="button" class="btn" data-open-page="memory">查看长期记忆</button></article>`;
 }
 async function refreshPerformance() {

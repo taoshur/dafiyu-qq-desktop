@@ -21,3 +21,16 @@ test('cost split uses actual byChannel amounts, isolates private rows and identi
   assert.match(describe({}),/暂无用量/);
   assert.doesNotMatch(describe({totals:{byChannel:{agent:{totalTokens:5}}}}),/NaN|Infinity|%/);
 });
+
+test('daily usage splits midnight, distinguishes missing rows and rejects unaligned buckets',()=>{
+  const daily=vm.runInNewContext(part('function usageNum(','function usageRate(')+
+    part('function dailyComparison(', "document.getElementById('usageDailyRefresh')")+'\ndailyComparison');
+  const today=+new Date(2026,11,10),half=1800000;
+  const data={generatedAt:today+half,from:today-119*half,to:today+half,bucketMs:half,buckets:[
+    {t:today-49*half,steps:1,cacheHit:789},
+    {t:today-half,steps:1,cacheMiss:7,output:8},
+    {t:today,steps:2,cacheHit:9,cacheMiss:2,cacheWrite:3,output:5}]};
+  assert.match(daily(data),/今天 2 次请求，输入 14，输出 5 .*昨天 1 次请求，输入 7，输出 8 /);
+  assert.match(daily({...data,buckets:[]}),/今天暂无.*昨天暂无/);
+  assert.match(daily({...data,from:data.from+1}),/无法精确/);
+});

@@ -95,5 +95,9 @@ function between(text,a,b) {
   assert.ok(reads.splice(0).includes('loadV2Config'));
   await tick();assert.deepEqual(reads.splice(0),['refresh','refreshPending']);
   ctx.currentConsolePage='usage';await tick();assert.equal(reads.length,5);
+  ctx.compactPanel=true;reads.length=0;
+  await tick();assert.deepEqual(reads.splice(0),['refreshUsage','refreshUsageChart','refreshUsageRecent']);
+  ctx.currentConsolePage='persona';await tick();assert.deepEqual(reads.splice(0),['refreshRoles','refreshSimPrompt']);
+  await tick();assert.equal(reads.length,0);
 }
 console.log('PASS permission guards, sticker refresh, MCP transport, space queue and page polling');

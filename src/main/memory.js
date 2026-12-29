@@ -7,7 +7,6 @@ const { DatabaseSync } = require('node:sqlite');
 const { readProjectConfig } = require('./paths');
 
 const DAY_MS = 86400000;
-const TZ = 8 * 3600000;
 
 function memoryDbPath(settings) {
   const cfg = readProjectConfig(settings.repoRoot);
@@ -251,7 +250,7 @@ async function initTestDb({ settings, paths, reset = false }) {
     VALUES(?,?,?,?,?,?,?,0,1,1,?)`).run(conv, 'desktop-test-msg', 1, '100000000', '测试用户', '这是隔离测试库的合成消息，不包含真实聊天。', now - 2 * DAY_MS, batchKey);
   db.prepare(`INSERT INTO memory_candidates(id, kind, summary, detail, participants, confidence, scope, visibility, quality,
     dedupe_key, batch_key, conv_key, source_type, status, happened_at, time_precision, created_at)
-    VALUES(1,'event','一起整理了桌面（测试事件）','合成测试候选，用于验证审核按钮，不包含真实内容。','["100000000"]',0.7,?, 'private','valid','desktop-test-event',?,?, 'desktop-test','pending',?,'day',?)`)
+    VALUES(1,'event','一起整理了桌面（测试事件）','合成测试候选，用于验证记忆读取，不包含真实内容。','["100000000"]',0.7,?, 'private','valid','desktop-test-event',?,?, 'desktop-test','pending',?,'day',?)`)
     .run(conv, batchKey, conv, now - 2 * DAY_MS, now);
   db.prepare(`INSERT INTO memory_candidates(id, kind, subject_qq, subject_name, attr, value, confidence, scope, visibility, kind_of_fact,
     quality, dedupe_key, batch_key, conv_key, source_type, status, created_at)
@@ -259,21 +258,6 @@ async function initTestDb({ settings, paths, reset = false }) {
     .run(conv, batchKey, conv, now);
   db.close();
   return { exists: true, created: true, dbPath: file };
-}
-
-async function reviewCandidate({ settings, paths, id, action = 'apply', reason = '' }) {
-  const file = paths.memoryTestDb;
-  if (!fs.existsSync(file)) throw new Error('隔离测试库不存在，请先初始化');
-  if (!['apply', 'reject'].includes(action)) throw new Error('未知审核操作');
-  const { applyCandidate, decideCandidate, ensureExtractSchema } = await import(pathToFileURL(path.join(settings.repoRoot, 'src', 'memory', 'extractor.js')).href);
-  const db = new DatabaseSync(file);
-  try {
-    ensureExtractSchema(db);
-    if (action === 'apply') return applyCandidate(db, Number(id), { reason: reason || 'desktop test review' });
-    return decideCandidate(db, Number(id), 'reject', reason || 'desktop test review');
-  } finally {
-    try { db.close(); } catch { /* ignore */ }
-  }
 }
 
 function getGrowth({ settings, paths, mode = 'prod' }) {
@@ -401,7 +385,6 @@ module.exports = {
   getMemorySource,
   getGrowth,
   initTestDb,
-  reviewCandidate,
   listDeadLetters,
   retryDeadLetter,
   dayStart,

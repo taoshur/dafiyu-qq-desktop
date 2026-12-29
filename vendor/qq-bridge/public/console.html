@@ -1672,6 +1672,10 @@ button:active:not(:disabled) {
 #section-usage .usage-legend i.off { background:var(--accent) }
 #section-usage .usage-legend i.mixed { background:var(--accent-hover) }
 
+body.desktop-panel .sidebar, body.desktop-panel .topbar, body.desktop-panel .page-heading, body.desktop-panel .bg-decor { display:none !important }
+body.desktop-panel .workspace { margin:0; width:100%; max-width:none; padding:0 }
+body.desktop-panel #mainContent { margin:0; padding:12px; max-width:none }
+body.desktop-panel { display:block; background:transparent }
 </style>
 </head>
 <body>
@@ -2363,6 +2367,8 @@ button:active:not(:disabled) {
         <span class="meta" id="usageMsg">读取中…</span>
       </div>
       <h3 class="usage-h3">消耗走势</h3>
+      <div class="row"><button class="tag" id="usageDailyRefresh">对比今天与昨天</button>
+        <span class="meta" id="usageDaily" aria-live="polite">按本机自然日查看已有明细，费用为估算值</span></div>
       <div class="row usage-chart-controls" id="usageChartControls">
         <span class="meta">时间范围</span>
         <button class="tag active" data-usage-hours="24">近 24 小时</button>
@@ -4398,6 +4404,30 @@ function renderUsageChart(series) {
   noteEl.textContent = notes.join(' ');
 }
 
+function dailyComparison(series) {
+  const start=new Date(series.generatedAt);
+  start.setHours(0,0,0,0);
+  const previous=new Date(start);previous.setDate(previous.getDate()-1);
+  if(!Number.isFinite(+start)||!(series.bucketMs>0)||series.from>+previous||
+     (+start-series.from)%series.bucketMs||(+previous-series.from)%series.bucketMs){
+    return '当前时区或数据范围无法精确拆分自然日';
+  }
+  function sum(label,from,to){
+    const rows=series.buckets.filter(row=>row.t>=from&&row.t<to);
+    const total=k=>rows.reduce((v,row)=>v+(Number(row[k])||0),0);
+    if(!total('steps'))return label+'暂无逐次用量明细';
+    return label+' '+usageNum(total('steps'))+' 次请求，输入 '+usageNum(total('cacheHit')+total('cacheMiss')+total('cacheWrite'))+
+      '，输出 '+usageNum(total('output'))+' Token，约 '+usageMoney(total('cost'),series.symbol);
+  }
+  return sum('今天',+start,series.to)+' · '+sum('昨天',+previous,+start)+'。仅含尚保留的明细，不含历史基线。';
+}
+document.getElementById('usageDailyRefresh').addEventListener('click',async function(){
+  this.disabled=true;
+  const el=document.getElementById('usageDaily');
+  try {el.textContent=dailyComparison(await api('/api/tokens/series?hours=60&buckets=120'))}
+  catch {el.textContent='无法读取账本明细，请稍后重试'}
+  finally {this.disabled=false}
+});
 async function refreshUsageChart() {
   try {
     const r = await api(`/api/tokens/series?hours=${usageChartHours}`);
@@ -4757,7 +4787,9 @@ function runPageRead(task) {
 function refreshVisiblePage() {
   if (document.hidden) return Promise.resolve();
   const page = currentConsolePage;
-  const tasks = [refresh, refreshPending, ...(periodicReads[page] || [])];
+  const compact=typeof compactPanel!=='undefined' && compactPanel;
+  const common=!compact || page==='sessions'?[refresh,refreshPending]:page==='social-v2'?[refresh]:[];
+  const tasks = [...common, ...(periodicReads[page] || [])];
   if (!initializedPages.has(page)) {
     initializedPages.add(page);
     tasks.push(...(initialReads[page] || []));
@@ -4766,8 +4798,13 @@ function refreshVisiblePage() {
   return Promise.allSettled(tasks.map(runPageRead));
 }
 document.addEventListener('visibilitychange', refreshVisiblePage);
-setInterval(refreshVisiblePage, 3000);
-setConsolePage(location.hash.slice(1), { updateHash:false });
+const initialPanel=location.hash.slice(1);
+const compactPanel=window.self===window.top && /^desktop-(social-v2|sessions|access|persona|slang|usage)$/.test(initialPanel);
+document.body.classList.toggle('desktop-panel',compactPanel);
+setConsolePage(compactPanel?initialPanel.slice(8):initialPanel, { updateHash:false });
+if(!compactPanel || ['sessions','usage'].includes(currentConsolePage)){
+  setInterval(refreshVisiblePage,compactPanel && currentConsolePage==='usage'?15000:3000);
+}
 
 // 主题切换（纯前端，不发任何请求；选择写入 localStorage，未选择时跟随系统）
 (function () {

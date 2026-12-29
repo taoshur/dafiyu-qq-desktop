@@ -1,0 +1,182 @@
+// DSH 0.2.2-rc.5. Project a smaller view at the model boundary only.
+// Request headers, the session log, attachments, execution policy and usage remain authoritative.
+import {createHash} from 'node:crypto';
+import {createRequire,registerHooks} from 'node:module';
+import {readFileSync} from 'node:fs';
+
+const prefix='mcp__snowluma__';
+const snapshot='\n\n【本次消息快照】\n';
+const photoTools=new Set(['qq_get_prompt','qq_send_message','qq_get_message_images',
+ 'qq_list_stickers','qq_send_sticker','qq_memory_query','qq_wait_for_messages']);
+const isPrompt=m=>m.role==='user'&&m.source?.kind==='user';
+const spaceTools=['qq_qzone_feeds','qq_qzone_detail','qq_qzone_images','qq_qzone_like','qq_qzone_comment','qq_qzone_reply'];
+const menus={
+ signature:['qq_set_signature'],post:['qq_post_qzone','qq_qzone_feeds','qq_list_stickers'],
+ space:spaceTools,social:[...spaceTools,'qq_post_qzone','qq_set_signature','qq_list_stickers'],
+ sticker:['qq_list_stickers','qq_send_sticker','qq_get_sticker_image'],search:[]
+};
+const textOf=m=>m?.content?.[0]?.type==='text'?m.content[0].text:'';
+function older(m,visual=false,keepImage=false){
+ // Preserve the actual incoming messages. The new prompt carries fresh memory,
+ // summary, receipts and identity. Keep bootstrap, updated role cards and other tasks intact.
+ if(isPrompt(m)){
+  const text=textOf(m);
+  const i=text.lastIndexOf(snapshot);
+  const introduction=text.includes('【引导唤醒】');
+  if(i<0||!text.includes('【会话令牌】')||
+      /【人设已更新】|【初始提示|【私聊环境|【群聊环境/.test(text))return m;
+  // A previous, empty automatic intro can be substantial. Never collapse a
+  // custom introduction, an actual first message, or a pending task.
+  if(introduction){
+   if(!visual||!text.includes('【引导唤醒】你已接入 QQ 会话 private:')||m.content.length!==1)return m;
+  }else if(!text.includes('【唤醒】private:'))return m;
+  try{
+   const packet=JSON.parse(text.slice(i+snapshot.length).split('\n',1)[0]);
+   if(packet.partial!==false||!Array.isArray(packet.messages))return m;
+   if(introduction?(packet.unreadCount!==0||packet.messages.length!==0):!packet.messages.length)return m;
+   const image=m.content.some(b=>b.type==='image');
+   const history='【较早私聊记录，仅供回忆】'+JSON.stringify(visual?{
+    messages:packet.messages,recent:packet.recent
+   }:packet.messages)+(image&&!keepImage?'（原图可按消息 ID 重新查看）':'');
+   if(history.length>=text.length)return m;
+   return {...m,content:[{type:'text',text:history},...(keepImage?m.content.slice(1):[])]};
+  }catch{return m}
+ }
+ return m;
+}
+export function project(messages,tools){
+ const original={messages,...(tools?.length?{tools}:{})};
+ const last=messages.findLastIndex(isPrompt);
+ const prompt=textOf(messages[last]);
+ const scope=messages[last]?.content.length===1&&/^【私聊工具·(signature|post|space|social|sticker|search)】/.exec(prompt)?.[1];
+ if(!scope&&!prompt?.startsWith('【私聊托管】')&&!prompt?.startsWith('【私聊单图】'))return original;
+ const visual=prompt.startsWith('【私聊单图】')&&messages[last].content.filter(b=>b.type==='image').length===1;
+ // Keep the current and previous turn complete. Advance in blocks so
+ // successive calls in the same turn share the identical model cache prefix.
+ const users=[];
+ for(const [i,m] of messages.entries())if(isPrompt(m))users.push(i);
+ const cut=users[Math.floor((users.length-2)/3)*3]??0;
+ const previous=users.at(-2);
+ if(cut>0||visual){
+  const bulk=new Set(),pastImages=new Set();
+  original.messages=messages.map((m,i)=>{
+   // Reuse the picture and actual conversation, not the previous wake's
+   // rendered instructions. Keep tool calls paired with their results.
+   if(visual&&i<last&&isPrompt(m)){
+    const text=textOf(m);
+    if(text.startsWith('【私聊单图】')||text.startsWith('【私聊托管】')||
+      (text.startsWith('【当前时间】')&&(text.includes('原因：有人拍了一拍')||text.includes('【引导唤醒】'))))
+     return older(m,true,i===previous);
+   }
+   if(visual&&i<previous){
+    if(m.role==='assistant')for(const call of m.content){
+     if(call.type==='tool-call'&&call.name===prefix+'qq_get_message_images'&&call.id)pastImages.add(call.id);
+    }
+    if(m.role==='tool'&&m.isError===false&&pastImages.has(m.toolCallId)&&m.content.some(b=>b.type==='image')){
+     return {...m,content:m.content.map(b=>b.type==='image'?{type:'text',text:'较早的附图已省略，按原消息 ID 可重查。'}:b)};
+    }
+   }
+   if(i>=cut)return m;
+   if(m.role==='assistant')for(const call of m.content){
+    if(call.type==='tool-call'&&call.name?.startsWith(prefix)&&
+       /^(qq_list_stickers|qq_get_recent_messages|qq_get_unread_messages|qq_get_message_images|qq_get_sticker_image)$/.test(call.name.slice(prefix.length)))bulk.add(call.id);
+   }
+   if(m.role==='tool'&&!m.isError&&bulk.has(m.toolCallId)&&
+     (m.content.some(b=>b.type==='image')||textOf(m).length>1600)){
+    return {...m,content:[{type:'text',text:'早前查询已完成。需要原内容时重新查询。'}]};
+   }
+   return older(m);
+  });
+ }
+ // For a simple photo, expose only already-authorized everyday tools on the
+ // first step. Keep the same schema after sending so a closing step can reuse
+ // the prefix. A lookup (including qq_get_prompt) restores the authorized set.
+ if((visual||scope)&&
+   !messages.slice(last+1).some(m=>m.role==='tool'&&m.isError||m.role==='assistant'&&
+     m.content.some(b=>b.type==='tool-call'&&b.name!==prefix+'qq_send_message'))&&
+   ['qq_get_prompt','qq_send_message'].every(n=>tools?.some(t=>t.name===prefix+n))){
+  // DSH may reconstruct the initial schema from the session's tool log.
+  // Use only the authorized subset for this request; keep the actual log intact.
+  original.toolHistory=undefined;
+  const names=visual?photoTools:new Set(['qq_get_prompt','qq_send_message','qq_wait_for_messages',...menus[scope]]);
+  original.tools=tools.filter(t=>t.name.startsWith(prefix)&&names.has(t.name.slice(prefix.length))||
+    scope==='search'&&/^mcp__web-search-safe__web_(search|fetch)$/.test(t.name));
+ }
+ if(original.tools?.some(t=>t.name===prefix+'qq_send_message'&&t.parameters?.type==='object')){
+  original.tools=original.tools.map(t=>{
+   if(t.name!==prefix+'qq_send_message'||t.parameters?.type!=='object'||!t.parameters.properties||
+      'finishReply' in t.parameters.properties)return t;
+   original.toolHistory=undefined;
+   return {...t,parameters:{...t.parameters,properties:{...t.parameters.properties,
+    finishReply:{type:'boolean',description:'仅当本次私聊发送就是最后一个动作时填 true。还有后续任务时省略。'}}}};
+  });
+ }
+ return original;
+}
+
+// finishReply is a local control, never a QQ argument. Keep the model record
+// intact. All original tool arguments still go through DSH validation and guards.
+// The session validator compares assistant/message and tool/call byte for byte.
+// Send the original blocks to DSH. Only its parser sees the execution projection.
+const executionArgs=new WeakMap();
+const require=createRequire(import.meta.url);
+const addon=new URL(import.meta.url).search==='?install'
+ ? '../qq-bridge/src/dafiyu-core.node' : '../stage/resources/qq-bridge/src/dafiyu-core.node';
+export function executionArguments(block){
+ return executionArgs.get(block)?.raw ?? block.arguments;
+}
+export function dispatchCalls(request,calls){
+ if(!calls.some(c=>c.name===prefix+'qq_send_message')||!request.tools?.some(t=>t.name===prefix+'qq_send_message'&&t.parameters?.properties?.finishReply))return calls;
+ return calls.map(call=>{
+  if(call.name!==prefix+'qq_send_message')return call;
+  try{
+   const args=JSON.parse(call.arguments);
+   if(typeof args?.finishReply!=='boolean')return call;
+   const finish=args.finishReply;
+   delete args.finishReply;
+   const raw=JSON.stringify(args);
+   executionArgs.set(call,{raw,finish});
+   return {...call,arguments:raw};
+  }catch{return call}
+ });
+}
+
+// A handoff is acknowledged by the bridge, never by model text. Do not
+// stop a batch with pending contexts, parallel actions, errors or new input.
+export function localObservation(calls,batch,dispatched=calls){
+ if(calls.length!==1||batch.results.length!==1||batch.additionalContexts.length)return false;
+ const [call]=calls,[entry]=batch.results;
+ if(entry.callId!==call.id||entry.result.isError!==false||
+    ![prefix+'qq_send_message',prefix+'qq_wait_for_messages'].includes(call.name))return false;
+ try{
+  const finish=dispatched[0]!==call&&executionArgs.get(call)?.finish===true;
+  return require(addon).dshObserved(call.name,finish,textOf(entry.result));
+ }catch{return false}
+}
+
+export function install(){
+ const entry=new URL('./node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js',import.meta.url);
+ const src=readFileSync(entry,'utf8');
+ if(createHash('sha256').update(src).digest('hex')!=='f09f60814d4e96a880f41b9fc3832f33c56a28f954f48810d8439ce83ad6ffa8')throw Error('未验证的内置 DSH 版本');
+ const chunk=src.slice(src.indexOf('messages: boundaryMessages,'),src.indexOf('sessionId: this.session.id,',src.indexOf('messages: boundaryMessages,')));
+ if(!chunk.includes('tools: header.tools')||!chunk.includes('toolHistory: session.toolHistory()')||chunk.length>240)throw Error('DSH request ABI');
+ const end='return result.concluded ? { kind: "completed" } : null;';
+ if(!src.includes(end)||!src.includes('calls: toolCalls,')||!src.includes('const result = await this.loopCtx.tools.execute({'))throw Error('DSH tools ABI');
+ const source='import {project as dfProject,localObservation as dfObserved,dispatchCalls as dfCalls} from '+JSON.stringify(import.meta.url)+';\n'+
+  src.replace(chunk,'toolHistory: session.toolHistory(),...dfProject(boundaryMessages,header.tools),\n')
+     .replace('const result = await this.loopCtx.tools.execute({','const dispatched=dfCalls(request,toolCalls);const result = await this.loopCtx.tools.execute({')
+     .replace(end,'return result.concluded || dfObserved(toolCalls,result,dispatched) ? { kind: "completed" } : null;');
+ const pipeline=new URL('./node_modules/@deepseek-ai/dsh-tools/lib/pipeline.js',import.meta.url);
+ const tools=readFileSync(pipeline,'utf8');
+ const parser='arguments: parseArguments(block.arguments),';
+ if(createHash('sha256').update(tools).digest('hex')!=='679072e59502fc211ac2336f5b3146a96c98636b30846ec70433db42d82a7abb'
+    || tools.split(parser).length!==2)throw Error('未验证的内置 DSH 工具管线');
+ const toolSource='import {executionArguments as dfArgs} from '+JSON.stringify(import.meta.url)+';\n'+
+  tools.replace(parser,'arguments: parseArguments(dfArgs(block)),');
+ registerHooks({load(url,ctx,next){
+  if(url===pipeline.href)return {source:toolSource,format:'module',shortCircuit:true};
+  if(url!==entry.href)return next(url,ctx);
+  return {source,format:'module',shortCircuit:true};
+ }});
+}
+if(new URL(import.meta.url).search==='?install')install();

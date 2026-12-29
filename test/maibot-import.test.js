@@ -40,7 +40,7 @@ test('preview detects MaiBot chat_history and samples rows', async () => {
   assert.equal(result.sample[0].scope, 'group:987654321');
 });
 
-test('import creates pending event candidates without touching facts or events', async () => {
+test('import archives external material without touching facts or events', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dafiyu-maibot-'));
   sourceDb(dir);
   const target = await targetDb(dir);
@@ -57,7 +57,8 @@ test('import creates pending event candidates without touching facts or events',
     assert.equal(db.prepare('SELECT COUNT(*) c FROM events').get().c, before.events);
     const row = db.prepare("SELECT kind,status,source_type,summary,scope,participants,happened_at FROM memory_candidates").get();
     assert.equal(row.kind, 'event');
-    assert.equal(row.status, 'pending');
+    assert.equal(row.status, 'rejected');
+    assert.match(db.prepare('SELECT reason FROM memory_candidates').get().reason,/^auto:external/);
     assert.equal(row.source_type, 'maibot');
     assert.match(row.summary, /运动会/);
     assert.equal(row.scope, 'group:987654321');

@@ -29,7 +29,6 @@ import {
   DEFAULT_PRICE_TABLE,
   ZERO_BUCKETS,
   addBuckets,
-  costOfBuckets,
   isPeakAt,
   normalizeUsage,
   priceUsage,
@@ -932,6 +931,21 @@ export function createTokenLedger({
   }
 
   /** 最近采样流水（实时观察用，按时间倒序）。 */
+  // Use the same de-duplicated, timestamped samples and pricing as series().
+  // A session baseline is cumulative and cannot be assigned to a calendar day.
+  function today() {
+    const end=now(), date=new Date(end);
+    const start=new Date(date.getFullYear(),date.getMonth(),date.getDate()).getTime();
+    let cost=0,tokens=0,requests=0;
+    for(const s of samples.values()){
+      if(!(s.t>=start && s.t<=end))continue;
+      tokens+=totalTokensOf(s.buckets);
+      cost+=priceUsage(s.buckets,{model:s.model,at:s.t,table:priceTable}).cost.total;
+      requests++;
+    }
+    return {tokens,cost,requests,symbol:priceTable.symbol,partial:droppedLines>0||evicted.size>0};
+  }
+
   function recent(limit = 50) {
     const n = Math.max(1, Math.min(500, Number(limit) || 50));
     const all = [...samples.values()].sort((a, b) => b.t - a.t);
@@ -1005,6 +1019,7 @@ export function createTokenLedger({
     ingestBaseline,
     ingestSnapshotRecords,
     summary,
+    today,
     conversation,
     series,
     recent,

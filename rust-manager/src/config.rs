@@ -1,7 +1,7 @@
 use super::*;
 use std::io::Write;
 
-pub const FIELDS: [&str; 12] = [
+pub const FIELDS: [&str; 14] = [
     "ownerTitle",
     "theme",
     "repoRoot",
@@ -14,6 +14,8 @@ pub const FIELDS: [&str; 12] = [
     "bridgeRecovery",
     "resourceMode",
     "residentTools",
+    "embeddedHarness",
+    "harnessAccount",
 ];
 pub fn read(path: impl AsRef<Path>) -> Result<Value> {
     let s = fs::read_to_string(path)?;
@@ -113,6 +115,24 @@ fn subset(p: &Value) -> Result<Value> {
     ensure!(out != json!({}), "没有可导入的配置");
     Ok(out)
 }
+pub fn harness_ready(repo: &Path, res: &Path, account: bool) -> Result<()> {
+    ensure!(res.join("harness/runtime.mjs").is_file()
+        && res.join("harness/node_modules/@deepseek-ai/dsh/lib/bin.js").is_file(),
+        "此安装包未包含内置 DSH");
+    if account {
+        ensure!(res.join("harness/account.mjs").is_file(),"缺少账号登录组件");
+        return Ok(());
+    }
+    let config = read(repo.join("config.json"))?;
+    let fast = &config["socialV2"]["fastPath"];
+    ensure!(fast["enabled"] == true
+        && !txt(&fast["apiKey"]).trim().is_empty()
+        && matches!(txt(&fast["baseUrl"]).trim_end_matches('/'),
+              "https://api.deepseek.com" | "https://api.deepseek.com/v1"),
+        "内置 DSH 需要已启用的 DeepSeek 官方快通道和 API Key");
+    Ok(())
+}
+
 pub fn update(home: &Path, p: &Value) -> Result<Value> {
     let file = home.join("config/config.json");
     let mut data = if file.exists() {
@@ -146,6 +166,8 @@ pub fn update(home: &Path, p: &Value) -> Result<Value> {
     if baseline["repoRoot"] != data["repoRoot"] && data["repoRoot"].is_string() {
         data.as_object_mut().unwrap().remove("migrationOrigin");
         data["residentTools"] = json!(false);
+        data["embeddedHarness"] = json!(false);
+        data["harnessAccount"] = json!(false);
     }
     if let Some(b) = p["onboardingDismissed"].as_bool() {
         data["onboardingDismissed"] = json!(b);
@@ -256,12 +278,13 @@ pub fn social(repo: &Path, ch: &str, p: &Value) -> Result<Value> {
         }
         json!({"autoApprove":f["autoApprove"]==true,"maxPerDay":f["autoApproveMaxPerDay"].as_i64().unwrap_or(5).max(1)})
     } else if ch.starts_with("memory:") {
+        ensure!(ch == "memory:auto-review-get", "记忆自动整理设置只读");
         ensure!(
             v["memory"].is_null() || v["memory"].is_object(),
             "记忆配置无效"
         );
-        let item = if write { p } else { &v["memory"]["autoReview"] };
-        let mut kinds: Vec<_> = item["kinds"]
+        let item = &v["memory"]["autoReview"];
+        let kinds: Vec<_> = item["kinds"]
             .as_array()
             .map(|a| {
                 a.iter()
@@ -270,14 +293,7 @@ pub fn social(repo: &Path, ch: &str, p: &Value) -> Result<Value> {
                     .collect()
             })
             .unwrap_or(vec!["fact", "event"]);
-        if write && kinds.is_empty() {
-            kinds.push("fact");
-        }
-        let result = json!({"enabled":item["enabled"]==true,"minConfidence":item["minConfidence"].as_f64().unwrap_or(0.55).clamp(0.05,1.0),"maxPerDay":item["maxPerDay"].as_i64().unwrap_or(0).max(0),"kinds":kinds});
-        if write {
-            v["memory"]["autoReview"] = result.clone();
-        }
-        result
+        json!({"enabled":item["enabled"]==true,"minConfidence":item["minConfidence"].as_f64().unwrap_or(0.55).clamp(0.05,1.0),"maxPerDay":item["maxPerDay"].as_i64().unwrap_or(0).max(0),"kinds":kinds})
     } else if ch == "diary:set-enabled" {
         for k in ["tools", "diary"] {
             ensure!(v[k].is_null() || v[k].is_object(), "日记设置格式异常");

@@ -7,10 +7,6 @@ const { decideRecovery } = require('./recovery-policy');
 const { createLease } = require('./recovery-lease');
 const { canManagerRecover, ownerOf } = require('./recovery-ownership');
 
-function readJson(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
-}
-
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;

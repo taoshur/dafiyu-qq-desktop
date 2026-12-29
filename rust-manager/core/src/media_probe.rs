@@ -64,3 +64,37 @@ pub fn image_dimensions(data: Buffer) -> V {
         _ => V::Null,
     }
 }
+
+// One batch per prompt. Only retain digests and labels, never Node buffers.
+#[napi]
+pub struct VisionBatch {
+    remaining: usize,
+    seen: HashMap<[u8; 32], String>,
+}
+
+#[napi]
+impl VisionBatch {
+    #[napi(constructor)]
+    pub fn new(limit: u32) -> Self {
+        Self {
+            remaining: limit as usize,
+            seen: HashMap::new(),
+        }
+    }
+
+    #[napi]
+    pub fn inspect(&mut self, data: Buffer, label: String) -> V {
+        use sha2::{Digest, Sha256};
+        let digest: [u8; 32] = Sha256::digest(&data[..]).into();
+        if let Some(first) = self.seen.get(&digest) {
+            return json!({"duplicate":first});
+        }
+        if data.len() > self.remaining {
+            return json!({"overflow":true});
+        }
+        self.remaining -= data.len();
+        self.seen.insert(digest, label);
+        let long = size(&data).is_some_and(|(w, h)| w > 0 && h / 2 >= w);
+        json!({"long":long})
+    }
+}

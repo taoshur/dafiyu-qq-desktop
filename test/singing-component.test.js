@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createBridgeUpdater } = require('../src/main/component-update');
 const { createBackup } = require('../src/main/backup');
 const { getSingingStatus, getPreviewPath, createSingingLibrary } = require('../src/main/singing');
 const { qqReadiness } = require('../src/main/bridge-readiness');
@@ -31,66 +30,6 @@ function project(t, singing = true) {
   return { repo, install };
 }
 
-function stage(staging, fixedSinging) {
-  write(staging, 'package.json', JSON.stringify({
-    name: 'qq-bridge', version: '1.0.1', dafiyuCapabilities: { fixedSinging: Number(fixedSinging) }
-  }));
-  write(staging, 'src/bridge.js', 'new entry');
-  write(staging, 'src/update-extra.js', 'new file');
-  write(staging, 'audio/song.mp3', 'must not overwrite audio');
-  if (fixedSinging) {
-    for (const file of ['dafiyu-cover.js', 'music-source.js', 'send-cover-file.js']) {
-      write(staging, 'src/' + file, 'singing');
-    }
-  }
-  return staging;
-}
-
-const checkRelease = async () => ({ available: true, currentVersion: '1.0.0', latestVersion: '1.0.1' });
-
-test('download failure and missing singing support never enter bridge maintenance', async (t) => {
-  const { repo } = project(t);
-  const maintenance = () => assert.fail('bridge must not stop');
-  const failure = createBridgeUpdater({ checkRelease, stageRelease: async () => { throw new Error('download failure'); } });
-  await assert.rejects(failure(repo, { maintenance }), /download failure/);
-  const incompatible = createBridgeUpdater({ checkRelease, stageRelease: async (_, dir) => stage(dir, false) });
-  await assert.rejects(incompatible(repo, { maintenance }), /缺少兼容/);
-  assert.equal(fs.readFileSync(path.join(repo, 'src/bridge.js'), 'utf8'), 'old entry');
-});
-
-test('failed runtime verification restores old code, deletes newly added files and restarts once', async (t) => {
-  const { repo } = project(t);
-  const audio = write(repo, 'audio/song.mp3', 'original audio');
-  const calls = [];
-  const update = createBridgeUpdater({
-    checkRelease,
-    stageRelease: async (_, dir) => stage(dir, true),
-    readStatus: async (_, port) => {
-      assert.equal(port, 43100);
-      return { bridgeVersion: '1.0.1', fixedSingingProtocol: 0 };
-    }
-  });
-  await assert.rejects(update(repo, {
-    maintenance: (_, apply) => apply({
-      wasRunning: true,
-      start: () => calls.push(fs.readFileSync(path.join(repo, 'src/bridge.js'), 'utf8')),
-      stopReplacement: () => calls.push('stop replacement')
-    })
-  }), /已恢复更新前状态/);
-  assert.deepEqual(calls, ['new entry', 'stop replacement', 'old entry']);
-  assert.equal(fs.existsSync(path.join(repo, 'src/update-extra.js')), false);
-  assert.equal(fs.readFileSync(audio, 'utf8'), 'original audio');
-});
-
-test('a stopped bridge stays stopped after a compatible update', async (t) => {
-  const { repo } = project(t);
-  const update = createBridgeUpdater({ checkRelease, stageRelease: async (_, dir) => stage(dir, true) });
-  const result = await update(repo, { maintenance: (_, apply) => apply({ wasRunning: false }) });
-  assert.equal(result.restarted, false);
-  assert.equal(fs.readFileSync(path.join(repo, 'src/bridge.js'), 'utf8'), 'new entry');
-  assert.equal(fs.readFileSync(path.join(result.backup, 'src/bridge.js'), 'utf8'), 'old entry');
-});
-
 test('singing backup saves the reference and index while preview opens only a recognized asset', (t) => {
   const { repo, install } = project(t);
   const reference = write(install, 'voice.wav', 'reference');
@@ -100,7 +39,9 @@ test('singing backup saves the reference and index while preview opens only a re
   write(repo, 'state/singing-last.json', JSON.stringify({ at: 123, stage: 'render', ok: false }));
   const snapshot = getSingingStatus(repo, null, { state: 'unknown' });
   assert.equal(snapshot.libraryCount, 1);
-  assert.equal(snapshot.failure, '固定音色转换失败');
+  assert.equal(snapshot.failure, '');
+  write(repo, 'state/singing-last.json', JSON.stringify({ at: Date.now(), stage: 'render', ok: false }));
+  assert.equal(getSingingStatus(repo, null, {state:'unknown'}).failure, '固定音色转换失败');
   assert.equal(getPreviewPath(repo, 'cover'), cover);
   assert.equal(getPreviewPath(repo, 'reference'), reference);
   assert.equal(getPreviewPath(repo, '../config.json'), null);
@@ -140,7 +81,7 @@ test('singing library runs the configured engine, restricts selections, and save
     export async function makeDafiyuCover(root, source, settings, _limits, action) {
       if (settings.engine !== 'rvc-v4' || settings.pitchByTitle[action.title]) throw Error('wrong settings');
       if (!fs.existsSync(source)) throw Error('wrong source');
-      const folder = action.privateSource ? 'state/owner-songs/covers' : 'audio';
+      const folder = action.library === 'friend' ? 'state/friend-songs/covers' : action.privateSource ? 'state/owner-songs/covers' : 'audio';
       const name = 'sing-dafiyu-01234567890123456789.mp3';
       const file = path.join(root, folder, name);
       const cached = fs.existsSync(file);
@@ -154,13 +95,17 @@ test('singing library runs the configured engine, restricts selections, and save
   `);
   write(repo, 'audio/公开歌.mp3', 'shared');
   write(repo, 'audio/qwen-测试语音.mp3', 'speech');
+  write(repo, 'state/friend-songs/好友歌 - 歌手.mp3', 'friend');
+  write(repo, 'state/friend-songs/covers/sing-dafiyu-01234567890123456789.mp3',Buffer.alloc(2048));
   write(repo, 'state/owner-songs/私聊歌 - 歌手.m4a', 'source');
   let safeMode = false;
   const library = createSingingLibrary({ getSettings: () => ({ repoRoot: repo, safeMode }) });
   const view = await library.list();
   assert.deepEqual(view.missing, []);
   assert.deepEqual(view.songs.map(({ title, library, cover }) => [title, library, cover]),
-    [['公开歌', 'shared', false], ['私聊歌', 'private', false]]);
+    [['公开歌', 'shared', false], ['私聊歌', 'private', false], ['好友歌','friend',true]]);
+  assert.deepEqual(view.libraries.map(x=>[x.total,x.cached]),[[1,0],[1,0],[1,1]]);
+  assert.equal(await library.playback(view.songs[2].id,'cover'),path.join(repo,'state/friend-songs/covers/sing-dafiyu-01234567890123456789.mp3'));
   assert.throws(() => library.start('private:../config.json'), /找不到/);
   const id = view.songs[1].id;
   assert.equal(library.start(id).status, 'running');

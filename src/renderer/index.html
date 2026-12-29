@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>大肥鱼 · 桌面控制台</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="agent.css" />
 </head>
 <body>
   <div class="app">
@@ -25,9 +26,17 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5 12 5l8 7.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1z"/></svg>
           <span>总览</span>
         </button>
-        <button class="nav-item" data-page="services" data-guide-target="services-nav" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="2"/></svg>
-          <span>服务</span>
+        <button class="nav-item" data-page="chat" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9l-6 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2z M8 9h8M8 13h5"/></svg>
+          <span>对话</span>
+        </button>
+        <button class="nav-item" data-page="agent" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM12 7V3m-2 0h4M8 12v2m8-2v2m-6 3h4"/></svg>
+          <span>智能体</span>
+        </button>
+        <button class="nav-item" data-page="persona" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M4 21v-2a6 6 0 0 1 6-5h4a6 6 0 0 1 6 5v2"/></svg>
+          <span>人格</span>
         </button>
         <button class="nav-item" data-page="memory" data-guide-target="memory-nav" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4a3 3 0 0 0-3 3v1a3 3 0 0 0-2 2.8v2.4A3 3 0 0 0 6 16v1a3 3 0 0 0 3 3h1V4z"/><path d="M15 4a3 3 0 0 1 3 3v1a3 3 0 0 1 2 2.8v2.4A3 3 0 0 1 18 16v1a3 3 0 0 1-3 3h-1V4z"/><path d="M9 9h6M9 15h6"/></svg>
@@ -35,11 +44,11 @@
         </button>
         <button class="nav-item" data-page="singing" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6"/></svg>
-          <span>翻唱</span>
+          <span>能力</span><span class="nav-badge" id="nav-bili-badge" aria-label="B站未读活动"></span>
         </button>
-        <button class="nav-item" data-page="douyin" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l9-3v12"/><circle cx="6" cy="18" r="3"/><circle cx="15" cy="15" r="3"/></svg>
-          <span>活动</span><span class="nav-badge" id="nav-bili-badge" aria-label="B站未读活动"></span>
+        <button class="nav-item" data-page="performance" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+          <span>监控</span>
         </button>
         <button class="nav-item" data-page="config" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg>
@@ -68,18 +77,31 @@
       </header>
 
       <nav class="section-nav" id="section-nav" aria-label="分区导航" hidden>
-        <div class="section-links" data-nav-section="services" hidden>
-          <button class="section-link" data-open-page="services" type="button">服务控制</button>
-          <button class="section-link" data-open-page="performance" type="button">性能监控</button>
-          <button class="section-link" data-open-page="embed" type="button">服务网页</button>
+        <div class="section-links" data-nav-section="chat" hidden>
+          <button class="section-link" data-open-page="chat" type="button">模型与回复</button>
+          <button class="section-link" data-open-page="friends" type="button">好友申请</button>
+          <button class="section-link" data-open-page="behavior" type="button">聊天行为</button>
+          <button class="section-link" data-open-page="access" type="button">访问与白名单</button>
+          <button class="section-link" data-open-page="sessions" type="button">会话与审批</button>
+        </div>
+        <div class="section-links" data-nav-section="persona" hidden>
+          <button class="section-link" data-open-page="persona" type="button">人格与角色</button>
+          <button class="section-link" data-open-page="slang" type="button">黑话词库</button>
+        </div>
+        <div class="section-links" data-nav-section="performance" hidden>
+          <button class="section-link" data-open-page="performance" type="button">性能</button>
+          <button class="section-link" data-open-page="usage" type="button">用量与费用</button>
           <button class="section-link" data-open-page="logs" type="button">运行日志</button>
+          <button class="section-link" data-open-page="services" type="button">组件管理</button>
           <button class="section-link" data-open-page="env" type="button">环境检查</button>
         </div>
         <div class="section-links" data-nav-section="memory" hidden>
           <button class="section-link" data-open-page="memory" type="button">长期记忆</button>
           <button class="section-link" data-open-page="diary" type="button">日记</button>
         </div>
-        <div class="section-links" data-nav-section="douyin" hidden>
+        <div class="section-links" data-nav-section="singing" hidden>
+          <button class="section-link" data-open-page="singing" type="button">点歌与翻唱</button>
+          <button class="section-link" data-open-page="tools" type="button">绘画与点歌指令</button>
           <button class="section-link" data-open-page="douyin" type="button">抖音</button>
           <button class="section-link" data-open-page="bilibili" type="button">B站活动</button>
         </div>
@@ -90,6 +112,8 @@
           <button class="section-link" data-open-page="startup" type="button">启动与恢复</button>
           <button class="section-link" data-open-page="backups" type="button">数据备份</button>
           <button class="section-link" data-open-page="about" type="button">关于</button>
+          <button class="section-link" data-open-page="storage" type="button">存储</button>
+          <button class="section-link" data-open-page="embed" type="button">高级控制台</button>
         </div>
       </nav>
 
@@ -111,10 +135,13 @@
   <script src="pages/environment.js"></script>
   <script src="pages/embed.js"></script>
   <script src="pages/performance.js"></script>
+  <script src="pages/storage.js"></script>
   <script src="pages/services.js"></script>
   <script src="pages/startup.js"></script>
   <script src="pages/logs.js"></script>
   <script src="pages/env.js"></script>
+  <script src="pages/chat.js"></script>
+  <script src="pages/agent.js"></script>
   <script src="pages/config.js"></script>
   <script src="pages/memory.js"></script>
   <script src="pages/bilibili.js"></script>

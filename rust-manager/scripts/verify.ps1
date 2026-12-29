@@ -17,6 +17,7 @@ function Invoke-TestProcess([string]$File,[string]$Parameters,[int]$Seconds) {
 if ($PreviousInstaller) {
   $prev=(Resolve-Path -LiteralPath $PreviousInstaller).Path
   $baseline=switch ((Get-FileHash -LiteralPath $prev).Hash) {
+    'C62908EAB1F3E14229879E5784BDDE8DB906AC639D81B9EE01EBFA1A9FE5C2FF' { '4.9.0-standard' }
     'BE9BDBFD267509BADEA99D214EBBC3FECC2EB4248A295B854FAE19884FBCC266' { '2.1.0-standard' } # GitHub v2.1.0
     '0BE1C83FF6A0E01FFEB4DA4DBD0FD0562DF71FB7FDD50BBBED1B0E219AA3169B' { '2.1' }
     '6784C0FA5DBB3EA76822800F6BCA4D1AB9DF9981FBF907B46CD6546E09D5F8FE' { '2.3' }
@@ -29,7 +30,7 @@ if ($PreviousInstaller) {
   }
   $null=Invoke-TestProcess $prev "/S /ISOLATED /D=$target" 180
   if (!(Test-Path "$target\isolated.install") -or (($baseline -eq "2.1") -eq (Test-Path "$target\resources\offline"))) {throw 'Baseline failed'}
-  if ($baseline -in @('2.1.0-standard','4.6.0-standard','4.8.0-standard') -and !(Test-Path "$target\resources\offline\dsh-setup.cjs")) {throw 'Missing standard bootstrapper'}
+  if ($baseline -in @('2.1.0-standard','4.6.0-standard','4.8.0-standard','4.9.0-standard') -and !(Test-Path "$target\resources\offline\dsh-setup.cjs")) {throw 'Missing standard bootstrapper'}
   Set-Content "$target\user-owned-test.txt" 'Keep me'
   "Installed $baseline baseline"
 }
@@ -58,19 +59,37 @@ if (Test-Path "$target\resources\python\python.exe") {
   if ($LASTEXITCODE) { throw 'Offline test failed' }
 }
 $qa=Invoke-TestProcess $exe '--self-test' 120
+function Remove-CompletedFixture([string]$Folder,[string]$Evidence){
+  $item=Get-Item -LiteralPath $Folder
+  $tmp=(Resolve-Path -LiteralPath $env:TEMP).ProviderPath
+  if ($item.Name -notmatch '^df-rust-qa-\d+-\d+$' -or !$item.PSIsContainer -or
+      $item.Parent.FullName -ne $tmp -or $item.LinkType -or $item.Parent.LinkType -or
+      (Resolve-Path -LiteralPath $Folder).ProviderPath -ne $item.FullName -or
+      !(Test-Path -LiteralPath (Join-Path $item.FullName $Evidence) -PathType Leaf) -or
+      !(Test-Path -LiteralPath (Join-Path $item.FullName 'test-bridge') -PathType Container)) {
+      throw 'Invalid QA fixture'
+  }
+  # Keep incomplete or locked fixtures for diagnosis. Never sweep other runs.
+  Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Continue
+}
 $fixture=Get-ChildItem $env:TEMP -Directory -Filter "df-rust-qa-$qa-*" | Sort-Object CreationTime -Descending | Select-Object -First 1
 $data=Get-Content -LiteralPath "$($fixture.FullName)\report.json" -Raw | ConvertFrom-Json
-if (!$data.ok -or $data.channels -ne 101 -or !$data.service.stop -or !$data.service.unifiedOwned -or !$data.service.hostOwned -or $data.taskErrors.Count -gt 0) {throw 'Service or data tests failed'}
+if (!$data.ok -or $data.channels -ne @(Get-Content -LiteralPath (Join-Path $root 'channels.tmp')).Count -or !$data.service.stop -or !$data.service.unifiedOwned -or !$data.service.hostOwned -or $data.taskErrors.Count -gt 0) {throw 'Service or data tests failed'}
 $data.PSObject.Properties.Remove('fixture')
 $data | ConvertTo-Json -Depth 10 | Set-Content "$report\backend.json"
+Remove-CompletedFixture $fixture.FullName 'report.json'
 $bench=python scripts/bench.py $exe
 if ($LASTEXITCODE -ne 0) { throw 'WebView2 benchmark failed' }
 $stats=$bench|ConvertFrom-Json
-if ($stats.pages -ne 17 -or !(Test-Path -LiteralPath "$($stats.folder)\embed-ok.log")) {throw 'Embedded view authentication failed'}
-$wiz=(Get-Content -LiteralPath "$($stats.folder)\rendered.json" -Raw | ConvertFrom-Json).detail.migration
+if ($stats.pages -ne 29 -or !(Test-Path -LiteralPath "$($stats.folder)\embed-ok.log")) {throw 'Embedded view authentication failed'}
+$detail=(Get-Content -LiteralPath "$($stats.folder)\rendered.json" -Raw -Encoding utf8 | ConvertFrom-Json).detail
+$expected='services performance storage startup env diary memory logs bilibili config chat agent friends tools backups setup singing overview environment douyin about login persona slang behavior sessions access usage embed' -split ' '
+if (Compare-Object $expected @($detail.pages | ForEach-Object page)) {throw 'Missing or duplicate tested pages'}
+$wiz=$detail.migration
 if (!$wiz){throw 'Wizard smoke test missing'}
 $wiz
 Copy-Item -LiteralPath "$($stats.folder)\rendered.json" -Destination "$report\pages.json"
+Remove-CompletedFixture $stats.folder 'rendered.json'
 $stats.PSObject.Properties.Remove('folder')
 $stats | ConvertTo-Json -Depth 10 | Set-Content "$report\rust.json"
 $stats|ConvertTo-Json -Depth 10

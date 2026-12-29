@@ -11,7 +11,7 @@ const { createPaths } = require('../src/main/paths');
 
 const REPO_ROOT = process.env.DAFIYU_REPO_ROOT || path.resolve(__dirname, '..', 'vendor', 'qq-bridge');
 const skip = fs.existsSync(path.join(REPO_ROOT, 'src', 'memory', 'db.js')) ? false : '需要 qq-bridge 源码（设置 DAFIYU_REPO_ROOT）';
-const { memoryStatus, listMemory, getCandidate, initTestDb, reviewCandidate } = require('../src/main/memory');
+const { memoryStatus, listMemory, getCandidate, initTestDb } = require('../src/main/memory');
 const memoryRepository = require('../src/main/domain/memory/repository');
 
 function setup() {
@@ -82,6 +82,16 @@ test('后台并发读取遇到短暂数据库锁仍保留事件时间和精度',
     writer.close();
   }
 });
+
+// Exercise the bridge extractor directly, without exposing a desktop write command.
+async function reviewCandidate({settings, paths, id, action, reason}) {
+  const {pathToFileURL} = require('node:url');
+  const {applyCandidate, decideCandidate} = await import(pathToFileURL(path.join(settings.repoRoot,'src/memory/extractor.js')).href);
+  const db = new DatabaseSync(paths.memoryTestDb);
+  try {
+    return action === 'apply' ? await applyCandidate(db,id,{reason}) : await decideCandidate(db,id,'reject',reason);
+  } finally { db.close(); }
+}
 
 test('测试库审核：apply 写入 event，reject 只改状态', { skip }, async () => {
   const env = setup();

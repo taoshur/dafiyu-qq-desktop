@@ -1,5 +1,5 @@
 Unicode true
-!define DAFIYU_VERSION "4.9.0"
+!define DAFIYU_VERSION "4.13.0"
 !include MUI2.nsh
 !include FileFunc.nsh
 !include LogicLib.nsh
@@ -10,7 +10,9 @@ AllowSkipFiles off
 SetCompressor zlib
 Name "大肥鱼管理器 ${DAFIYU_VERSION} · Rust 完整版"
 !else ifdef STANDARD
-SetCompressor zlib
+; Per-file compression keeps extraction seekable and limits dictionary memory.
+SetCompressor lzma
+SetCompressorDictSize 16
 Name "大肥鱼管理器 ${DAFIYU_VERSION} · Rust 标准完整版"
 !else
 SetCompressor /SOLID lzma
@@ -37,7 +39,12 @@ Var LegacyNote
 !ifdef FULL
 !define MUI_WELCOMEPAGE_TEXT "本程序为当前用户安装 Windows x64 完整版，保留已有配置。$\r$\n$\r$\n重新安装前请先停止使用内置 Node 的桥接服务，再从托盘退出 Rust 管理器。$\r$\n$\r$\n系统缺少 WebView2 时将调用内置安装程序。首次部署请在管理器中确认许可并安装 SnowLuma 和 QQ Bridge。完成页可选装 DeepSeek Harness。"
 !else ifdef STANDARD
-!define MUI_WELCOMEPAGE_TEXT "欢迎安装大肥鱼管理器 ${DAFIYU_VERSION} Rust 标准完整版。$\r$\n$\r$\n已内置 SnowLuma 2.4.0、QQ Bridge、Node 和 Python。缺少 WebView2 或 DeepSeek Harness 时会提示联网安装。$\r$\n$\r$\n安装前请从托盘退出新旧管理器。覆盖安装前请停止桥接。1.x 用户请另选管理器目录。首次启动会自动复制并校验符合条件的旧项目配置、会话和记忆库，保留原项目。"
+!ifdef HARNESS
+!define DSH_NOTE "内含可选的 QQ 专用 DSH，默认关闭。启用需配置官方 API Key，按调用计费。缺少 WebView2 时会提示联网安装。"
+!else
+!define DSH_NOTE "缺少 WebView2 或 DeepSeek Harness 时会提示联网安装。"
+!endif
+!define MUI_WELCOMEPAGE_TEXT "欢迎安装大肥鱼管理器 ${DAFIYU_VERSION} Rust 标准完整版。$\r$\n$\r$\n已内置 SnowLuma 2.4.0、QQ Bridge、Node 和 Python。${DSH_NOTE}$\r$\n$\r$\n安装前请从托盘退出新旧管理器。覆盖安装前请停止桥接。1.x 用户请另选管理器目录。首次启动会自动复制并校验符合条件的旧项目配置、会话和记忆库，保留原项目。"
 !else
 !define MUI_WELCOMEPAGE_TEXT "本程序为当前用户安装 Rust 版大肥鱼管理器，保留已有配置。$\r$\n$\r$\n安装前请退出已运行的 Rust 管理器。请先从托盘退出旧版。$\r$\n$\r$\n需 Windows x64 和 Microsoft Edge WebView2。已有抖音登录需要在新版重新扫码。"
 !endif
@@ -185,6 +192,7 @@ webReady:
   IfErrors registrationFailed
   InitPluginsDir
   File "/oname=$PLUGINSDIR\retire-bridge-files.cjs" "scripts\retire-bridge-files.cjs"
+  File "/oname=$PLUGINSDIR\retired-4.9.json" "scripts\retired-4.9.json"
   nsExec::ExecToLog '"$INSTDIR\resources\SnowLuma\node.exe" "$PLUGINSDIR\retire-bridge-files.cjs" "$INSTDIR"'
   Pop $0
   StrCmp $0 0 +2
@@ -222,10 +230,13 @@ oldMcpDone:
   IfFileExists "$INSTDIR\resources\dafiyu-chat.exe" 0 registrationFailed
   IfFileExists "$INSTDIR\resources\memory-once.mjs" 0 registrationFailed
   IfFileExists "$INSTDIR\resources\resident.mjs" 0 registrationFailed
+  IfFileExists "$INSTDIR\resources\songbook.mjs" 0 registrationFailed
   IfFileExists "$INSTDIR\resources\full-engine.mjs" 0 registrationFailed
   IfFileExists "$INSTDIR\resources\qq-bridge\src\dafiyu-core.node" 0 registrationFailed
   IfFileExists "$INSTDIR\resources\qq-bridge\node_modules\@snowluma\sdk\package.json" 0 registrationFailed
   IfFileExists "$INSTDIR\resources\compat\worker.cjs" 0 registrationFailed
+  IfFileExists "$INSTDIR\resources\compat\src\main\render-slot.js" 0 registrationFailed
+  IfFileExists "$INSTDIR\resources\compat\src\main\cover-cache.js" 0 registrationFailed
   IfFileExists "$INSTDIR\resources\SnowLuma\node.exe" 0 registrationFailed
   Call RetireLegacy
   Goto done

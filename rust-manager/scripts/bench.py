@@ -7,6 +7,7 @@ def run(exe,mode):
     proc=subprocess.Popen(cmd,cwd=root,creationflags=subprocess.CREATE_NO_WINDOW,env={k:v for k,v in os.environ.items() if k!='ELECTRON_RUN_AS_NODE'})
     ps=psutil.Process(proc.pid)
     samples=[]
+    webviews=set()
     tmp=pathlib.Path(tempfile.gettempdir())
     folder=None
     while proc.poll() is None and time.perf_counter()-start<65:
@@ -16,6 +17,8 @@ def run(exe,mode):
             rows=[]
             for item in processes:
                 try:
+                    if item.name().lower()=='msedgewebview2.exe':
+                        webviews.add(item)
                     m=item.memory_info()
                     rows.append((item.name(),m.private,m.rss,sum(item.cpu_times()[:2])))
                 except psutil.Error: pass
@@ -23,6 +26,10 @@ def run(exe,mode):
         except psutil.Error:break
         time.sleep(.20)
     assert proc.wait(timeout=5)==0 and folder,(proc.returncode,folder)
+    # WebView2 may flush its profile after the parent exits. Only wait for
+    # descendants of this benchmark, never terminate a browser or the live app.
+    if webviews:
+        psutil.wait_procs(list(webviews),timeout=5)
     def load(name):
         return json.loads((folder/(name+'.json')).read_text(encoding='utf8'))
     (folder/'samples.json').write_text(json.dumps(samples))

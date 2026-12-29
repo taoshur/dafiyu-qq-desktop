@@ -11,7 +11,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { addFact, addEvent, resolveQqByName } from './db.js';
 import { ensureLifecycleSchema } from './lifecycle.js';
 import { classifyCandidate, recordOpsEvent } from './quality.js';

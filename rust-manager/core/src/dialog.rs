@@ -1,4 +1,6 @@
-//! Side-effect-free context selection shared by resident and adapter private replies.
+//! Shared context selection for resident and adapter private replies.
+#[path = "diary_context.rs"]
+mod diary_context;
 use crate::memory::safe_integer;
 use serde_json::{json, Value as V};
 use std::collections::HashSet;
@@ -24,6 +26,34 @@ fn cap(v: &V, default: usize) -> usize {
 fn has(t: &str, words: &[&str]) -> bool {
     words.iter().any(|w| t.contains(w))
 }
+// Preserve the meaning of each line: never send a truncated negation or date.
+pub fn fit_memory(text: &str, mut remaining: usize) -> String {
+    let mut lines = Vec::new();
+    let mut heading = None;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if line.starts_with('【') && line.ends_with('】') {
+            heading = Some(line);
+            continue;
+        }
+        let cost = line.encode_utf16().count()
+            + usize::from(!lines.is_empty())
+            + heading.map_or(0, |s: &str| s.encode_utf16().count() + 1);
+        if cost > remaining {
+            continue;
+        }
+        remaining -= cost;
+        if let Some(title) = heading.take() {
+            lines.push(title)
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
+pub fn noise(t: &str) -> bool {
+    let t = t.trim_matches(|c: char| c.is_whitespace() || "。！？!~～，,.?".contains(c));
+    t.chars().count() >= 2 && (t.chars().all(|c| c == '哈') || t.chars().all(|c| c == '嘻'))
+}
 pub fn small(t: &str) -> bool {
     let t = t.trim_matches(|c: char| c.is_whitespace() || "。！？!~～，,.?".contains(c));
     matches!(
@@ -41,7 +71,8 @@ pub fn small(t: &str) -> bool {
             | "嘻嘻"
             | "拜拜"
             | "再见"
-    ) || (!t.is_empty() && t.chars().all(|c| c == '哈'))
+    ) || t == "哈"
+        || noise(t)
 }
 pub fn related_query(text: &str) -> String {
     let mut out = text.to_owned();
@@ -51,8 +82,14 @@ pub fn related_query(text: &str) -> String {
         &["讨厌", "不喜欢", "反感"],
         &["忌口", "过敏", "不能吃"],
         &["约好", "约定", "答应", "承诺"],
-        &["考试", "期末", "备考"],
+        &["考试", "期末", "备考", "考完", "考得"],
+        &["答辩", "上台讲", "上去讲", "答完辩", "汇报"],
+        &["作业", "实验报告", "交报告", "交作业"],
+        &["聚餐", "约饭", "饭局"],
+        &["面试", "复试", "面完"],
+        &["旅行", "旅游", "出行"],
         &["计划", "打算", "安排"],
+        &["办卡", "银行卡", "借记卡", "订阅", "续费", "年费"],
         &["宠物", "猫咪", "小狗"],
         &["工作", "上班", "职业"],
     ] {
@@ -75,6 +112,28 @@ pub enum Kind {
     Recall,
     Emotion,
 }
+fn follows_turn(text: &str) -> bool {
+    text.starts_with("发了QQ表情（")
+        || (text.chars().count() <= 24
+            && (has(
+                text,
+                &[
+                    "我用",
+                    "自己用",
+                    "我刚说",
+                    "改主意",
+                    "说错了",
+                    "我说的是",
+                    "不是这个",
+                    "前者",
+                    "后者",
+                    "或者",
+                    "二选一",
+                ],
+            ) || text.starts_with("不是")
+                || text.starts_with("就选")))
+}
+
 pub fn classify(text: &str) -> Kind {
     if small(text) {
         Kind::Greeting
@@ -94,6 +153,9 @@ pub fn classify(text: &str) -> Kind {
             "睡不着",
             "崩溃",
             "陪陪我",
+            "没考好",
+            "好失落",
+            "好累",
         ],
     ) {
         Kind::Emotion
@@ -117,6 +179,8 @@ pub fn classify(text: &str) -> Kind {
             "我们约好",
             "前几天",
             "还欠",
+            "你答应",
+            "你说过",
         ],
     ) {
         Kind::Recall
@@ -133,6 +197,11 @@ pub fn classify(text: &str) -> Kind {
             "后来",
             "回来了",
             "结果出来",
+            "上去讲",
+            "上台讲",
+            "答完辩",
+            "面完了",
+            "考完了",
             "怎么样了",
             "说到哪",
             "前面",
@@ -142,7 +211,8 @@ pub fn classify(text: &str) -> Kind {
             "再说说",
             "第二个",
         ],
-    ) || text.chars().count() > 72
+    ) || follows_turn(text)
+        || text.chars().count() > 72
     {
         Kind::Follow
     } else {
@@ -202,9 +272,11 @@ fn select(items: &[V], seq: u64, limit: usize, budget: usize) -> String {
 }
 
 // Only explicitly marked optional sections are conditional. Always retain unmarked persona rules.
+#[path = "persona.rs"]
+pub mod persona;
 fn role(card: &str, text: &str, owner: bool, limit: usize) -> String {
     if !card.contains("<!--qq-if:") {
-        return trim(card, limit);
+        return persona::select(card, text, owner, false, limit, "");
     }
     let mut out = String::new();
     let mut rest = card;
@@ -250,84 +322,40 @@ fn cancelled(t: &str) -> bool {
     )
 }
 // Select only typed, expiring notes belonging to this conversation. Never import other contacts' profiles.
-fn working(st: &V, now: i64, seq: u64, me: &str, key: &str, kind: Kind, history: &str) -> String {
-    let mut lines = Vec::new();
-    let work = &st["dialogWork"];
+#[path = "continuity.rs"]
+mod continuity;
+#[path = "exchange.rs"]
+pub(crate) mod exchange;
+#[path = "topics.rs"]
+mod topics;
 
-    let newer = st["recentMessages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|m| m["isSelf"] != true && eligible(m, seq));
-    let superseded = newer
-        .clone()
-        .any(|m| sequence(&m["seq"]) > sequence(&work["seq"]) && cancelled(line(m)));
-    let recalled = st["recentMessages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|m| m["recalled"] == true && sequence(&m["seq"]) <= sequence(&work["seq"]));
-    if !recalled
-        && work["account"] == me
-        && !me.is_empty()
-        && work["key"] == key
-        && now > 0
-        && safe_integer(&work["until"]).is_some_and(|t| t > now && t - now <= 86400000)
-        && sequence(&work["seq"]).is_some_and(|q| q < seq)
-    {
-        for (k, title) in [
-            ("topic", "话题"),
-            ("follow", "待跟进"),
-            ("mood", "当时的情绪"),
-        ] {
-            let value = s(&work[k]).trim();
-            if k == "follow" && superseded
-                || value.is_empty()
-                || history.contains(value)
-                || k == "mood" && kind != Kind::Emotion
-            {
-                continue;
-            }
-            lines.push(format!("{title}：{}", trim(value, 80)))
-        }
-    }
-    if matches!(kind, Kind::Recall | Kind::Follow | Kind::Emotion) {
-        for m in newer.rev() {
-            let t = line(m).trim();
-            if cancelled(t) {
-                break;
-            }
-            if t.is_empty()
-                || !safe_integer(&m["time"])
-                    .is_some_and(|at| (0..=86400000).contains(&(now.saturating_sub(at))))
-            {
-                continue;
-            }
-
-            if has(
-                t,
-                &[
-                    "明天",
-                    "后天",
-                    "等会",
-                    "待会",
-                    "约好",
-                    "打算",
-                    "记得提醒",
-                    "答应",
-                    "一会儿",
-                    "稍后",
-                ],
-            ) {
-                if history.contains(t) {
-                    break;
-                }
-                lines.push(format!("此前对方提过（是否完成未知）：{}", trim(t, 84)));
-                break;
-            }
-        }
-    }
-    lines.join("\n")
+// Only close a specific existing plan from a literal first-person completion.
+pub(crate) fn closes_plan(plan: &str, text: &str) -> bool {
+    let Some(topic) = topics::topic(plan) else {
+        return false;
+    };
+    text.starts_with('我')
+        && continuity::literal(text)
+        && topics::closed(text)
+        && !has(
+            text,
+            &[
+                "他们",
+                "朋友",
+                "同学",
+                "明年",
+                "去年",
+                "上次",
+                "可能",
+                "以为",
+                "差点",
+                "没考完",
+                "没交完",
+                "没结束",
+                "不确定",
+            ],
+        )
+        && topics::topic(text) == Some(topic)
 }
 pub struct Input<'a> {
     pub st: &'a V,
@@ -340,6 +368,7 @@ pub struct Input<'a> {
     pub memory: &'a str,
     pub me: &'a str,
     pub key: &'a str,
+    pub diary_path: Option<&'a str>,
 }
 pub fn prepare(i: Input<'_>) -> V {
     let kind = classify(i.text);
@@ -355,7 +384,7 @@ pub fn prepare(i: Input<'_>) -> V {
     let work = &i.st["dialogWork"];
     if work.is_object() && (work["account"] != i.me || work["key"] != i.key || i.me.is_empty()) {
         // A restored session may still belong to the account that created it.
-        return json!({"history":"","summary":"","memory":"","card":role(i.card,i.text,i.owner,cap(&i.fast["roleChars"],4000))});
+        return json!({"history":"","summary":"","memory":"","card":card_for(i.card,i.text,i.owner,false,i.fast,"")});
     }
     // When a recent note covers this thread, keep a few turns of overlap.
     // Fall back to the full window when there is a gap or the prompt refers back explicitly.
@@ -378,20 +407,39 @@ pub fn prepare(i: Input<'_>) -> V {
         n.min(cap(&i.fast["historyCount"], n)),
         b,
     );
+    if let Some(fact) = diary_context::verify(&i, &rows[..before]) {
+        // Summaries may repeat old promises as facts. Keep the immediate exchange only.
+        let mut result = output(i, history, String::new(), 0, "", "");
+        result["diaryFact"] = fact;
+        return result;
+    }
     let mut seen = HashSet::new();
     let mut chunks = Vec::new();
+    let evidence = continuity::gather(&i, &rows[..before], &history, kind);
+    let summary = s(&i.st["summary"])
+        .split_inclusive(['。', '！', '；', '\n'])
+        .filter(|part| evidence.keep(part) && !history.contains(part))
+        .collect::<String>();
+    let tone = if i.me.is_empty() || !i.key.starts_with("private:") {
+        ""
+    } else {
+        continuity::tone(i.text, &rows[..before], i.seq, i.now)
+    };
     if m > 0 {
-        let work = working(i.st, i.now, i.seq, i.me, i.key, kind, &history);
-        let work = if cancelled(i.text) {
-            String::new()
-        } else {
-            work
-        };
-        for row in work.lines().chain(i.memory.lines()) {
+        let work = topics::select(&i, &history, kind);
+        for row in work
+            .lines()
+            .chain(evidence.notes.iter().map(String::as_str))
+            .chain(i.memory.lines().filter(|line| evidence.keep(line)))
+        {
             let t = row.trim();
-            if t.strip_prefix("- ")
-                .is_some_and(|v| !v.is_empty() && (work.contains(v) || history.contains(v)))
-            {
+            if t.strip_prefix("- ").is_some_and(|v| {
+                !v.is_empty()
+                    && (work.contains(v)
+                        || history
+                            .lines()
+                            .any(|l| continuity::literal(l) && l.contains(v)))
+            }) {
                 continue;
             }
             if !t.is_empty() && !history.contains(t) && seen.insert(t) {
@@ -417,12 +465,55 @@ pub fn prepare(i: Input<'_>) -> V {
                 }
             }
         }
-        let memory = trim(&chunks.join("\n"), m.min(cap(&i.fast["memoryChars"], m)));
-        return output(i, history, memory, a);
+        let memory = fit_memory(&chunks.join("\n"), m.min(cap(&i.fast["memoryChars"], m)));
+        return output(i, history, memory, a, &summary, tone);
     }
-    output(i, history, String::new(), a)
+    output(i, history, String::new(), a, &summary, "")
 }
-fn output(i: Input<'_>, history: String, memory: String, a: usize) -> V {
-    json!({"history":history,"summary":trim(s(&i.st["summary"]),a),
- "memory":memory,"card":role(i.card,i.text,i.owner,cap(&i.fast["roleChars"],4000))})
+pub fn card_for(
+    card: &str,
+    text: &str,
+    owner: bool,
+    group: bool,
+    fast: &V,
+    history: &str,
+) -> String {
+    let limit = cap(&fast["roleChars"], 4000);
+    if card.contains("<!--qq-if:") {
+        return role(card, text, owner, limit);
+    }
+    if fast["dynamicPersona"] == false {
+        return trim(card, limit);
+    }
+    persona::select(card, text, owner, group, limit, history)
+}
+fn output(i: Input<'_>, history: String, memory: String, a: usize, summary: &str, tone: &str) -> V {
+    let mut selected = card_for(i.card, i.text, i.owner, false, i.fast, &history);
+    if !tone.is_empty()
+        && !selected.is_empty()
+        && i.fast["dynamicPersona"] != false
+        && selected.encode_utf16().count() + tone.encode_utf16().count() + 1
+            <= self::cap(&i.fast["roleChars"], 4000)
+    {
+        selected.push('\n');
+        selected.push_str(tone)
+    }
+    // Count context in UTF-16 like the adapter. Preserve identity and the newest turns.
+    let cap: usize = match classify(i.text) {
+        Kind::Greeting => 1200,
+        Kind::Normal => 3000,
+        Kind::Follow => 3650,
+        Kind::Recall => 3900,
+        Kind::Emotion => 4200,
+    };
+    let remaining =
+        cap.saturating_sub(selected.encode_utf16().count() + history.encode_utf16().count());
+    let memory = fit_memory(&memory, remaining);
+    let summary = exchange::summary(
+        i.text,
+        &history,
+        summary,
+        a.min(remaining.saturating_sub(memory.encode_utf16().count())),
+    );
+    json!({"history":history,"summary":summary,"memory":memory,"card":selected})
 }

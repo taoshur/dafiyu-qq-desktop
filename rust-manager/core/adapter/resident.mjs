@@ -4,6 +4,13 @@ import {createInterface} from 'node:readline';
 import {queueSpaceItems} from './qq-bridge/src/space-tools.js';
 import {readFileSync,existsSync,renameSync,unlinkSync} from 'node:fs';
 
+// A pre-sleep observation is never a prerequisite for the first image reply.
+export function pendingPrivateImage(key,st,incoming){
+ if(!key.startsWith('private:'))return false;
+ const last=st.recentMessages?.at(-1);
+ return !!(last&&incoming(last)&&!last.recalled&&!last.answeredBy&&last.time>(st.lastAiReplyAt||0)&&
+   last.media?.some(m=>m.kind==='image')&&st.unread?.some(m=>m.seq===last.seq));
+}
 export function adapt(source){
  function change(a,b){
    if(!source.includes(a)||source.indexOf(a)!==source.lastIndexOf(a))throw Error('resident ABI: '+a.slice(0,36));
@@ -13,6 +20,27 @@ export function adapt(source){
  change('        growthHooks?.startGrowthLoop?.();','        // The resident scheduler owns growth deadlines.');
  change('  function maybeAutoSticker(key) {','  function maybeAutoSticker(key,selected=false) {');
  change('    if (!(Math.random() < (Number.isFinite(p) ? p : 0.35))) return;','    if (!selected && !(Math.random() < (Number.isFinite(p) ? p : 0.35))) return;');
+ change("const replyWait = body.purpose === 'reply';","let replyWait = body.purpose === 'reply';");
+ change('const timeoutMs = Math.min(maxMs, Math.max(minMs, Math.round(Number(body.timeoutMs) || defaultMs)));',
+   'let timeoutMs = Math.min(maxMs, Math.max(minMs, Math.round(Number(body.timeoutMs) || defaultMs)));');
+ change('const quietMs = Math.min(maxQuietMs, Math.max(minQuietAfterNewMs, Math.round(rawQuietMs) || 0));',
+   `let quietMs = Math.min(maxQuietMs, Math.max(minQuietAfterNewMs, Math.round(rawQuietMs) || 0));
+          const imagePending=(${pendingPrivateImage.toString()});
+          let imageWait=false;
+          const prioritizeImage=(elapsed)=>{
+            if(imageWait || !req.headers['x-agent-token'] || !imagePending(key,st,agentIncoming))return;
+            imageWait=true;
+            replyWait=true;
+            timeoutMs=Math.min(timeoutMs,elapsed+1200);
+            quietMs=Math.min(quietMs,800);
+          };
+          prioritizeImage(0);`);
+ // A second photo may arrive while the previous turn is already observing.
+ // Keep the original watermark and deadline. Never grant sleep credit for it.
+ const arrival='              const seq=arriving();';
+ if(source.includes(arrival))change(arrival,arrival+`
+              if(seq>baseline&&!imageWait)prioritizeImage(Date.now()-start);`);
+ change('const replyLine = ', "const replyLine = ("+pendingPrivateImage.toString()+")(key,st,agentIncoming) ? '【私聊图片首答】先直接回应刚收到的图片。不要先调用等待工具，回复后再按正常规则观察或潜水。\\n\\n' : ");
  // Do not sync hundreds of stickers on each short-lived task. All actual
  // sticker consumers call syncStickerLibrary on demand, preserving manual sync.
  source=source.replace(/^[ \t]*syncStickerLibrary\(true\)\.catch\(.*?启动预热表情库失败.*?;\r?$/m,'');
@@ -42,6 +70,9 @@ export function adapt(source){
  if(!pkg||!(pkg==='bundledPackage'?/\bimport\s+bundledPackage\s+from\s+['"]\.\.\/package\.json['"]/:/\bconst\s+BRIDGE_PACKAGE\s*=/).test(source))throw Error('resident ABI: package metadata');
  change('  startDshWatch();',`  globalThis.__dfBridge.register({
     snapshot:()=>({
+      harnessStarting:!!globalThis.__dfBridge.harnessStarting,
+      harnessPid:globalThis.__dfBridge.hostPid?.()??null,
+      harnessWakeMs:globalThis.__dfBridge.wakeMs??null,
       noticeStats:typeof notices!=="undefined"?notices.stats():null,
       replyEnabled:cfg.socialV2?.enabled!==false,dshReady,socialV2Paused:!!socialV2.paused,
       allowGroups:cfg.allow?.groups??[],allowPrivate:cfg.allow?.private??[],ownerQQ:cfg.ownerQQ??null,
@@ -127,13 +158,14 @@ export function adapt(source){
       if(name==='feeds'){
         try{await pollQzoneFeedsV2()}finally{globalThis.__dfBridge.feedBackoff(qzoneNextAt)}
       }
-      if(name==='growth'&&dshReady&&cfg.socialV2?.growth?.enabled!==false)await evaluateGrowthNow();
-      if(name==='memory'&&dshReady)await globalThis.__dfBridge.memoryTick();
+      const hooksReady=dshReady||globalThis.__dfBridge.localHooksReady;
+      if(name==='growth'&&hooksReady&&cfg.socialV2?.growth?.enabled!==false)await evaluateGrowthNow();
+      if(name==='memory'&&hooksReady)await globalThis.__dfBridge.memoryTick();
     },
     save(stop,inspect=false){
       if(!stop&&(pendingFriendRequests.size||pendingStrangers.size||qzonePolling||
         sessionPromises.size||pendingSendToolCalls.size))return null;
-      if(!stateWritable||fastInflight.size||sendChains.size)return null;
+      if(!stateWritable||fastInflight.size||sendChains.size||pokeReplies.busy)return null;
       if(!stop && (pending.size||pendingWakeKeys.size||queued.size||collectors.size||
          [...activeWaits.values()].some(v=>Date.now()-v<ACTIVE_WAIT_LEASE_MS)||
          [...promptQueues.values()].some(q=>q.running||q.queue?.length)))return null;
@@ -166,7 +198,8 @@ export function connect(){
  if(!/^[0-9a-f]{32}$/.test(mark))throw Error('missing private channel');
  delete process.env.DAFIYU_TASK_ID;
  let api,socket,listening=false,ready=false,openRequests=0,exiting=false,previous='';
- let agenda={};
+ let agenda={},resolveAgenda;
+ const initialAgenda=new Promise(resolve=>{resolveAgenda=resolve});
  const send=x=>process.stdout.write('\n'+mark+JSON.stringify(x)+'\n');
  const output=()=>{if(api){
     const state=api.snapshot();
@@ -189,12 +222,13 @@ export function connect(){
    close(code=1000){this.readyState=3;this.dispatchEvent(Object.assign(new Event('close'),{code,reason:'closed',wasClean:true}))}
  }
  const control=globalThis.__dfBridge={
-    queueSpaceItems,
+    queueSpaceItems,initialAgenda,
    pipe:'\\\\.\\pipe\\dafiyu-compat-'+mark,Socket,active:0,
    changed(){previous="";output()},
    trace:trace=>send({trace}),
     feedBackoff:at=>send({feedBackoff:at}),
    memoryBackoff:at=>send({memoryBackoff:at}),
+   preserveDeadline(key,at){if(Number.isSafeInteger(at)&&at>Date.now())agenda[key]=at},
    delay(key,normal){const at=agenda[key];delete agenda[key];return at?Math.max(5,at-Date.now()):normal},
    register(callbacks){api=callbacks;check()},
    listening(server){
@@ -213,7 +247,7 @@ export function connect(){
    if(exiting)return;
    try{
      const msg=JSON.parse(line);
-     if(msg.agenda){agenda=msg.agenda;return}
+     if(Object.hasOwn(msg,'agenda')){agenda=msg.agenda??{};resolveAgenda();return}
      if(msg.event){
        socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(msg.event)}));return
      }
@@ -238,7 +272,8 @@ export function connect(){
        return
      }
      if(msg.task){
-       control.active++;try{await api.task(msg.task,msg.items)}finally{control.active--;control.changed()}
+       control.active++;try{
+         await api.task(msg.task,msg.items)}finally{control.active--;control.changed()}
        return
      }
      if(msg.sleep||msg.stop){

@@ -40,6 +40,8 @@ pub fn group(v: &Value) -> Option<(String, String, String, String, String)> {
 fn preference(value: &str) -> Option<(&str, bool)> {
     for (prefix, yes) in [
         ("现在不喜欢", false),
+        ("已经不喜欢", false),
+        ("又喜欢", true),
         ("不再喜欢", false),
         ("不喜欢", false),
         ("喜欢", true),
@@ -60,6 +62,10 @@ pub fn relation(a: &Value, b: &Value) -> Option<&'static str> {
     if x.is_empty() || y.is_empty() {
         return None;
     }
+    // Time-limited constraints cannot supersede a stable preference.
+    if field(a, "kind") == "temporal" || field(b, "kind") == "temporal" {
+        return None;
+    }
     if x == y {
         return Some("duplicate");
     }
@@ -67,6 +73,14 @@ pub fn relation(a: &Value, b: &Value) -> Option<&'static str> {
         if l == r && p != q {
             return Some("preference");
         }
+    }
+    let temporary = |s: &str| {
+        ["暂时", "最近", "这几天", "这周", "目前先", "今天", "这两天"]
+            .iter()
+            .any(|t| s.starts_with(t))
+    };
+    if temporary(&x) || temporary(&y) {
+        return None;
     }
     if field(a, "kind") == "single" && field(b, "kind") == "single" {
         return Some("single");
@@ -92,4 +106,13 @@ mod tests {
         b["subject_qq"] = Value::Null;
         assert!(group(&b).is_none());
     }
+}
+
+#[test]
+fn short_breaks_do_not_replace_preferences() {
+    let a = serde_json::json!({"kind":"single","value":"喜欢咖啡"});
+    let b = serde_json::json!({"kind":"single","value":"最近不喝咖啡"});
+    assert!(relation(&a, &b).is_none());
+    let c = serde_json::json!({"value":"已经不喜欢咖啡了"});
+    assert_eq!(relation(&a, &c), Some("preference"));
 }

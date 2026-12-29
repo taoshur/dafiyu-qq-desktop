@@ -129,10 +129,45 @@ fn date(db: &Connection, ms: i64, format: &str) -> String {
     )
     .unwrap_or_default()
 }
-pub fn recall(conn: Option<&TurnDb>, c: &V, key: &str, st: &V) -> Result<String> {
+#[derive(Default)]
+pub struct Recall {
+    pub text: String,
+    entries: Vec<(String, bool, V)>,
+}
+impl Recall {
+    pub fn finish(&self, conn: Option<&TurnDb>, c: &V, context: &str) -> [usize; 2] {
+        let cfg = &c["socialV2"]["memory"];
+        let life = lifecycle_cfg(cfg);
+        let time = now();
+        let mut used = 0;
+        let mut matched = HashSet::new();
+        for (line, fact, row) in &self.entries {
+            if !context.lines().any(|s| s.trim() == line) || !matched.insert(line) {
+                continue;
+            }
+            used += 1;
+            if let Some(turn) = conn.filter(|_| {
+                cfg["lifecycleEnabled"] != false && cfg["lifecycle"]["enabled"] != false
+            }) {
+                let db = &turn.db;
+                let table = if *fact { "facts" } else { "events" };
+                let mut updated = row.clone();
+                let (a, _) = memory::lifecycle(row, time as f64, &life);
+                let a = (a + cfg["recallBoost"].as_f64().unwrap_or(0.08)).clamp(0., 1.);
+                updated["activation"] = json!(a);
+                updated["last_recalled_at"] = json!(time);
+                let (_, p) = memory::lifecycle(&updated, time as f64, &life);
+                let _=db.execute(&format!("UPDATE {table} SET last_recalled_at=?1,activation=?2,activation_updated_at=?1,lifecycle_state=?3 WHERE id=?4 AND activation_updated_at IS ?5"),
+                    params![time,a,phase(p),row["id"].as_i64(),row["activation_updated_at"].as_i64()]);
+            }
+        }
+        [self.entries.len(), used]
+    }
+}
+pub fn recall(conn: Option<&TurnDb>, c: &V, key: &str, st: &V) -> Result<Recall> {
     let cfg = &c["socialV2"]["memory"];
     if cfg["retrieval"] != true || cfg["enabled"] == false {
-        return Ok(String::new());
+        return Ok(Recall::default());
     }
     let mut speakers = Vec::new();
     let mut texts = Vec::new();
@@ -151,6 +186,11 @@ pub fn recall(conn: Option<&TurnDb>, c: &V, key: &str, st: &V) -> Result<String>
             speakers.push(id)
         }
         let text = label(m, "text");
+        let text = if text.is_empty() {
+            label(m, "plain")
+        } else {
+            text
+        };
         if !text.is_empty() {
             texts.push(text)
         }
@@ -194,8 +234,9 @@ pub fn recall(conn: Option<&TurnDb>, c: &V, key: &str, st: &V) -> Result<String>
     )?;
     snapshot.commit().map_err(err)?;
     if pool.is_empty() {
-        return Ok(String::new());
+        return Ok(Recall::default());
     }
+    let mut entries = Vec::new();
     let mut weights =
         json!({"relevance":0.4,"confidence":0.25,"importance":0.15,"time":0.1,"activation":0.1});
     if let Some(w) = cfg["recallWeights"].as_object() {
@@ -205,7 +246,7 @@ pub fn recall(conn: Option<&TurnDb>, c: &V, key: &str, st: &V) -> Result<String>
     let mut opts = life.clone();
     opts["protectImportantRecall"] = json!(cfg["protectImportantRecall"] != false);
     let ranking = memory::recall(
-        pool.clone(),
+        &pool,
         memory::tokenize(text).into_iter().take(32).collect(),
         speakers,
         range,
@@ -218,6 +259,29 @@ pub fn recall(conn: Option<&TurnDb>, c: &V, key: &str, st: &V) -> Result<String>
         .as_i64()
         .unwrap_or(600)
         .clamp(1, 16000);
+    let mut require_match = false;
+    if key.starts_with("private:") {
+        use crate::dialog::{classify, Kind};
+        let latest = texts.last().map(String::as_str).unwrap_or_default();
+        let cap = match classify(latest) {
+            Kind::Greeting => 0,
+            Kind::Normal
+                if ["喜欢", "讨厌", "忌口", "爱好", "过敏"]
+                    .iter()
+                    .any(|s| latest.contains(s)) =>
+            {
+                300
+            }
+            Kind::Normal => {
+                require_match = true;
+                150
+            }
+            Kind::Follow => 200,
+            Kind::Emotion => 300,
+            Kind::Recall => 600,
+        };
+        budget = budget.min(cap);
+    }
     let mut result = Vec::new();
     let mut seen = HashSet::new();
     let mut counts = HashMap::new();
@@ -231,6 +295,16 @@ pub fn recall(conn: Option<&TurnDb>, c: &V, key: &str, st: &V) -> Result<String>
         let Some(item) = pool.get(pos as usize) else {
             continue;
         };
+        if require_match
+            && index.as_u64().is_some_and(|n| {
+                ranking["metrics"][n as usize]["relevance"]
+                    .as_f64()
+                    .unwrap_or(0.)
+                    == 0.
+            })
+        {
+            continue;
+        }
         let row = &item["row"];
         let fact = item["type"] == "fact";
         let line = if fact {
@@ -243,7 +317,7 @@ pub fn recall(conn: Option<&TurnDb>, c: &V, key: &str, st: &V) -> Result<String>
             };
             let n = counts.entry(id.clone()).or_insert(0);
             let value = label(row, "value");
-            if *n >= 3 || !seen.insert(value.split_whitespace().collect::<String>()) {
+            if *n >= 3 || !seen.insert((id.clone(), label(row, "attr"), norm(&value))) {
                 continue;
             }
             *n += 1;
@@ -296,26 +370,19 @@ pub fn recall(conn: Option<&TurnDb>, c: &V, key: &str, st: &V) -> Result<String>
             continue;
         }
         budget -= cost;
+        entries.push((line.clone(), fact, row.clone()));
         result.push(line);
-        if cfg["lifecycleEnabled"] != false && cfg["lifecycle"]["enabled"] != false {
-            let table = if fact { "facts" } else { "events" };
-            let mut updated = row.clone();
-            let (a, _) = memory::lifecycle(row, time as f64, &life);
-            let a = (a + cfg["recallBoost"].as_f64().unwrap_or(0.08)).clamp(0., 1.);
-            updated["activation"] = json!(a);
-            updated["last_recalled_at"] = json!(time);
-            let (_, p) = memory::lifecycle(&updated, time as f64, &life);
-            let _=db.execute(&format!("UPDATE {table} SET last_recalled_at=?1,activation=?2,activation_updated_at=?1,lifecycle_state=?3 WHERE id=?4 AND activation_updated_at IS ?5"),
-              params![time,a,phase(p),row["id"].as_i64(),row["activation_updated_at"].as_i64()]);
-        }
         if result.len() >= 10 {
             break;
         }
     }
-    Ok(if result.is_empty() {
-        String::new()
-    } else {
-        format!("【相关记忆】\n{}", result.join("\n"))
+    Ok(Recall {
+        text: if result.is_empty() {
+            String::new()
+        } else {
+            format!("【相关记忆】\n{}", result.join("\n"))
+        },
+        entries,
     })
 }
 
@@ -459,7 +526,7 @@ fn commit(path: &str, batch: &V, id: &str, answer: &V, usage: &V) -> Result<usiz
             };
             let key = if fact {
                 format!(
-                    "f|{qq}|{}|{}|{}|{conv}",
+                    "f|{qq}|{}|{}|{}|{conv}|{id}",
                     norm(&name),
                     norm(&attr),
                     norm(&value)
@@ -473,7 +540,7 @@ fn commit(path: &str, batch: &V, id: &str, answer: &V, usage: &V) -> Result<usiz
                         .ok()
                     })
                     .unwrap_or_default();
-                format!("e|{}|{day}", norm(&summary))
+                format!("e|{conv}|{}|{day}|{}|{id}", norm(&summary), norm(&detail))
             };
             let participants: Vec<_> = o["participants"]
                 .as_array()
@@ -533,6 +600,33 @@ fn commit(path: &str, batch: &V, id: &str, answer: &V, usage: &V) -> Result<usiz
     for r in rows {
         if tx.execute("UPDATE messages SET extracted=1,batch_key=? WHERE id=? AND conv_key=? AND msg_key IS ? AND extracted=0 AND text IS ?",params![id,r["id"].as_i64(),conv,r["msg_key"].as_str(),r["text"].as_str()]).map_err(err)?!=1{return Err(err("batch changed"))}
     }
+    if let Some(qq) = conv.strip_prefix("private:") {
+        // Do not change manually curated records, ambiguous plans or other people's plans.
+        let plans=memory::rows(&tx,"SELECT f.* FROM facts f WHERE f.kind='temporal' AND f.status='active' AND f.source_type='auto:approved' AND f.scope=? AND f.source_conv=f.scope AND f.visibility='private' AND f.subject_qq=? AND f.valid_to>? AND EXISTS(SELECT 1 FROM memory_candidates c WHERE c.applied_ref_type='fact' AND c.applied_ref_id=f.id AND c.category='plan' AND c.status='applied') LIMIT 65",params![conv,qq,t])?;
+        if plans.len() <= 64 {
+            for msg in rows
+                .iter()
+                .filter(|m| m["sender_qq"] == qq && m["is_self"] == 0)
+            {
+                let text = label(msg, "text");
+                let mut matches = plans.iter().filter(|p| {
+                    p["manual_override"] != 1
+                        && msg["sent_at"].as_i64() > p["created_at"].as_i64()
+                        && crate::dialog::closes_plan(
+                            &format!("{} {}", label(p, "attr"), label(p, "value")),
+                            &text,
+                        )
+                });
+                if let (Some(p), None) = (matches.next(), matches.next()) {
+                    tx.execute(
+                        "UPDATE facts SET valid_to=?1,updated_at=?1 WHERE id=?2 AND valid_to>?1",
+                        params![t, p["id"].as_i64()],
+                    )
+                    .map_err(err)?;
+                }
+            }
+        }
+    }
     let traced = has_trace(&tx, "extraction_batches")?;
     let sql = if traced {
         "INSERT INTO extraction_batches(batch_key,conv_key,from_seq,to_seq,status,attempts,created_at,updated_at,trace_id) VALUES(?,?,?,?,'done',0,?,?,?)"
@@ -573,7 +667,7 @@ fn commit(path: &str, batch: &V, id: &str, answer: &V, usage: &V) -> Result<usiz
 
 pub fn review(path: &str, c: &V, key: &str) -> Result<()> {
     let r = &c["socialV2"]["memory"]["autoReview"];
-    if r["enabled"] != true {
+    if c["socialV2"]["memory"]["extract"] == false || c["socialV2"]["memory"]["ingest"] == false {
         return Ok(());
     }
     let start = open(path)?
@@ -597,6 +691,27 @@ pub fn review(path: &str, c: &V, key: &str) -> Result<()> {
     )?;
     Ok(())
 }
+fn recalled_keys(state: &V, conv: &str) -> HashSet<String> {
+    state["conversations"][conv]["recentMessages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["recalled"] == true)
+        .filter_map(|m| {
+            let id = scalar(&m["messageId"]);
+            (!id.is_empty()).then(|| format!("mid:{id}"))
+        })
+        .collect()
+}
+#[test]
+fn recalled_messages_are_scoped() {
+    let st = json!({"conversations":{"private:42":{"recentMessages":[{"messageId":"8","recalled":true},{"messageId":"9"}]}}});
+    assert_eq!(
+        recalled_keys(&st, "private:42"),
+        HashSet::from(["mid:8".to_owned()])
+    );
+    assert!(recalled_keys(&st, "group:42").is_empty());
+}
 pub async fn extract(c: V) -> Result<(usize, u32)> {
     let mem = &c["socialV2"]["memory"];
     let fp = &c["socialV2"]["fastPath"];
@@ -619,6 +734,29 @@ pub async fn extract(c: V) -> Result<(usize, u32)> {
         rows.len()
     );
     let id = format!("{:x}", Sha1::digest(hash.as_bytes()))[..20].to_owned();
+    // The original rows remain intact for local audit. A recall during model
+    // generation invalidates the batch rather than accepting outdated evidence.
+    let recalled = recalled_keys(&optional("state/social-v2.json")?, &conv);
+    let hidden = |r: &V| recalled.contains(&label(r, "msg_key"));
+    // Only skip complete batches of recalled messages or laughter. Short replies like
+    // “好” and “取消了” may confirm or cancel an earlier plan. Never drop media.
+    if rows.iter().all(|r| {
+        let text = label(r, "text");
+        hidden(r) || (crate::dialog::noise(&text) && label(r, "media_note").trim().is_empty())
+    }) {
+        let current = read("config.json")?;
+        if current["socialV2"]["memory"] != *mem {
+            return Err(err("settings changed"));
+        }
+        return commit(
+            &file,
+            &batch,
+            &id,
+            &json!({"facts":[],"events":[]}),
+            &V::Null,
+        )
+        .map(|n| (n, 0));
+    }
     let mut prompt = include_str!("extract.txt").replace(
         "@scope",
         if conv.starts_with("private:") {
@@ -627,7 +765,7 @@ pub async fn extract(c: V) -> Result<(usize, u32)> {
             "group(这段是群聊)"
         },
     );
-    prompt.push('\n');
+    prompt.push_str("\n假设、转述、玩笑、机器人猜测不得记成说话人事实。明确区分长期偏好和临时限制，临时状态标记 temporal，不用短期例外覆盖长期偏好。仅以本人原话作为自述证据，保留更正。\n");
     {
         let db = open(&file)?;
         for (field, heading) in [
@@ -638,7 +776,7 @@ pub async fn extract(c: V) -> Result<(usize, u32)> {
                 continue;
             };
             prompt.push_str(heading);
-            for r in list {
+            for r in list.iter().filter(|r| !hidden(r)) {
                 let day = date(&db, r["sent_at"].as_i64().unwrap_or_else(now), "%m-%d");
                 let who = if r["is_owner"] == 1 {
                     "主人".to_owned()
@@ -702,13 +840,16 @@ pub async fn extract(c: V) -> Result<(usize, u32)> {
         if current["socialV2"]["memory"] != *mem || current["socialV2"]["fastPath"] != *fp {
             return Err(err("settings changed"));
         }
+        if recalled_keys(&optional("state/social-v2.json")?, &conv) != recalled {
+            return Err(err("batch changed"));
+        }
         commit(&file, &batch, &id, &data, &trace["data"]["usage"])
     }
     .await;
     match work {
         Ok(n) => {
             if review(&file, &c, &id).is_err() {
-                log("自动审核暂不可用，保留待审记录")
+                log("记忆整理暂不可用，已保留原始记录以便重试")
             };
             Ok((n, 0))
         }
@@ -811,6 +952,20 @@ fn sweep(db: &Connection, cfg: &V, t: i64) -> Result<usize> {
 }
 pub fn maintain(c: &V) {
     let cfg = &c["socialV2"]["memory"];
+    static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let time = now();
+    if time >= NEXT.load(std::sync::atomic::Ordering::Relaxed)
+        && cfg["enabled"] != false
+        && cfg["extract"] == true
+        && cfg["ingest"] != false
+    {
+        NEXT.store(time + 3600000, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(path) = location(c) {
+            if Path::new(&path).is_file() {
+                let _ = review(&path, c, "");
+            }
+        }
+    }
     if cfg["enabled"] == false
         || cfg["retrieval"] != true
         || cfg["lifecycleEnabled"] == false
@@ -1005,4 +1160,122 @@ fn direct_turn_releases_snapshot_and_deduplicates() {
     drop(db);
     fs::remove_file(path).unwrap();
     fs::remove_dir(root).unwrap();
+}
+
+// Offline only. Simulate extraction, preference changes and history without a model.
+#[cfg(test)]
+mod memory_411 {
+    use super::*;
+    #[test]
+    fn selected_lines_only_strengthen_once_in_final_context() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("memory.sql")).unwrap();
+        db.execute(
+            "INSERT INTO facts(id,attr,value,created_at,updated_at) VALUES(1,'偏好','喜欢茶',1,1)",
+            [],
+        )
+        .unwrap();
+        let turn = TurnDb {
+            file: String::new(),
+            db,
+        };
+        let selection = Recall {
+            text: String::new(),
+            entries: vec![("- 喜欢茶".into(), true, json!({"id":1}))],
+        };
+        let cfg = json!({"socialV2":{"memory":{}}});
+        assert_eq!(selection.finish(Some(&turn), &cfg, "- 喜欢"), [1, 0]);
+        let count = || {
+            turn.db
+                .query_row("SELECT count(last_recalled_at) FROM facts", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(count(), 0);
+        assert_eq!(
+            selection.finish(Some(&turn), &cfg, "备注\n- 喜欢茶"),
+            [1, 1]
+        );
+        assert_eq!(count(), 1);
+        assert_eq!(
+            crate::dialog::fit_memory("【相关记忆】\n- 不喜欢咖啡\n- 茶", 10),
+            "【相关记忆】\n- 茶"
+        );
+    }
+    #[test]
+    fn automatic_evidence_correction_and_plan_closure() {
+        let file = std::env::temp_dir().join(format!("df411-{}-{}.db", std::process::id(), now()));
+        let path = file.to_str().unwrap();
+        let db = Connection::open(path).unwrap();
+        db.execute_batch(include_str!("memory.sql")).unwrap();
+        db.execute_batch("ALTER TABLE facts ADD COLUMN manual_override INTEGER DEFAULT 0")
+            .unwrap();
+        let cfg = json!({"socialV2":{"memory":{"dbPath":path,"extract":true,"autoReview":{"enabled":false}}}});
+        let conv = "private:123456";
+        let feed = |id: i64, text: &str, facts: V| {
+            let at = now() + id * 100;
+            let key = id.to_string();
+            db.execute("INSERT INTO messages(id,conv_key,msg_key,seq,text,sent_at,sender_qq) VALUES(?1,?2,?3,?1,?4,?5,'123456')",params![id,conv,key,text,at]).unwrap();
+            let batch = json!({"convKey":conv,"rows":[{"id":id,"seq":id,"text":text,"msg_key":key,"sent_at":at,"sender_qq":"123456","is_self":0}]});
+            commit(
+                path,
+                &batch,
+                &key,
+                &json!({"facts":facts,"events":[]}),
+                &V::Null,
+            )
+            .unwrap();
+            review(path, &cfg, &key).unwrap();
+        };
+        let preference = |v: &str| json!([{"subject_qq":"123456","attr":"口味","value":v,"self_stated":true,"confidence":0.95,"category":"preference"}]);
+        let n = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        feed(1, "我喜欢咖啡", preference("喜欢咖啡"));
+        feed(2, "他说我现在不喜欢咖啡了", preference("不喜欢咖啡了"));
+        assert_eq!(n("SELECT count(*) FROM facts"), 1);
+        feed(3, "我现在不喜欢咖啡了", preference("不喜欢咖啡了"));
+        assert_eq!(n("SELECT count(*) FROM facts WHERE status='superseded' AND superseded_by IS NOT NULL"),1);
+        db.execute(
+            "UPDATE facts SET manual_override=1 WHERE status='active'",
+            [],
+        )
+        .unwrap();
+        feed(4, "我现在喜欢咖啡", preference("喜欢咖啡"));
+        assert_eq!(
+            n("SELECT count(*) FROM facts WHERE status='active' AND value='不喜欢咖啡了'"),
+            1
+        );
+        feed(
+            5,
+            "我明天答辩",
+            json!([{"subject_qq":"123456","attr":"计划","value":"明天答辩","category":"plan","self_stated":true,"confidence":0.94}]),
+        );
+        assert_eq!(
+            n("SELECT count(*) FROM facts WHERE kind='temporal' AND valid_to>created_at"),
+            1
+        );
+        feed(6, "我同学答辩完了", json!([]));
+        assert_eq!(
+            n("SELECT count(*) FROM facts WHERE kind='temporal' AND valid_to>updated_at"),
+            1
+        );
+        feed(7, "我答辩完了", json!([]));
+        assert_eq!(
+            n("SELECT count(*) FROM facts WHERE kind='temporal' AND valid_to=updated_at"),
+            1
+        );
+        db.execute(
+            "UPDATE memory_candidates SET created_at=1 WHERE status='pending'",
+            [],
+        )
+        .unwrap();
+        review(path, &cfg, "").unwrap();
+        assert_eq!(
+            n("SELECT count(*) FROM memory_candidates WHERE reason LIKE 'auto:archived%'"),
+            2
+        );
+        assert_eq!(n("SELECT count(*) FROM messages"), 7);
+        drop(db);
+        fs::remove_file(file).unwrap();
+    }
 }

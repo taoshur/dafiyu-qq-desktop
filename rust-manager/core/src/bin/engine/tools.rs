@@ -89,7 +89,7 @@ pub fn allowed(cfg: &V, kind: &str) -> bool {
                 && c["tools"]["draw"] != false
                 && c["tools"]["sendImage"] != false
         }
-        "cover" | "cancelCover" => {
+        "cover" => {
             c["singing"]["enabled"] == true
                 && c["voice"]["enabled"] != false
                 && c["tools"]["sendVoice"] != false
@@ -128,7 +128,31 @@ pub(super) fn contain(child: &tokio::process::Child) -> Result<std::os::windows:
 mod cover;
 #[path = "drawing.rs"]
 mod drawing;
+// Shared with the desktop and adapter. Windows releases the pipe on process exit.
+#[cfg(windows)]
+async fn render_slot() -> Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use sha2::{Digest, Sha256};
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let home = std::env::var("USERPROFILE").map_err(err)?;
+    let digest = format!("{:x}", Sha256::digest(home.as_bytes()));
+    let name = format!(r"\\.\pipe\dafiyu-render-{}", &digest[..24]);
+    let started = Instant::now();
+    loop {
+        match ServerOptions::new().first_pipe_instance(true).create(&name) {
+            Ok(slot) => return Ok(slot),
+            Err(e)
+                if matches!(e.raw_os_error(), Some(5 | 231))
+                    && started.elapsed() < Duration::from_secs(90) =>
+            {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Err(e) => return Err(err(e)),
+        }
+    }
+}
 async fn once(kind: &str, text: &str) -> Result<V> {
+    #[cfg(windows)]
+    let _slot = render_slot().await?;
     let cfg = read("config.json")?;
     if !allowed(&cfg, kind) || cfg["socialV2"]["enabled"] == false {
         return Err(err("tool disabled"));
@@ -160,7 +184,7 @@ pub async fn render(kind: &str, text: &str) -> (String, V) {
     (body, part)
 }
 
-// Keep choice numbers local to the acknowledged owner prompt, never as a path or a model instruction.
+// Only drawing follow-ups are handled in the direct lane.
 pub(super) struct Followup {
     pub account: String,
     pub key: String,
@@ -168,99 +192,34 @@ pub(super) struct Followup {
     pub when: Instant,
     pub kind: &'static str,
     pub param: String,
-    pub options: Vec<String>,
 }
 impl Followup {
     pub fn resolve(&self, me: &str, key: &str, text: &str) -> Option<(&'static str, String)> {
         if self.key != key || self.account != me || self.when.elapsed() > Duration::from_secs(180) {
             return None;
         }
-        if !self.options.is_empty() {
-            let choice = text.strip_suffix('吧').unwrap_or(text);
-            if matches!(choice, "取消" | "取消点歌" | "算了" | "不唱了") {
-                return Some(("cancelCover", String::new()));
-            }
-            // Never use free-form user input as a file name. A bare number
-            // can be an unrelated message, so require a choice verb or ordinal.
-            let value = choice
-                .strip_prefix("就选")
-                .or_else(|| choice.strip_prefix("选"))
-                .or_else(|| choice.strip_prefix("就要"))
-                .unwrap_or(choice);
-            if value == choice && !value.starts_with('第') {
-                return None;
-            }
-            let ordinal = value.strip_prefix('第').unwrap_or(value);
-            let number = ["个版本", "个", "首", "版", "号"]
-                .iter()
-                .find_map(|s| ordinal.strip_suffix(s))
-                .unwrap_or(ordinal);
-            let index = match number {
-                "一" | "1" | "１" => 0,
-                "二" | "2" | "２" => 1,
-                "三" | "3" | "３" => 2,
-                "四" | "4" | "４" => 3,
-                "五" | "5" | "５" => 4,
-                _ => return None,
-            };
-            return Some(("cover", self.options.get(index)?.clone()));
-        }
         match (self.kind, text) {
-            ("cover", "再唱一次" | "再唱一遍" | "这首再唱一次")
-            | ("draw", "再画一张" | "照刚才的再画一张") => {
+            ("draw", "再画一张" | "照刚才的再画一张") => {
                 Some((self.kind, self.param.clone()))
             }
             _ => None,
         }
     }
 }
-pub(super) async fn versions(title: &str) -> Vec<String> {
-    let name = title.to_owned();
-    tokio::task::spawn_blocking(move || cover::versions(Path::new("audio"), &name))
-        .await
-        .ok()
-        .and_then(|v| v.ok())
-        .unwrap_or_default()
-}
 #[test]
-fn anchored_followup() {
-    let mut f = Followup {
+fn drawing_followup_is_scoped() {
+    let f = Followup {
         account: "99".into(),
         key: "private:42".into(),
-        mid: "77".into(),
+        mid: "1".into(),
         when: Instant::now(),
-        kind: "cover",
-        param: "测试".into(),
-        options: vec!["甲".into(), "乙".into()],
+        kind: "draw",
+        param: "山".into(),
     };
     assert_eq!(
-        f.resolve("99", "private:42", "选第二个"),
-        Some(("cover", "乙".into()))
+        f.resolve("99", "private:42", "再画一张"),
+        Some(("draw", "山".into()))
     );
-    for (me, key, txt) in [
-        ("98", "private:42", "选第二个"),
-        ("99", "group:42", "选第二个"),
-        ("99", "private:42", "选第三个"),
-        ("99", "private:42", "选第二个然后发群里"),
-    ] {
-        assert!(f.resolve(me, key, txt).is_none())
-    }
-    for phrase in ["就选第二个吧", "第２首", "选第2个版本", "就要二号"] {
-        assert_eq!(
-            f.resolve("99", "private:42", phrase),
-            Some(("cover", "乙".into()))
-        );
-    }
-    for phrase in ["2", "你说第二个吗", "选2然后转发", "取消关注"] {
-        assert_eq!(f.resolve("99", "private:42", phrase), None);
-    }
-    assert_eq!(
-        f.resolve("99", "private:42", "取消点歌"),
-        Some(("cancelCover", String::new()))
-    );
-    f.options.clear();
-    assert_eq!(f.resolve("99", "private:42", "取消点歌"), None);
-    assert!(f.resolve("99", "private:42", "再唱一次").is_some());
-    f.when -= Duration::from_secs(181);
-    assert!(f.resolve("99", "private:42", "再唱一次").is_none())
+    assert!(f.resolve("99", "private:42", "再唱一次").is_none());
+    assert!(f.resolve("99", "private:43", "再画一张").is_none());
 }

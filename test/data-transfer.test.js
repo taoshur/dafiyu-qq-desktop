@@ -48,8 +48,8 @@ test('data IPC handler module loads with production-relative paths', () => {
 });
 
 
-test('component update module loads', () => {
-  assert.doesNotThrow(() => require('../src/main/component-update'));
+test('retired component updater is absent', () => {
+  assert.throws(() => require.resolve('../src/main/component-update'), {code:'MODULE_NOT_FOUND'});
 });
 
 

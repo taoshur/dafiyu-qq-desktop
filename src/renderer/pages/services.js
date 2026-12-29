@@ -1,5 +1,8 @@
 function servicePhase(service,snapshot) {
   if(service.recovering)return '恢复中';
+  if(service.id==='dsh' && service.state==='stopped' && snapshot?.plan?.some(item=>item.id==='dsh' && item.embedded)) {
+    return snapshot.services?.some(s=>s.id==='bridge' && s.state==='running')?'待命':'随回复服务启动';
+  }
   if(service.state!=='running') return stateText(service.state);
   if(service.id==='snowluma' && snapshot?.qq?.needsLogin) return '等待登录';
   if(service.id!=='bridge') return '在线';
@@ -63,7 +66,7 @@ function servicesPage(snapshot) {
     const service = byId[item.id] || { state: 'unknown' };
     const dependencyBlocked = item.id === 'bridge' && !snowRunning;
     const migrating=['checking','blocked'].includes(state.info?.profileStartup?.state);
-    const canStart = !pending && !service.recovering && service.state === 'stopped' && controlOn && !dependencyBlocked && !migrating;
+    const canStart = !item.embedded && !pending && !service.recovering && service.state === 'stopped' && controlOn && !dependencyBlocked && !migrating;
     const canStop = !pending && service.owned && controlOn && Boolean(state.control?.records?.[item.id]);
     const statusClass = pending?.id === item.id ? 'state-degraded' : service.state === 'running' ? 'state-running' : service.state === 'stopped' ? 'state-stopped' : 'state-degraded';
     const statusLabel = pending?.id === item.id ? pending.label : servicePhase(service,snapshot);
@@ -81,14 +84,14 @@ function servicesPage(snapshot) {
         <p>${esc(item.notes)}</p>
         ${service.detail ? `<p>${esc(service.detail)}</p>` : ''}
         <div class="service-meta" style="margin-top:9px">
-          ${endpoints || (item.id === 'dsh' ? '<span class="meta-pill">动态端口未确认</span>' : '')}
+          ${endpoints || (item.embedded ? '<span class="meta-pill">由桥接管理</span>' : item.id === 'dsh' ? '<span class="meta-pill">动态端口未确认</span>' : '')}
           ${service.pid ? `<span class="meta-pill">PID ${service.pid}</span>` : ''}
         </div>
-        <div class="flow-actions">
+        ${item.embedded ? '' : `<div class="flow-actions">
           <button class="btn primary" data-control-start="${item.id}" ${item.id === 'bridge' ? 'data-guide-target="bridge-start"' : ''} type="button" ${canStart ? '' : 'disabled'}${dependencyBlocked ? ' title="等待 SnowLuma 就绪"' : ''}>启动</button>
           <button class="btn" data-control-stop="${item.id}" type="button" ${canStop ? '' : 'disabled'}>停止</button>
           <button class="btn ghost" data-control-restart="${item.id}" type="button" ${canStop ? '' : 'disabled'}>重启</button>
-        </div>
+        </div>`}
       </div>
     </div>`;
   }).join('');
@@ -126,7 +129,7 @@ function servicesPage(snapshot) {
       <button class="btn primary" id="control-start-all" type="button" ${!pending && controlOn && startable ? '' : 'disabled'}>${controlOn ? (startable ? '一键启动未运行服务' : '暂无可启动服务') : '先启用真实控制'}</button>
       <button class="btn" id="control-stop-all" type="button" ${!pending && managedStopTargets(snapshot,state.control).length?'':'disabled'}>停止托管服务</button>
     </div>`;
-  return `
+  return `${bridgeDiagnostics(snapshot.residentEngine)}
     ${summary}
     ${diagnosticPanel()}
     <div class="control-bar">
@@ -165,7 +168,7 @@ function servicesPage(snapshot) {
         <div class="section-title"><h3>安全边界</h3></div>
         <div class="principle"><b>不按进程名杀</b><span>只对记录过的 PID + 启动时间 + 可执行路径 + 命令行指纹执行 taskkill，身份不符直接拒绝。</span></div>
         <div class="principle"><b>先优雅后强制</b><span>托管进程优先正常退出。超时后保留无法核实身份的进程。</span></div>
-        <div class="principle"><b>DSH 不重复启动</b><span>默认只检测；用户主动启动前先确认已有实例，动态端口通过 401 探测发现。</span></div>
+        <div class="principle"><b>DSH 不重复启动</b><span>${plan.some(item=>item.embedded)?'内置服务按需启动，空闲后释放。桌面版可独立使用。':'桌面版默认只检测，启动前会确认是否已有实例。'}</span></div>
       </section>
     </div></details>`;
 }

@@ -141,7 +141,6 @@ function envChecks(settings, projectCfg, runtime = {}) {
 
   add('repo', 'qq-bridge 目录', fs.existsSync(path.join(repo, 'package.json')) ? 'ok' : 'bad', repo);
 
-  const cfgFile = path.join(repo, 'config.json');
   add('config', 'config.json', projectCfg.valid ? 'ok' : projectCfg.exists ? 'warn' : 'bad',
     projectCfg.valid ? '已加载（端口/开关已读取，令牌不外泄）' : projectCfg.exists ? '存在但不是合法 JSON' : '未找到',
     projectCfg.valid ? '' : '检查 config.json 语法；修改前请先备份');

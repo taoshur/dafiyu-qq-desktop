@@ -44,11 +44,10 @@ pub fn inspect(file: &Path) -> Result<Value> {
     let health: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
     ensure!(health == "ok", "数据库完整性检查未通过，请先保留原文件");
     let has = |t: &str| db.table_exists(None, t).unwrap_or(false);
-    let mut result = json!({"healthy":true,"pairs":[],"events":[],"pending":[],"unsupported":[]});
+    let mut result = json!({"healthy":true,"pairs":[],"events":[],"unsupported":[]});
     let queries=[
       ("facts","SELECT id,subject_qq,attr,value,scope,visibility,kind,confidence,source_conv,source_msg_id,created_at,updated_at FROM facts WHERE status='active' AND length(value)<=256 ORDER BY created_at DESC,id DESC LIMIT 1501"),
       ("events","SELECT id,substr(summary,1,150) AS summary,importance,happened_at,scope FROM events WHERE retracted_at IS NULL AND importance>=0.8 ORDER BY importance DESC,happened_at DESC LIMIT 8"),
-      ("memory_candidates","SELECT id,subject_qq,attr,substr(value,1,120) AS value,substr(summary,1,120) AS summary,scope,kind,confidence,created_at FROM memory_candidates WHERE status='pending' ORDER BY created_at DESC,id DESC LIMIT 60")
     ];
     for (table, sql) in queries {
         if !has(table) || db.prepare(sql).is_err() {
@@ -69,7 +68,7 @@ pub fn inspect(file: &Path) -> Result<Value> {
                 result["scanned"] = json!(rows.len());
             }
             "events" => result["events"] = json!(rows),
-            _ => result["pending"] = json!(rows),
+            _ => unreachable!(),
         }
     }
     Ok(result)
