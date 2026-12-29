@@ -3,8 +3,11 @@ const test=require('node:test'), assert=require('node:assert/strict');
 const fs=require('node:fs'), os=require('node:os'), path=require('node:path'), crypto=require('node:crypto');
 const archive=require('../rust-manager/scripts/archive-release.cjs');
 test('verified archives keep last two numeric versions and preserve unknown or changed files',t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'df-archive-'));
-  t.after(()=>{assert.equal(path.dirname(root),path.resolve(os.tmpdir()));fs.rmSync(root,{recursive:true})});
+  // Windows runners may expose TEMP through an 8.3 alias or a junction.
+  // Use its physical location for the fixture, just as for a real release directory.
+  const temp=fs.realpathSync.native(os.tmpdir());
+  const root=fs.mkdtempSync(path.join(temp,'df-archive-'));
+  t.after(()=>{assert.equal(path.dirname(root),temp);fs.rmSync(root,{recursive:true})});
   const exe='Dafiyu-Rust-Setup.exe', target=path.join(root,'releases');
   const build=(version,content=version)=>{
     fs.writeFileSync(path.join(root,exe),content);
