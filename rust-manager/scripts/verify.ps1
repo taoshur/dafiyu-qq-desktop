@@ -17,6 +17,7 @@ function Invoke-TestProcess([string]$File,[string]$Parameters,[int]$Seconds) {
 if ($PreviousInstaller) {
   $prev=(Resolve-Path -LiteralPath $PreviousInstaller).Path
   $baseline=switch ((Get-FileHash -LiteralPath $prev).Hash) {
+    '1C7CECB574C304182931D5CE783059C532A7E2B992C4E978C005385636B87C92' { '4.13.0-standard' } # GitHub v4.13.0
     'C62908EAB1F3E14229879E5784BDDE8DB906AC639D81B9EE01EBFA1A9FE5C2FF' { '4.9.0-standard' }
     'BE9BDBFD267509BADEA99D214EBBC3FECC2EB4248A295B854FAE19884FBCC266' { '2.1.0-standard' } # GitHub v2.1.0
     '0BE1C83FF6A0E01FFEB4DA4DBD0FD0562DF71FB7FDD50BBBED1B0E219AA3169B' { '2.1' }
@@ -30,7 +31,7 @@ if ($PreviousInstaller) {
   }
   $null=Invoke-TestProcess $prev "/S /ISOLATED /D=$target" 180
   if (!(Test-Path "$target\isolated.install") -or (($baseline -eq "2.1") -eq (Test-Path "$target\resources\offline"))) {throw 'Baseline failed'}
-  if ($baseline -in @('2.1.0-standard','4.6.0-standard','4.8.0-standard','4.9.0-standard') -and !(Test-Path "$target\resources\offline\dsh-setup.cjs")) {throw 'Missing standard bootstrapper'}
+  if ($baseline -in @('2.1.0-standard','4.6.0-standard','4.8.0-standard','4.9.0-standard','4.13.0-standard') -and !(Test-Path "$target\resources\offline\dsh-setup.cjs")) {throw 'Missing standard bootstrapper'}
   Set-Content "$target\user-owned-test.txt" 'Keep me'
   "Installed $baseline baseline"
 }

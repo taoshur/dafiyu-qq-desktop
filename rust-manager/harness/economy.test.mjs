@@ -364,3 +364,92 @@ test('a real private QQ face can follow a reply, never an image, quote, unknown 
  assert.equal(conversationalFace({message:[seg]},msg,st,'[表情#20]',{}),'');
  assert.equal(conversationalFace({message:[seg]},msg,st,'[表情:/尊嘟假嘟]',{}),'发了QQ表情（尊嘟假嘟）');
 });
+
+test('a confirmed concurrent fast reply does not start a separate wake reminder',()=>{
+ function answered(){
+  const f=env();f.prepare();
+  f.st.lastUnreadSeq=8;
+  f.ctx.readThroughSeqV2=()=>f.st.lastUnreadSeq;
+  f.st.recentMessages=[f.st.unread[0],{seq:8,answeredBy:'fast'},{isSelf:true,fastReplySeqs:[8]}];
+  return f;
+ }
+ const f=answered();
+ assert.equal(f.watch.sent(id,f.st,token,true),true);
+ assert.ok(f.watch.finish(id,f.st));
+ assert.equal(f.st.unread.length,0);
+ assert.equal(f.ctx.cancelled,true);
+ assert.equal(f.watch.finish(id,f.st),false);
+ for(const change of [
+  ({st})=>st.recentMessages.pop(),
+  ({st})=>st.recentMessages[1].recalled=true,
+  ({st})=>st.recentMessages[2].recalled=true,
+  ({st})=>st.recentMessages[2].isSelf=false,
+  ({st})=>st.recentMessages[1].answeredBy='pending',
+  ({st})=>st.recentMessages[2].fastReplySeqs=[9],
+  ({st})=>st.lastUnreadSeq++,
+  ({st})=>st.unread.push(msg(9)),
+  ({ctx})=>ctx.readThroughSeqV2=()=>7
+ ]){
+  const x=answered();
+  assert.ok(x.watch.sent(id,x.st,token,true));
+  change(x);
+  assert.equal(x.watch.finish(id,x.st),false,String(change));
+  assert.equal(x.st.unread[0].seq,7);
+ }
+});
+test('same tool schema through signature and post receipts, expand on lookup or failure',()=>{
+ const granted=['qq_get_prompt','qq_send_message','qq_set_signature','qq_post_qzone','qq_qzone_feeds','qq_draw']
+  .map(n=>({name:prefix+n,parameters:{type:'object',properties:{}}}));
+ for(const [topic,action] of [['signature','qq_set_signature'],['post','qq_post_qzone']]){
+  const m=user('【私聊工具·'+topic+'】测试');
+  const items=[m,toolCall(action,'A'),{role:'tool',toolCallId:'A',isError:false,content:[block('ok')]}];
+  const first=project([m],granted);
+  const second=project(items,granted);
+  assert.deepEqual(first.tools,second.tools);
+  assert.equal(second.tools.some(t=>t.name===prefix+'qq_draw'),false);
+  assert.deepEqual(second.messages,items);
+  assert.ok(project([...items,toolCall('qq_get_prompt','B')],granted).tools.length===granted.length);
+  items[2].isError=true;
+  assert.equal(project(items,granted).tools.length,granted.length);
+ }
+});
+test('animated sticker alone keeps image, collection and lookup, captioned tasks keep full tools',()=>{
+ const f=env(),m=f.st.unread[0];
+ m.plain=m.text='[表情包:动画表情]';m.media[0].subType=1;
+ f.prepare();
+ assert.match(f.content[0].text,/^【私聊表情】/);
+ const input={...user(''),content:f.content};
+ const granted=[...tools,{name:prefix+'qq_collect_sticker'}];
+ const small=project([input],granted);
+ assert.equal(small.messages[0].content[1],image);
+ assert.ok(small.tools.includes(granted.at(-1))&&!small.tools.includes(granted[2]));
+ assert.equal(project([input,toolCall('qq_get_prompt','B')],granted).tools,granted);
+ const g=env();g.st.unread[0].plain='画一下[表情包:动画表情]';g.prepare();
+ assert.match(g.content[0].text,/^【私聊托管】/);
+});
+test('compact old private context stays identical across scopes and preserves actual conversation',()=>{
+ const pkt={partial:false,messages:[{seq:1,text:'先聊这个'}],recent:[{text:'已经回复'}]};
+ const old=user('【私聊工具·signature】【会话令牌】token【唤醒】private:42'+'陈旧引导'.repeat(500)+'\n\n【本次消息快照】\n'+JSON.stringify(pkt));
+ const current=user('【私聊工具·post】这一轮的完整人格记忆');
+ const history=[old,user('【私聊托管】'),current];
+ const short=project(history,tools).messages;
+ assert.ok(short[0].content[0].text.length<200);
+ assert.match(short[0].content[0].text,/先聊这个.*已经回复/);
+ assert.equal(short[2],current);
+ assert.deepEqual(short[0],project([...history,photo],tools).messages[0]);
+ assert.ok(old.content[0].text.length>2000);
+});
+test('common tool definitions keep a stable prefix across launches and private scopes',()=>{
+ const granted=['qq_set_signature','qq_wait_for_messages','qq_draw','qq_post_qzone','qq_get_prompt','qq_send_message']
+  .map(n=>({name:prefix+n,parameters:{type:'object',properties:{}}}));
+ const before=JSON.stringify(granted);
+ const sign=project([user('【私聊工具·signature】')],granted);
+ const post=project([user('【私聊工具·post】')],[...granted].reverse());
+ const full=project([user('【私聊托管】')],granted);
+ assert.deepEqual(sign.tools.slice(0,3),post.tools.slice(0,3));
+ assert.deepEqual(sign.tools.slice(0,3),full.tools.slice(0,3));
+ assert.deepEqual(full.tools.map(t=>t.name).sort(),granted.map(t=>t.name).sort());
+ assert.ok(!sign.tools.some(t=>t.name===prefix+'qq_post_qzone'));
+ assert.ok(!post.tools.some(t=>t.name===prefix+'qq_set_signature'));
+ assert.equal(JSON.stringify(granted),before);
+});

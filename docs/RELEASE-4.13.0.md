@@ -1,6 +1,14 @@
-# 大肥鱼管理器 4.13.0 · Rust 标准完整版
+# 大肥鱼管理器 4.13.0 R2 · Rust 标准完整版
 
 Windows x64 请下载 **Dafiyu-Rust-Setup.exe**，用同页的 **SHA256SUMS.txt** 校验下载文件。安装包未签名。GitHub 自动生成的两个源码压缩包仅供开发使用。
+
+## R2 的改动
+
+- **减少重复输入**　内置 DSH 固定常用工具的排列顺序。完成签名、说说等操作后，确认结果时沿用这一轮的工具列表。需要补充工具或调用失败时，可以恢复原授权范围内的完整列表。
+- **精简私聊历史**　去掉旧消息快照中重复的指令，保留对话、上一轮附图和当前输入。单独收到动画表情时仍能看图、收藏和回复。原始会话记录不改写。
+- **避免重复等待**　如果看图时收到的后续来信已有快回复，桥接会核对每条发送记录。还有未读消息、发送失败或记录不全时，继续原有检查。
+
+R2 保持程序版本 4.13.0。已经安装[首版 4.13.0](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v4.13.0)的用户可以按下方步骤覆盖安装。无需调整计价、账号或工具权限。实际缓存命中和费用取决于模型服务返回的用量。
 
 ## 从 4.9.0 升级后有什么变化
 
@@ -14,10 +22,10 @@ Windows x64 请下载 **Dafiyu-Rust-Setup.exe**，用同页的 **SHA256SUMS.txt*
 
 覆盖安装时，安装器校验 4.9.0 标准版中已移除的 2,434 个旧依赖文件，只清理内容匹配的原件。此步骤仅限管理器安装目录，不会扫描独立桥接项目。
 
-安装包 SHA-256 为 `1C7CECB574C304182931D5CE783059C532A7E2B992C4E978C005385636B87C92`。
+安装包 SHA-256 为 `CBC2E71930EB0C2AA63FE37DC25BCD9A240FCA1E2C1FDCE2E40D513C846583DA`。
 
 1. 备份当前配置和数据，停止托管桥接并退出旧管理器。升级已有项目时核对 SnowLuma、QQ Bridge 和原记忆库目录，避免另建空项目。
 2. 使用桌面 DSH 可沿用原设置。使用随包内置版时，在「智能体 → 模型与上下文」启用并选择授权方式。快通道和记忆提取仍使用各自原有配置。
 3. 在「监控 → 运行日志」核对操作结果。若之前收到过口头承诺，请先检查 QQ 上是否已经生效。升级不会重放旧请求。
 
-[项目说明](https://github.com/taoshur/dafiyu-qq-desktop/blob/v4.13.0/README.md) · [配置清单](https://github.com/taoshur/dafiyu-qq-desktop/blob/v4.13.0/docs/CONFIG-INVENTORY.md)
+[项目说明](https://github.com/taoshur/dafiyu-qq-desktop/blob/v4.13.0-r2/README.md) · [配置清单](https://github.com/taoshur/dafiyu-qq-desktop/blob/v4.13.0-r2/docs/CONFIG-INVENTORY.md)

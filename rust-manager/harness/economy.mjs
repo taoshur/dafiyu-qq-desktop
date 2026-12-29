@@ -8,6 +8,16 @@ const prefix='mcp__snowluma__';
 const snapshot='\n\n【本次消息快照】\n';
 const photoTools=new Set(['qq_get_prompt','qq_send_message','qq_get_message_images',
  'qq_list_stickers','qq_send_sticker','qq_memory_query','qq_wait_for_messages']);
+const reactionTools=new Set([...photoTools,'qq_get_sticker_image','qq_collect_sticker','qq_set_wake_config']);
+// Keep common definitions first, independent of MCP discovery order or
+// which optional actions are visible. Only sort a copy of the request's tools.
+const priority=new Map(['qq_send_message','qq_get_prompt','qq_wait_for_messages',
+ 'qq_get_message_images','qq_list_stickers','qq_send_sticker','qq_memory_query']
+ .map((name,i)=>[prefix+name,i]));
+function orderTools(a,b){
+ return ((priority.get(a.name)??99)-(priority.get(b.name)??99))||
+  (a.name===b.name?0:a.name<b.name?-1:1);
+}
 const isPrompt=m=>m.role==='user'&&m.source?.kind==='user';
 const spaceTools=['qq_qzone_feeds','qq_qzone_detail','qq_qzone_images','qq_qzone_like','qq_qzone_comment','qq_qzone_reply'];
 const menus={
@@ -49,26 +59,25 @@ export function project(messages,tools){
  const last=messages.findLastIndex(isPrompt);
  const prompt=textOf(messages[last]);
  const scope=messages[last]?.content.length===1&&/^【私聊工具·(signature|post|space|social|sticker|search)】/.exec(prompt)?.[1];
- if(!scope&&!prompt?.startsWith('【私聊托管】')&&!prompt?.startsWith('【私聊单图】'))return original;
+ const reaction=prompt.startsWith('【私聊表情】')&&messages[last].content.filter(b=>b.type==='image').length===1;
+ if(!scope&&!reaction&&!prompt.startsWith('【私聊托管】')&&!prompt.startsWith('【私聊单图】'))return original;
  const visual=prompt.startsWith('【私聊单图】')&&messages[last].content.filter(b=>b.type==='image').length===1;
- // Keep the current and previous turn complete. Advance in blocks so
- // successive calls in the same turn share the identical model cache prefix.
- const users=[];
- for(const [i,m] of messages.entries())if(isPrompt(m))users.push(i);
- const cut=users[Math.floor((users.length-2)/3)*3]??0;
- const previous=users.at(-2);
- if(cut>0||visual){
+ // Use one stable representation of earlier managed wakes across photo,
+ // social and ordinary turns. Keep the current input in full, including all
+ // attachments. Unknown prompts, persona changes and incomplete packets stay.
+ const previous=messages.findLastIndex((m,i)=>i<last&&isPrompt(m));
+ if(previous>=0){
   const bulk=new Set(),pastImages=new Set();
   original.messages=messages.map((m,i)=>{
-   // Reuse the picture and actual conversation, not the previous wake's
-   // rendered instructions. Keep tool calls paired with their results.
-   if(visual&&i<last&&isPrompt(m)){
+   if(i>=last)return m;
+   if(isPrompt(m)){
     const text=textOf(m);
-    if(text.startsWith('【私聊单图】')||text.startsWith('【私聊托管】')||
-      (text.startsWith('【当前时间】')&&(text.includes('原因：有人拍了一拍')||text.includes('【引导唤醒】'))))
+    if(/^【私聊(?:单图|托管|表情|工具·(?:signature|post|space|social|sticker|search))】/.test(text))
+     return older(m,true,i===previous);
+    if(visual&&text.startsWith('【当前时间】')&&(text.includes('原因：有人拍了一拍')||text.includes('【引导唤醒】')))
      return older(m,true,i===previous);
    }
-   if(visual&&i<previous){
+   if((visual||reaction)&&i<previous){
     if(m.role==='assistant')for(const call of m.content){
      if(call.type==='tool-call'&&call.name===prefix+'qq_get_message_images'&&call.id)pastImages.add(call.id);
     }
@@ -76,7 +85,7 @@ export function project(messages,tools){
      return {...m,content:m.content.map(b=>b.type==='image'?{type:'text',text:'较早的附图已省略，按原消息 ID 可重查。'}:b)};
     }
    }
-   if(i>=cut)return m;
+   if(i>=previous)return m;
    if(m.role==='assistant')for(const call of m.content){
     if(call.type==='tool-call'&&call.name?.startsWith(prefix)&&
        /^(qq_list_stickers|qq_get_recent_messages|qq_get_unread_messages|qq_get_message_images|qq_get_sticker_image)$/.test(call.name.slice(prefix.length)))bulk.add(call.id);
@@ -88,19 +97,20 @@ export function project(messages,tools){
    return older(m);
   });
  }
- // For a simple photo, expose only already-authorized everyday tools on the
- // first step. Keep the same schema after sending so a closing step can reuse
- // the prefix. A lookup (including qq_get_prompt) restores the authorized set.
- if((visual||scope)&&
-   !messages.slice(last+1).some(m=>m.role==='tool'&&m.isError||m.role==='assistant'&&
-     m.content.some(b=>b.type==='tool-call'&&b.name!==prefix+'qq_send_message'))&&
-   ['qq_get_prompt','qq_send_message'].every(n=>tools?.some(t=>t.name===prefix+n))){
-  // DSH may reconstruct the initial schema from the session's tool log.
-  // Use only the authorized subset for this request; keep the actual log intact.
-  original.toolHistory=undefined;
-  const names=visual?photoTools:new Set(['qq_get_prompt','qq_send_message','qq_wait_for_messages',...menus[scope]]);
-  original.tools=tools.filter(t=>t.name.startsWith(prefix)&&names.has(t.name.slice(prefix.length))||
+ // Keep the same authorized schema through a successful scoped action
+ // and its confirmation. Explicit lookup, failed results and unexpected calls
+ // still restore the complete set. Never add tools absent from the header.
+ if((visual||reaction||scope)&&['qq_get_prompt','qq_send_message'].every(n=>tools?.some(t=>t.name===prefix+n))){
+  const names=visual?photoTools:reaction?reactionTools:new Set(['qq_get_prompt','qq_send_message','qq_wait_for_messages',...menus[scope]]);
+  const subset=tools.filter(t=>t.name.startsWith(prefix)&&names.has(t.name.slice(prefix.length))||
     scope==='search'&&/^mcp__web-search-safe__web_(search|fetch)$/.test(t.name));
+  const expand=messages.slice(last+1).some(m=>m.role==='tool'&&m.isError||m.role==='assistant'&&
+    m.content.some(b=>b.type==='tool-call'&&b.name!==prefix+'qq_send_message'&&
+     (visual||b.name===prefix+'qq_get_prompt'||b.name===prefix+'qq_wait_for_messages'||!subset.some(t=>t.name===b.name))));
+  if(!expand){
+   original.toolHistory=undefined;
+   original.tools=subset;
+  }
  }
  if(original.tools?.some(t=>t.name===prefix+'qq_send_message'&&t.parameters?.type==='object')){
   original.tools=original.tools.map(t=>{
@@ -109,7 +119,7 @@ export function project(messages,tools){
    original.toolHistory=undefined;
    return {...t,parameters:{...t.parameters,properties:{...t.parameters.properties,
     finishReply:{type:'boolean',description:'仅当本次私聊发送就是最后一个动作时填 true。还有后续任务时省略。'}}}};
-  });
+  }).sort(orderTools);
  }
  return original;
 }

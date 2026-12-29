@@ -1,8 +1,16 @@
 # 大肥鱼桌面控制中心 · Rust 重构版
 
-**[下载 4.13.0 标准完整版 · Windows x64](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.13.0/Dafiyu-Rust-Setup.exe)**　[校验与安装](#download) · [发布说明](docs/RELEASE-4.13.0.md) · [配置文件清单](docs/CONFIG-INVENTORY.md)
+**[下载 4.13.0 R2 标准完整版 · Windows x64](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.13.0-r2/Dafiyu-Rust-Setup.exe)**　[校验与安装](#download) · [发布说明](docs/RELEASE-4.13.0.md) · [配置文件清单](docs/CONFIG-INVENTORY.md)
 
 大肥鱼管理器用 **Rust 和 Tauri 2** 重构了桌面主程序。你可以在一个窗口管理 SnowLuma、QQ Bridge 和 DeepSeek Harness，查看长期记忆、翻阅日记、配置点歌翻唱。普通文字可以直接由 Rust 常驻桥接回复，复杂任务按需唤醒智能体。
+
+### 4.13.0 R2 · 内置智能体私聊优化
+
+签名和空间操作完成后，智能体确认结果时继续使用本轮的工具列表。单独收到动画表情时，保留看图、收藏表情和回复等常用工具。收到带任务的图片时，仍可调用相应工具。
+
+看图期间发来的文字如果已经得到快回复，桥接会逐条核对发送记录。确认全部处理完后，桥接在本机结束这一轮，减少重复等待和模型调用。私聊历史中重复的指令也会精简，原始会话和长期记忆保留。缓存命中情况以模型服务返回的用量为准。
+
+**已安装 4.13.0 的用户**可备份数据、停止托管服务并退出管理器，再用 R2 覆盖安装到原目录。程序仍显示 4.13.0，通过下方的 SHA-256 区分两个安装包。无需重新选择账号或 API。
 
 ### 签名与 QQ 空间
 
@@ -27,7 +35,7 @@
 - **DeepSeek 账号** 点击「登录 DeepSeek 账号」，在系统浏览器完成官方授权，回到管理器选择「使用账号」并确认。此方式不要求先配置 API Key。切回 API 或桌面版并重启回复服务后，可检查并退出内置账号。
 - 账号、API 和桌面版各自保留 DSH 会话。内置选模失败不会自动改用其他授权方式。「隔离试聊」仅支持 API。快通道和记忆提取仍按原配置独立调用，切换智能体不会一并切换这些费用。桥接用量为估算，实际消费以相应服务的账单为准。
 
-私聊收到图片时，首答前的等待工具会把模型阅读时间算进静默时间，最多额外等待 1.2 秒。此限制只适用于最近一条尚未回应、仍在未读队列的私聊图片，不改变群聊和回复后观察规则。
+私聊收到图片时，首答前的等待工具会把模型阅读时间算进静默时间，最多额外等待 1.2 秒。此限制只适用于最近一条尚未回应、仍在未读队列的私聊图片，群聊沿用原观察规则。
 
 内置服务按项目独立存放 DSH 会话，沿用原桥接的人格、记忆、日记与聊天配置。已有桌面会话不会合并。切换桥接目录时需重新确认启用。试用版仅提供 QQ 专用预设，不包含独立桌面窗口、Office 或语音输入。
 
@@ -216,18 +224,18 @@ Windows x64 版本在完整桥接之外新增独立 Rust 文字引擎。默认�
 
 <a id="download"></a>
 
-## 下载 4.13.0 安装包
+## 下载 4.13.0 R2 安装包
 
 | 文件 | 用途 |
 | --- | --- |
-| [Dafiyu-Rust-Setup.exe](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.13.0/Dafiyu-Rust-Setup.exe) | Windows x64 标准完整版，104,342,702 字节，约 99.51 MiB。普通用户下载这一项。 |
-| [SHA256SUMS.txt](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.13.0/SHA256SUMS.txt) | 核对安装包是否完整。 |
-| [Source code](https://github.com/taoshur/dafiyu-qq-desktop/tree/v4.13.0) | 对应版本的项目源码。第三方运行包和构建依赖需按[构建说明](docs/WINDOWS-BUILD.md)另行准备。 |
+| [Dafiyu-Rust-Setup.exe](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.13.0-r2/Dafiyu-Rust-Setup.exe) | Windows x64 标准完整版，104,344,067 字节，约 99.51 MiB。普通用户下载这一项。 |
+| [SHA256SUMS.txt](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.13.0-r2/SHA256SUMS.txt) | 核对安装包是否完整。 |
+| [Source code](https://github.com/taoshur/dafiyu-qq-desktop/tree/v4.13.0-r2) | 对应版本的项目源码。第三方运行包和构建依赖需按[构建说明](docs/WINDOWS-BUILD.md)另行准备。 |
 
 安装包尚未签名，Windows 可能提示未知发布者。在下载目录打开 PowerShell，运行 `Get-FileHash .\Dafiyu-Rust-Setup.exe -Algorithm SHA256`，核对结果与下方或发布页清单是否一致。
 
 ```text
-1C7CECB574C304182931D5CE783059C532A7E2B992C4E978C005385636B87C92
+CBC2E71930EB0C2AA63FE37DC25BCD9A240FCA1E2C1FDCE2E40D513C846583DA
 ```
 
 ### 安装包里有什么

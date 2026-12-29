@@ -326,20 +326,41 @@ function privateObservation(){
   const scope=reason==='private'&&content.length===1&&!m.hasMedia&&!m.media?.length&&!m.hasForward&&
     !m.replyToMessageId&&!m.quote&&!m.quoteTargetIsSelf&&text.length<=160&&typeof actions!=='undefined'&&
     v2ToolEnabled('getPrompt')&&v2ToolEnabled('sendMessage')&&actions.topic(key,st,text,m);
-  const label=photo?'【私聊单图】先看附图。需要更多工具时先调用 qq_get_prompt，下步恢复完整授权工具。':
+  // A lone animated sticker is not an image editing request. Keep the
+  // attachment and sticker operations available, without advertising unrelated
+  // system tools. Captioned images, quotes and compound tasks stay intact.
+  const reaction=reason==='private'&&!scope&&!photo&&!m.hasForward&&!m.replyToMessageId&&!m.quote&&!m.quoteTargetIsSelf&&
+    m.media?.length===1&&m.media[0].kind==='image'&&content.filter(b=>b.type==='image').length===1&&
+    /^\[表情包[:：]动画表情\]$/.test(text)&&v2ToolEnabled('getPrompt')&&v2ToolEnabled('sendMessage');
+  const label=reaction?'【私聊表情】需要其他工具时先调用 qq_get_prompt，下步恢复完整授权工具。':photo?'【私聊单图】先看附图。需要更多工具时先调用 qq_get_prompt，下步恢复完整授权工具。':
    scope?'【私聊工具·'+scope+'】结合本次来信和近期话题判断。是否行动、写什么由你决定，可以拒绝。闲聊、查看、追问不授权重新发布或修改。需要其他工具先用 qq_get_prompt。':'【私聊托管】';
   content[0]={...content[0],text:label+'\n'+content[0].text+
    '\n【本次私聊收尾】若为首次引导，仍先读取角色和工具。本条收尾规则优先于常规沉睡等待。正常回复请用 qq_send_message。若这次发送就能完成所有事情，设 finishReply=true；还要发表情、执行任务或安排主动联系时不要设。完成后直接结束，后续来信由本机监听，不用再等、查状态或重复标记。需要主动安排下次联系时仍按原规则设置。'};
   return {reason,seq:m.seq,token:st.agentToken,wake:st.wakeConfig.lastWakeAt,sid:state.sessions[key],sent:false,photo};
+ }
+ // A fast reply may have finished while an image was being processed. Only
+ // bridge-confirmed, contiguous pairs may extend the watermark. Never infer
+ // delivery from an empty queue or an assistant message alone.
+ function confirmedThrough(st,r){
+  const last=st.lastUnreadSeq;
+  if(!Number.isSafeInteger(last)||last<r.seq||last-r.seq>8||readThroughSeqV2(st)!==last)return false;
+  if(last===r.seq)return true;
+  if(r.reason!=='private'||!Array.isArray(st.recentMessages))return false;
+  const rows=st.recentMessages.slice(-32);
+  for(let seq=r.seq+1;seq<=last;seq++){
+   const i=rows.findIndex(m=>m.seq===seq&&!m.isSelf&&!m.recalled&&m.answeredBy==='fast');
+   if(i<0||!rows.some((m,j)=>j>i&&m.isSelf&&!m.recalled&&Array.isArray(m.fastReplySeqs)&&m.fastReplySeqs.includes(seq)))return false;
+  }
+  return true;
  }
  function current(key,st){
   const r=receipts.get(st);
   if(!r||r.sid!==state.sessions[key]||r.token!==st.agentToken||r.wake!==st.wakeConfig.lastWakeAt||
      socialV2.conversations.get(key)!==st||cfg.socialV2?.enabled===false||
      !pendingWakeKeys.has(key)||socialV2.paused||!sessionAllowed(key)||!v2ToolEnabled('markRead')||
-     st.lastWakeReason!==r.reason||st.unread.length!==1||st.lastUnreadSeq!==r.seq||
+     st.lastWakeReason!==r.reason||st.unread.length!==1||
      st.unread[0].seq!==r.seq||st.unread[0].recalled||st.unread[0].answeredBy||
-     !agentIncoming(st.unread[0])||!st.modelSeenSeqs?.has(r.seq)||readThroughSeqV2(st)!==r.seq||
+     !agentIncoming(st.unread[0])||!st.modelSeenSeqs?.has(r.seq)||!confirmedThrough(st,r)||
      wakeConfigUpdatedKeys.has(key)||markReadCalledKeys.has(key))return null;
   return r;
  }

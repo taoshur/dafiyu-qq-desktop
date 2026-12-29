@@ -19,9 +19,17 @@ foreach ($case in 'signature','post') {
 Remove-Item Env:DF_SOCIAL
 ```
 
+### 内置 DSH 回归
+
+在 `rust-manager` 目录使用随包 Node 运行以下测试。工具顺序、图片上下文和并发快回复用离线样本验证。实际缓存命中率需查看模型服务的用量记录。
+
+```powershell
+.\stage\resources\SnowLuma\node.exe --test harness/economy.test.mjs harness/runtime.test.mjs harness/account.test.mjs
+```
+
 ## 历史版本覆盖验收
 
-覆盖安装测试可使用 4.8.0 或 4.6.0 标准完整版作为基线。隔离安装不会清理本机旧程序，旧版移除逻辑需要用独立样本测试。发布时同时上传 `Dafiyu-Rust-Setup.exe` 和 `SHA256SUMS.txt`。
+R2 支持用 GitHub 发布的首版 4.13.0 标准完整版做同版本覆盖测试。也可使用 4.9.0、4.8.0 或 4.6.0。隔离安装不会清理本机旧程序，旧版移除逻辑需要用独立样本测试。发布时同时上传 `Dafiyu-Rust-Setup.exe` 和 `SHA256SUMS.txt`。
 
 使用干净的独立目录准备管理器、桥接、随包 Node 和配套原生模块，运行[驻留和迁移测试](../rust-manager/RESIDENT_AND_MIGRATION.md)。本地验证目录可执行文件与安装器的验证分开记录。不要将用户的配置、原数据库、测试副本或日志打进安装包。
 
