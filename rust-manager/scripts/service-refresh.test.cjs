@@ -354,3 +354,43 @@ test('stable service probes slow down and a native change bypasses the delay',as
   assert.deepEqual([...c.timers.values()],[fast]);
  }
 });
+
+test('service summary pauses only a managed reply service and keeps ports available',()=>{
+ const c=setup(),s=c.snapshot(1);
+ c.api.pauseReplies=()=>{};
+ s.residentEngine={paused:false,replyEnabled:true};
+ c.state.control.records={bridge:{pid:22,startMs:1000}};
+ assert.doesNotMatch(c.servicesPage(s),/id="home-pause"/);
+ s.services[0].owned=true;
+ assert.match(c.servicesPage(s),/id="home-pause"[^>]*>暂停回复/);
+ assert.match(c.servicesPage(s),/连接端口与进程/);
+ s.residentEngine.paused=true;
+ assert.match(c.servicesPage(s),/id="home-pause"[^>]*>恢复回复/);
+ c.state.info={safeMode:true};
+ assert.doesNotMatch(c.servicesPage(s),/id="home-pause"/);
+});
+
+test('weekly chart includes seven local days and rejects malformed counts',()=>{
+ const c=setup();
+ vm.runInNewContext(fs.readFileSync(__dirname+'/../ui/pages/overview.js','utf8'),c);
+ const report={day:'2027-01-02',weekRequests:[0,1,2,3,4,5,6]};
+ const html=c.homeWeek(report);
+ assert.match(html,/12\/27/);
+ assert.match(html,/今天 · 6 次/);
+ assert.equal(html.match(/class="week-col"/g).length,7);
+ assert.equal(c.homeWeek({...report,weekRequests:[0,-1,2,3,4,5,6]}),'');
+ assert.equal(c.homeWeek(null),'');
+});
+test('on-demand DSH has no independent online requirement on either page',()=>{
+ const c=setup();
+ Object.assign(c.state,{bili:{},douyin:{},setup:{},settings:{onboardingDismissed:true},control:{enabled:true,records:{}}});
+ Object.assign(c,{serviceCheckedAt:()=>'',onboardingDismissed:()=>true});
+ vm.runInNewContext(fs.readFileSync(__dirname+'/../ui/pages/overview.js','utf8'),c);
+ const plan=['snowluma','bridge','dsh'].map(id=>({id,name:id,embedded:id==='dsh'}));
+ const snap={plan,qq:{state:'ready'},services:plan.map(p=>({...p,state:p.embedded?'stopped':'running'}))};
+ assert.match(c.overview(snap),/2\/2 个组件在线/);
+ assert.match(c.servicesPage(snap),/2\/2 组件在线/);
+ plan[2].embedded=false;
+ assert.match(c.overview(snap),/2\/3 个组件在线/);
+ assert.match(c.servicesPage(snap),/2\/3 组件在线/);
+});

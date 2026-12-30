@@ -1,6 +1,8 @@
 //! Shared context selection for resident and adapter private replies.
 #[path = "diary_context.rs"]
-mod diary_context;
+pub(crate) mod diary_context;
+#[path = "diary_task.rs"]
+pub(crate) mod diary_task;
 use crate::memory::safe_integer;
 use serde_json::{json, Value as V};
 use std::collections::HashSet;
@@ -74,6 +76,121 @@ pub fn small(t: &str) -> bool {
     ) || t == "哈"
         || noise(t)
 }
+// Only explicit references can extend a photo discussion. A different
+// incoming topic, gap, recall or attachment ends it immediately.
+pub fn photo_reference(text: &str, rows: &[V], now: i64) -> Option<u64> {
+    use std::sync::LazyLock;
+    static QUESTION: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?:看不懂|没看懂|听不懂|解释|说了?什么|在说啥|什么意思).{0,8}(?:她|他|它|图)|",
+            r"(?:他|她|它|图里|图上|上面)(?:在|是)?说(?:了?什么|的|啥)|",
+            r"(?:这|那|刚才|上)(?:张)?(?:图|截图)|",
+            r"第[一二三四五六七八九十百零两0-9]{1,4}(?:条|题|行|段|页|点|项|个知识点)|",
+            r"^(?:你|麻烦你|请)?(?:能不能|能|可以)?(?:帮我|给我)?(?:翻译(?:一下|下)?|译成(?:中文|英文))",
+            r"(?:吗|嘛)?[？?。！!]*$|^(?:这|那|我)?(?:个)?(?:看不懂|什么意思|写的什么|怎么解|怎么做)(?:啊|呀|呢|嘛|吗|[？?。！!🥹🥺])*$"
+        )).unwrap()
+    });
+    let related = |t: &str| {
+        let t = t.trim();
+        t.len() <= 240
+            && !t.starts_with('/')
+            && QUESTION.is_match(t)
+            && !has(
+                t,
+                &[
+                    "不用翻译",
+                    "别翻译",
+                    "不翻译",
+                    "换个话题",
+                    "另一张",
+                    "翻译软件",
+                    "不说了",
+                    "讲完了",
+                    "我会了",
+                    "做完了",
+                ],
+            )
+    };
+    if !related(text) {
+        return None;
+    }
+    let mut last = None;
+    for m in rows
+        .iter()
+        .rev()
+        .take(16)
+        .filter(|m| m["isSelf"] != true)
+        .take(3)
+    {
+        let seq = sequence(&m["seq"]).filter(|x| *x > 0)?;
+        let age = now.checked_sub(safe_integer(&m["time"])?)?;
+        if !(0..=600_000).contains(&age)
+            || m["recalled"] == true
+            || m["hasForward"] == true
+            || last.is_some_and(|prev| prev != seq + 1)
+        {
+            return None;
+        }
+        let media = m["media"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if !media.is_empty() {
+            let image = &media[0];
+            return (media.len() == 1
+                && image["kind"] == "image"
+                && image["emojiId"].is_null()
+                && (image["subType"].is_null()
+                    || image["subType"] == 0
+                    || image["subType"] == "0")
+                && !s(&image["summary"]).contains("动画表情"))
+            .then_some(seq);
+        }
+        if m["hasMedia"] == true || !related(line(m)) {
+            return None;
+        }
+        last = Some(seq);
+    }
+    None
+}
+
+// This is evidence of receipt only. Never infer that an image was
+// understood, or close unrelated plans just because a photo arrived.
+fn received_photo(work: &V, rows: &[V], seq: u64) -> bool {
+    let Some(cursor) = sequence(&work["seq"]) else {
+        return false;
+    };
+    rows.iter().any(|m| {
+        m["isSelf"] != true
+            && eligible(m, seq)
+            && sequence(&m["seq"]).is_some_and(|q| q > cursor)
+            && m["media"].as_array().is_some_and(|ms| {
+                ms.iter().any(|img| {
+                    img["kind"] == "image"
+                        && img["emojiId"].is_null()
+                        && (img["subType"].is_null()
+                            || img["subType"] == 0
+                            || img["subType"] == "0")
+                        && !s(&img["summary"]).contains("动画表情")
+                })
+            })
+    })
+}
+fn awaiting_photo(t: &str) -> bool {
+    has(t, &["图", "照片"])
+        && has(
+            t,
+            &[
+                "等待",
+                "等对方",
+                "让对方发",
+                "要求先看",
+                "还没发",
+                "尚未提供",
+                "还没收到",
+                "等发",
+                "等看",
+            ],
+        )
+}
+
 pub fn related_query(text: &str) -> String {
     let mut out = text.to_owned();
     for set in [
@@ -326,6 +443,8 @@ fn cancelled(t: &str) -> bool {
 mod continuity;
 #[path = "exchange.rs"]
 pub(crate) mod exchange;
+#[path = "explain.rs"]
+pub(crate) mod explain;
 #[path = "topics.rs"]
 mod topics;
 
@@ -386,6 +505,54 @@ pub fn prepare(i: Input<'_>) -> V {
         // A restored session may still belong to the account that created it.
         return json!({"history":"","summary":"","memory":"","card":card_for(i.card,i.text,i.owner,false,i.fast,"")});
     }
+    // Recheck diary status before light turns (emoji, acknowledgments).
+    if let Some(fact) = diary_context::verify(&i, &rows[..before]) {
+        let history = select(
+            &rows[..before],
+            i.seq,
+            n.min(cap(&i.fast["historyCount"], n)).min(6),
+            b.min(340),
+        );
+        let mut result = output(i, history, String::new(), 0, "", "");
+        result["diaryFact"] = fact;
+        return result;
+    }
+    if let Some((history, checked)) = explain::context(&i, &rows[..before]) {
+        let mut result = output(i, history, String::new(), 0, "", "");
+        result["study"] = json!(true);
+        if !checked.is_empty() {
+            result["traversal"] = json!(checked);
+        }
+        return result;
+    }
+    // A vocative alone does not refer to an old task or an identity dispute.
+    if exchange::vocative(i.text) {
+        return output(i, String::new(), String::new(), 0, "", "");
+    }
+    let tone = if i.me.is_empty() || !i.key.starts_with("private:") {
+        ""
+    } else {
+        continuity::tone(i.text, &rows[..before], i.seq, i.now)
+    };
+    // Emoji and acknowledgements carry no retrieval query. A delayed greeting
+    // must not revive an old task, even if the daily note is still valid.
+    if exchange::light(i.text) {
+        let recent = &rows[..before];
+        let start = recent
+            .iter()
+            .rposition(|m| {
+                safe_integer(&m["time"])
+                    .is_some_and(|at| i.now > 0 && i.now.saturating_sub(at) > 900_000)
+            })
+            .map_or(0, |n| n + 1);
+        let history = select(
+            &recent[start..],
+            i.seq,
+            n.min(6).min(cap(&i.fast["historyCount"], n)),
+            b.min(400),
+        );
+        return output(i, history, String::new(), 0, "", tone);
+    }
     // When a recent note covers this thread, keep a few turns of overlap.
     // Fall back to the full window when there is a gap or the prompt refers back explicitly.
     let fresh = !s(&i.st["summary"]).trim().is_empty()
@@ -407,30 +574,27 @@ pub fn prepare(i: Input<'_>) -> V {
         n.min(cap(&i.fast["historyCount"], n)),
         b,
     );
-    if let Some(fact) = diary_context::verify(&i, &rows[..before]) {
-        // Summaries may repeat old promises as facts. Keep the immediate exchange only.
-        let mut result = output(i, history, String::new(), 0, "", "");
-        result["diaryFact"] = fact;
-        return result;
-    }
     let mut seen = HashSet::new();
     let mut chunks = Vec::new();
     let evidence = continuity::gather(&i, &rows[..before], &history, kind);
+    let received = received_photo(work, &rows[..before], i.seq);
     let summary = s(&i.st["summary"])
         .split_inclusive(['。', '！', '；', '\n'])
-        .filter(|part| evidence.keep(part) && !history.contains(part))
+        .filter(|part| {
+            evidence.keep(part) && !history.contains(part) && !(received && awaiting_photo(part))
+        })
         .collect::<String>();
-    let tone = if i.me.is_empty() || !i.key.starts_with("private:") {
-        ""
-    } else {
-        continuity::tone(i.text, &rows[..before], i.seq, i.now)
-    };
     if m > 0 {
         let work = topics::select(&i, &history, kind);
+        let query = exchange::focus(i.text, &history, kind);
         for row in work
             .lines()
             .chain(evidence.notes.iter().map(String::as_str))
-            .chain(i.memory.lines().filter(|line| evidence.keep(line)))
+            .chain(
+                i.memory
+                    .lines()
+                    .filter(|line| evidence.keep(line) && exchange::relevant(line, &query)),
+            )
         {
             let t = row.trim();
             if t.strip_prefix("- ").is_some_and(|v| {

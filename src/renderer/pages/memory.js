@@ -79,15 +79,12 @@ function memoryPage() {
       item.deleted ? '<span class="tag bad">已删除</span>' : '',
       item.lifecycle_state ? `<span class="meta-pill">${item.lifecycle_state === 'archived' ? '已归档' : item.lifecycle_state === 'dormant' ? '休眠' : '活跃'}</span>` : ''
     ].filter(Boolean).join(' ');
-    return `<tr class="memory-row ${Number(m.selected) === id ? 'is-selected' : ''}" data-memory-id="${id}" data-memory-kind="${esc(recordKind)}">
-      <td><span class="tag">${esc(memoryKindLabel(kind))}</span></td>
-      <td><b>${esc(title)}</b><span class="memory-detail">${esc(detail)}</span></td>
-      <td>${esc(subject)}</td>
-      <td>${esc(date)}</td>
-      <td>${Number.isFinite(confidence) ? confidence.toFixed(2) : '—'}</td>
-      <td>${tags}</td>
-    </tr>`;
-  }).join('');
+    return `<button type="button" class="memory-record ${Number(m.selected)===id?'is-selected':''}" aria-pressed="${Number(m.selected)===id}" data-memory-id="${id}" data-memory-kind="${esc(recordKind)}">
+       <span class="record-who"><strong>${esc(subject)}</strong><span>${esc(memoryKindLabel(kind))}</span><time>${esc(date)}</time></span>
+       <b>${esc(title)}</b>${detail?`<span class="record-summary">${esc(detail.slice(3))}</span>`:''}
+       <span class="record-labels">${tags}${Number.isFinite(confidence)?`<span>可信度 ${confidence.toFixed(2)}</span>`:''}</span>
+     </button>`;
+   }).join('');
 
   const selected = m.detail?.candidate || null;
   const evidence = m.detail?.evidence || [];
@@ -137,16 +134,27 @@ function memoryPage() {
   `;
 
   return `
-    <p class="service-detail">${modeTest ? '练习副本仅供查看，不影响真实记忆。' : '大肥鱼会根据对话来源和内容自动整理记忆。需要纠错时可以解锁编辑，日记里的感受不会直接写成事实。'}</p>
+    <p class="service-detail">${modeTest ? '练习副本仅供查看，不影响真实记忆。' : '记忆默认只读，纠错时可解锁编辑。日记里的感受不会直接写成事实。'}</p>
     <div class="memory-toolbar" style="margin-top:12px">
       <div class="segmented">
         <button class="btn ${m.mode === 'prod' ? 'primary' : ''}" data-memory-mode="prod" type="button">真实记忆</button>
         <button class="btn ${m.mode === 'test' ? 'primary' : ''}" data-memory-mode="test" type="button">练习副本</button>
       </div>
       ${modeTest && !testExists ? '<button class="btn" id="memory-init-test" type="button">创建练习副本</button>' : ''}
-      ${m.mode === 'prod' && !m.reviewUnlocked ? '<button class="btn danger" id="memory-unlock" type="button">解锁编辑</button>' : ''}
+      ${m.mode === 'prod' && !m.reviewUnlocked ? '<button class="btn" id="memory-unlock" type="button">解锁编辑</button>' : ''}
       ${m.mode === 'prod' && m.reviewUnlocked ? '<span class="meta-pill">已解锁编辑</span>' : ''}
       <button class="btn" id="memory-refresh" type="button">刷新</button>
+       <span class="meta-pill">${modeTest?'仅供练习':status.extract&&status.ingest?'自动整理':'提取已停用'}</span>
+         <button class="btn" id="memory-insights" type="button">记忆体检与整理</button>
+      <details data-preserve-open="memory-tools" class="memory-tools" ${m.showDeleted?'open':''}>
+         <summary class="btn" data-guide-target="maibot-import">管理记忆</summary><div class="memory-filters">
+         <button class="btn" id="memory-show-deleted" type="button">${m.showDeleted ? '隐藏已删除' : '显示已删除'}</button>
+        <button class="btn" id="memory-add-fact" type="button">新增事实</button>
+        <button class="btn" id="memory-add-event" type="button">新增事件</button>
+        <button class="btn" id="memory-maibot-import" type="button">导入 MaiBot 记忆</button>
+        <button class="btn" id="memory-qqbridge-import" type="button">导入旧 qqbridge 记忆库</button>
+        </div>
+       </details>
     </div>
     <div class="grid grid-4 memory-stats">
       <section class="card stat"><span>有效事实</span><b>${counts.facts}</b><small>人物与偏好</small></section>
@@ -154,6 +162,23 @@ function memoryPage() {
       <section class="card stat"><span>进行中的安排</span><b>${status.quality?.plans ?? '—'}</b><small>仍在有效期内的计划</small></section>
       <section class="card stat"><span>数据库自检</span><b class="${status.integrity === 'ok' ? 'ok' : 'warn'}">${status.integrity === 'ok' ? '正常' : '需检查'}</b><small>数据库 ${fmtSize(status.file.size)} + 写日志 ${fmtSize(status.wal.size)}</small></section>
     </div>
+    <details class="service-advanced" data-preserve-open="memory-maintenance" ${status.extraction?.failed>(status.extraction?.historical??0)?'open':''}>
+       <summary>记忆质量与提取状态</summary>
+     <section class="card panel" style="margin-top:14px">
+      <div class="section-title"><h3>记忆质量</h3><span>${modeTest?'练习副本':status.extract && status.ingest ? '自动整理' : '提取已停用'}</span></div>
+      <div class="actions">
+        <span class="meta-pill">后台观察 ${status.quality?.watching ?? '—'}</span>
+        <span class="meta-pill">自动归档 ${status.quality?.archived ?? '—'}</span>
+        <span class="meta-pill">已替代事实 ${status.quality?.superseded ?? '—'}</span>
+        <span class="meta-pill">历史失败标记无重试批次 ${status.quality?.orphaned ?? '—'}</span>
+        <button class="btn" data-open-page="performance" type="button">查看召回用量</button>
+        <button class="btn" data-memory-growth="1" type="button">人格成长</button>
+      </div>
+      <details style="margin-top:10px"><summary>来源与存储</summary><p class="service-detail">${esc(status.dbPath)}</p>
+        <p class="service-detail">最近 30 条外部参考资料单独保存，不会自动转为 QQ 长期事实。</p>
+        ${status.quality?.imports?.map(row=>`<p>${row.source_type==='douyin'?'抖音':'MaiBot'} · ${esc(row.summary)}</p>`).join('') || ''}
+      </details>
+    </section>
     ${status.extraction ? `<section class="card panel" style="margin-top:14px">
       <div class="section-title"><h3>消息提取</h3><span>共 ${Number(counts.messages)} 条消息</span></div>
       <div class="actions"><span class="meta-pill">已处理 ${Number(status.extraction.done)}</span>
@@ -163,7 +188,8 @@ function memoryPage() {
       ${status.extraction.historical ? '<p class="service-detail">历史标记来自 7 天前的消息，未关联重试批次。原消息仍保留，不会自动重发。</p>' : ''}
       ${status.extraction.failed > (status.extraction.historical ?? 0) ? '<p class="service-detail">仅有完整失败批次的消息可手动重试，不会自动重发旧消息。</p>' : ''}
     </section>` : ''}
-    ${m.dead && m.dead.length ? `<section class="card panel" style="margin-top:14px">
+    </details>
+     ${m.dead && m.dead.length ? `<section class="card panel" style="margin-top:14px">
       <div class="section-title"><h3>提取失败的批次</h3><span>${m.dead.length} 个失败批次</span></div>
       <p class="service-detail">重试会将本批次的消息重新排队，沿用现有模型和自动整理规则。</p>
       <div class="memory-table-wrap"><table class="table memory-table">
@@ -179,37 +205,16 @@ function memoryPage() {
       </table></div>
     </section>` : ''}
     <section class="card panel" style="margin-top:14px">
-      <div class="section-title"><h3>记忆质量</h3><span>${modeTest?'练习副本':status.extract && status.ingest ? '自动整理' : '提取已停用'}</span></div>
-      <div class="actions">
-        <span class="meta-pill">后台观察 ${status.quality?.watching ?? '—'}</span>
-        <span class="meta-pill">自动归档 ${status.quality?.archived ?? '—'}</span>
-        <span class="meta-pill">已替代事实 ${status.quality?.superseded ?? '—'}</span>
-        <span class="meta-pill">历史失败标记无重试批次 ${status.quality?.orphaned ?? '—'}</span>
-        <button class="btn" data-open-page="performance" type="button">查看召回用量</button>
-        <button class="btn" data-memory-growth="1" type="button">人格成长</button>
-      </div>
-      <details style="margin-top:10px"><summary>来源与存储</summary><p class="service-detail">${esc(status.dbPath)}</p>
-        <p class="service-detail">最近 30 条外部参考资料单独保存，不会自动转为 QQ 长期事实。</p>
-        ${status.quality?.imports?.map(row=>`<p>${row.source_type==='douyin'?'抖音':'MaiBot'} · ${esc(row.summary)}</p>`).join('') || ''}
-      </details>
-    </section>
-    <section class="card panel" style="margin-top:14px">
       <div class="section-title"><h3>查找记忆</h3><span>当前查看：${sourceLabel}</span></div>
       <div class="memory-filters">
         <div class="segmented">
-          ${Object.entries({facts:'人物与事实',events:'经历与事件',plans:'进行中'}).map(([t,label]) => `<button class="btn ${m.type === t ? 'primary' : ''}" data-memory-type="${t}" type="button">${label}</button>`).join('')}
+          ${Object.entries({facts:'人物与事实',events:'经历与事件',plans:'进行中的安排'}).map(([t,label]) => `<button class="btn ${m.type === t ? 'primary' : ''}" data-memory-type="${t}" type="button">${label}</button>`).join('')}
         </div>
         <input id="memory-search" class="input" placeholder="搜索内容、人物或关键词" value="${esc(m.q)}" />
         <input id="memory-from" class="input" type="date" value="${esc(m.dateFrom)}" title="起始日期" />
         <input id="memory-to" class="input" type="date" value="${esc(m.dateTo)}" title="结束日期" />
         <button class="btn primary" id="memory-apply-filters" type="button">筛选</button>
-        <button class="btn" id="memory-insights" type="button">记忆体检与整理</button>
           <button class="btn" id="memory-reset-filters" type="button">重置</button>
-        <button class="btn" id="memory-show-deleted" type="button">${m.showDeleted ? '隐藏已删除' : '显示已删除'}</button>
-        <button class="btn" id="memory-add-fact" type="button">新增事实</button>
-        <button class="btn" id="memory-add-event" type="button">新增事件</button>
-        <button class="btn" id="memory-maibot-import" data-guide-target="maibot-import" type="button">导入 MaiBot 记忆</button>
-        <button class="btn" id="memory-qqbridge-import" type="button">导入旧 qqbridge 记忆库</button>
       </div>
       <div class="memory-result-meta">共 ${m.list?.total ?? 0} 条，显示 ${rows.length} 条
         <button class="btn" id="memory-prev" type="button" ${m.page <= 1 ? 'disabled' : ''}>上一页</button>
@@ -217,10 +222,7 @@ function memoryPage() {
         <button class="btn" id="memory-next" type="button" ${(m.page * m.pageSize) >= (m.list?.total ?? 0) ? 'disabled' : ''}>下一页</button>
       </div>
       <div class="memory-table-wrap" data-guide-target="memory-list">
-        <table class="table memory-table">
-          <thead><tr><th>会变成</th><th>内容</th><th>涉及谁</th><th>时间</th><th>可信度</th><th>范围 / 状态</th></tr></thead>
-          <tbody>${table || '<tr><td colspan="6" class="log-empty">没有匹配记录</td></tr>'}</tbody>
-        </table>
+        ${table || '<p class="log-empty">没有匹配记录</p>'}
       </div>
     </section>
     <section class="card panel" style="margin-top:14px">

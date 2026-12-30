@@ -2,6 +2,106 @@ use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
 
+// Only a standalone imperative can select a public write. The model gets
+// neither conversation history nor raw role cards, identifiers or tool names.
+#[napi]
+pub fn social_draft(kind: String, text: String) -> V {
+    static SINGLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:大肥鱼[，, ]*)?(?:请|麻烦)?(?:你)?(?:现在|去|快去)?(?:(?:换|改|更新)(?:一?个|一下|下)?(?:你的|自己的)?(?:QQ|个性)?签名|(?:发|更新)(?:一?条|一?个|一下|下)?(?:QQ空间|空间)?说说)(?:吧|呀|啦|嘛|呗)?(?:[，, ]*(?:内容)?你自己(?:定|决定|想|选))?[。！!~～]*$").unwrap()
+    });
+    if text.len() > 150
+        || !SINGLE.is_match(&text)
+        || crate::shared::action_topic(&text, &[], 0) != kind
+    {
+        return V::Null;
+    }
+    let target = match kind.as_str() {
+        "signature" => "换一条自己的 QQ 个性签名，25 字以内",
+        "post" => "发一条自己的 QQ 空间纯文字说说，80 字以内",
+        _ => return V::Null,
+    };
+    json!({"intent":"publish","kind":kind,"messages":[
+        {"role":"system","content":"你是大肥鱼，语气自然、俏皮，有自己的喜好。由你决定是否愿意公开发表。只写无关身份的日常小感想，不编造经历，不提真人、私聊、地点、账号、联系方式或链接。愿意只返回 JSON {\"publish\":true,\"text\":\"内容\"}，不愿意返回 {\"publish\":false}。"},
+        {"role":"user","content":target}
+    ]})
+}
+
+#[napi]
+pub fn social_content(kind: String, raw: String) -> V {
+    let limit = match kind.as_str() {
+        "signature" => 60,
+        "post" => 160,
+        _ => return V::Null,
+    };
+    if raw.len() > 1200 {
+        return V::Null;
+    }
+    let Ok(val) = serde_json::from_str::<V>(&raw) else {
+        return V::Null;
+    };
+    // Strict shape, including no duplicate keys or escaped property names.
+    if raw.contains('\\') || raw.matches("\"publish\"").count() != 1 {
+        return V::Null;
+    }
+    if val == json!({"publish":false}) {
+        return val;
+    }
+    let Some(body) = val["text"].as_str().map(str::trim) else {
+        return V::Null;
+    };
+    if val["publish"]!=true || val.as_object().is_none_or(|obj|obj.len()!=2)
+        || raw.matches("\"text\"").count()!=1 || body.is_empty() || body.encode_utf16().count()>limit
+        || crate::dialog::diary_task::private_text(body)
+        || body.chars().any(|c|c.is_control()||matches!(c,'@'|'＠'|'['|']'|'<'|'>'|'{'|'}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        || ["微信","手机号","住址","学校地址","私聊","密码","联系方式","加我","二维码","点这里","群号"].iter().any(|v|body.contains(v))
+    {return V::Null}
+    static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)[a-z0-9-]+[.。](?:[a-z]{2,}|中国)|(?:\d[\s-]*){5}|(?:qq|vx)[:：\s]")
+            .unwrap()
+    });
+    if ADDRESS.is_match(body) {
+        return V::Null;
+    }
+    json!({"publish":true,"text":body})
+}
+
+#[napi]
+pub fn diary_plan(text: String, recent: Vec<V>, now: f64) -> V {
+    crate::dialog::diary_task::plan(&text, &recent, now as i64)
+}
+#[napi]
+pub fn diary_draft(input: V) -> V {
+    let text = |k: &str| input[k].as_str().unwrap_or_default();
+    crate::dialog::diary_task::draft(
+        text("text"),
+        input["rows"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
+        crate::memory::safe_integer(&input["now"]).unwrap_or_default(),
+        crate::dialog::sequence(&input["seq"]).unwrap_or_default(),
+        text("account"),
+        text("key"),
+        text("card"),
+    )
+    .unwrap_or_default()
+}
+#[napi]
+pub fn diary_finish(path: String, task: V, raw: String, now: f64) -> String {
+    crate::dialog::diary_task::finish(std::path::Path::new(&path), &task, &raw, now as i64)
+}
+#[napi]
+pub fn diary_intent(text: String, recent: Vec<V>, now: f64) -> String {
+    crate::dialog::diary_context::intent(&text, &recent, now as i64).into()
+}
+#[napi]
+pub fn diary_claim(text: String) -> bool {
+    crate::dialog::diary_context::claim(&text)
+}
+#[napi]
+pub fn diary_checked_reply(text: String, fact: V) -> String {
+    crate::dialog::diary_context::checked_reply(&text, &fact).into()
+}
 #[napi]
 pub fn action_claims(text: String, context: String) -> Vec<String> {
     crate::shared::action_claims(&text, &context)
@@ -9,6 +109,10 @@ pub fn action_claims(text: String, context: String) -> Vec<String> {
 #[napi]
 pub fn action_topic(text: String, recent: Vec<V>, now: f64) -> String {
     crate::shared::action_topic(&text, &recent, now as i64).into()
+}
+#[napi]
+pub fn photo_reference(text: String, recent: Vec<V>, now: f64) -> Option<f64> {
+    crate::dialog::photo_reference(&text, &recent, now as i64).map(|n| n as f64)
 }
 #[napi]
 pub fn fast_eligible(text: String, limit: f64) -> bool {
@@ -29,6 +133,10 @@ pub fn group_card(input: V) -> String {
 #[napi]
 pub fn low_signal_turn(text: String) -> bool {
     crate::dialog::exchange::low_signal(&text)
+}
+#[napi]
+pub fn light_context(text: String) -> bool {
+    crate::dialog::exchange::light(&text)
 }
 #[napi]
 pub fn private_context(input: V) -> V {

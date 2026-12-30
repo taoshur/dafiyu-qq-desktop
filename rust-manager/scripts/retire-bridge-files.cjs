@@ -26,6 +26,15 @@ function retire(root) {
   const resources = path.join(root, 'resources');
   const candidates = Object.entries(retired).map(([name, hash]) => ['qq-bridge/' + name, hash]);
   candidates.push(...Object.entries(obsolete));
+  // Only the two unmodified installer templates from v4.13.0-r2.
+  // Leave a bridge with in-place user data alone, even if the card is stock.
+  const bridge = path.join(resources, 'qq-bridge');
+  if (!['config.json', 'state'].some(name => fs.existsSync(path.join(bridge, name)))) {
+    candidates.push(
+      ['qq-bridge/roles/傲娇助手.md', '0139577b299e549d3fa4e04aaa701a87f5b58fad044b437db8969fad2e60b708'],
+      ['qq-bridge/roles/小鲸鱼.md', 'cf75ed1eb420e59544a06421108a6582f51ccc51c1f8f1d7fff92f3b003c0d2c']
+    );
+  }
   const dirs = new Set();
   for (const [name, hash] of candidates) {
     if (name.includes('\\') || name.includes(':') || name.split('/').some(p => !p || p === '.' || p === '..')) continue;

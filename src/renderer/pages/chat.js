@@ -11,14 +11,16 @@ function chatPage() {
           <div class="chat-toggle-bar">
             <div class="chat-toggle-copy">
               <div class="chat-toggle-title"><b>快速通道</b><span class="chat-toggle-state ${chat.enabled !== false ? 'on' : 'off'}">${chat.enabled !== false ? '已开启' : '已关闭'}</span></div>
-              <small>短消息由小模型直接抢答，不走 DSH；长消息和复杂任务仍交给 DSH。</small>
+              <small>普通短消息优先快速回复，复杂任务交给智能体。</small>
             </div>
             <label class="chat-switch" aria-label="快速通道开关">
               <input id="chat-fast-enabled" type="checkbox" ${chat.enabled !== false ? 'checked' : ''}>
               <span class="chat-switch-track"><span></span></span>
             </label>
           </div>
-          <div class="chat-form-grid">
+          <details class="chat-connection" data-preserve-open="chat-connection" ${chat.hasApiKey?'':'open'}>
+           <summary>模型与连接 · ${esc(selected)} · ${chat.hasApiKey?'已保存密钥':'待配置密钥'}</summary>
+           <div class="chat-form-grid">
             <label class="chat-field">
               <span>Base URL</span>
               <input id="chat-base-url" type="text" value="${esc(chat.baseUrl || 'https://api.deepseek.com')}" placeholder="https://api.deepseek.com" spellcheck="false">
@@ -38,9 +40,10 @@ function chatPage() {
               <small id="chat-model-hint">${state.chatModelsError ? esc(state.chatModelsError) : '填写 Base URL / API Key 后检测可用模型。'}</small>
             </div>
           </div>
-          <div class="backup-toolbar" style="margin-bottom:0">
-            <button class="btn primary" id="chat-save" type="button">保存聊天设置</button>
-            <span class="backup-hint">修改后需重启回复服务 生效；关闭只停用短消息抢答，后台摘要仍使用这组 API 配置。</span>
+          </details>
+           <div class="backup-toolbar" style="margin-bottom:0">
+             <button class="btn primary" id="chat-save" type="button">保存聊天设置</button>
+            <span class="backup-hint">重启回复服务后生效。关闭快通道后，后台摘要仍会使用这组 API 配置。</span>
           </div>`;
       })()}
     </section>

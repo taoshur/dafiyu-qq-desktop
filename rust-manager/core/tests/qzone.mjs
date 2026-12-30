@@ -68,12 +68,150 @@ for(const [kind,plain,claim] of [['signature','换个签名','换好啦'],['post
  stale({ok:true});
  assert.equal(ctx.actions.blocked(key,[claim]),true);
  capture()({ok:true});
+ assert.equal(ctx.actions.blocked(key,[claim]),true);
+ assert.equal(ctx.actions.begin(key,kind,()=>{}),true);
+ assert.equal(ctx.actions.begin(key,kind,()=>{}),false);
+ for(const invalid of [0,NaN,'  ',' 00 ',false,{}]){
+  capture()(kind==='post'?{ok:true,tid:invalid}:{ok:true,signature:typeof invalid==='string'?' ':invalid});
+  assert.equal(ctx.actions.blocked(key,[claim]),true);
+ }
+ capture()(kind==='post'?{ok:true,tid:'123'}:{ok:true,signature:'test'});
  assert.equal(ctx.actions.blocked(key,[claim]),false);
  assert.equal(ctx.actions.blocked(key,['签名改好了，空间也发了']),true);
  ctx.state.sessions[key]+='-new';
  assert.equal(ctx.actions.blocked(key,[claim]),true);
 }
 st.unread=[];
+for(const [kind,claim,receipt] of [['voice','语音发了',{messageId:1}],['song','翻唱发好了',{fileId:'a'}],['draw','图发给你了',{sent:true,messageId:4}],['sticker','表情包发了',{sent:1,failed:0}]]){
+ st.wakeConfig.lastWakeAt++;
+ const ack=ctx.actions.capture(key,kind,()=>{});
+ for(const invalid of [{ok:true,sent:false},{ok:true,...receipt,dryRun:true},{ok:true,...receipt,delivery:'unknown'}]){
+   ack(invalid);
+   assert.equal(ctx.actions.blocked(key,[claim]),true);
+ }
+ ack({ok:true,...receipt});
+ assert.equal(ctx.actions.blocked(key,[claim]),false);
+ ctx.selfUserId='33';
+ assert.equal(ctx.actions.blocked(key,[claim]),true);
+ ctx.selfUserId='22';
+}
+// Exercise generated routes, including the last permission check after
+// awaiting nickname lookup and ambiguous external delivery.
+{
+ const baseline={...ctx,log:()=>{},appendActivity:()=>{},getSocialV2State:()=>st};
+ let opCount=0,unconfirmed=false,delayed=false;
+ baseline.bot={request:async(name)=>{
+  if(name==='get_login_info'){
+   if(delayed)permission=false;
+   return {data:{user_id:22,nickname:'fixture'}};
+  }
+  assert.ok(['set_qq_profile','send_qzone_msg'].includes(name));
+  opCount++;
+  if(unconfirmed==='timeout')throw Error('simulated timeout');
+  return {status:'ok',retcode:0,data:unconfirmed?{}:{tid:'test-ack'}};
+ }};
+ const priorBot=ctx.bot;
+ ctx.bot=baseline.bot;
+ ctx.saveSocialV2State=()=>{};
+ const submit=async (op,token='test')=>{
+  let output;
+  const pathname='/api/socialV2/'+op;
+  const body=section("if (req.method === 'POST' && url.pathname === '"+pathname+"') {",'\n        }\n');
+  const impl='(async()=>{'+section('function allowAgentTool(', 'const readBody = ()')+body+'\n}})()';
+  await runInNewContext(impl,{...baseline,req:{method:'POST',headers:{'x-agent-token':token}},url:{pathname},
+    readBody:async()=>({key,text:'你好',content:'测试'}),sendJson:(obj,status=200)=>{output={...obj,status}}});
+  return output;
+ };
+ st.wakeConfig.lastWakeAt++;
+ st.unread=[{plain:'改一下签名',isSelf:false}];
+ assert.equal((await submit('set-signature','expired')).status,403);
+ delayed=true;
+ assert.equal((await submit('set-signature')).status,403);
+ assert.equal(opCount,0);
+ delayed=false;permission=true;
+ assert.equal((await submit('set-signature')).ok,true);
+ assert.equal((await submit('set-signature')).status,409);
+ assert.equal(opCount,1);
+ assert.equal(ctx.actions.blocked(key,['签名改好了']),false);
+ st.unread=[{plain:'发个说说',isSelf:false}];
+ for(const missing of ['timeout',true,false]){
+  st.wakeConfig.lastWakeAt++;
+  unconfirmed=missing;
+  const before=opCount;
+  assert.equal((await submit('post-qzone')).status,missing==='timeout'?500:missing?409:200);
+  assert.equal((await submit('post-qzone')).status,409);
+  assert.equal(opCount,before+1);
+  assert.equal(ctx.actions.blocked(key,['说说发好了']),!!missing);
+ }
+ ctx.bot=priorBot;
+ st.wakeConfig.lastWakeAt++;
+}
+st.unread=[];
+// Private fast publication never trusts the model to choose a destination.
+// Rebuild the closure with only the saved session between attempts.
+{
+ let writes=0,failDisk=false,timeout=false,afterLogin=()=>{},snapshot=null,role=null;
+ const settings={tools:{},qzone:{enabled:true,ugcRight:4,minIntervalMs:0}};
+ const env={...ctx,cfg:{ownerQQ:11,socialV2:settings},socialV2:{conversations:new Map()},
+  readRoleState:()=>({role}),isConversationBusyV2:()=>false,
+  v2ToolEnabled:flag=>settings.tools[flag]!==false,
+  saveSocialV2State(strict,k){assert.equal(strict,true);assert.equal(k,key);
+    if(failDisk)throw Error('disk');snapshot=JSON.parse(JSON.stringify(env.socialV2.conversations.get(k)));
+  },
+  bot:{async request(name,p){
+    if(name==='get_login_info'){afterLogin();return {data:{user_id:22,nickname:'fixture'}}}
+    writes++;assert.ok(snapshot);
+    if(name==='send_qzone_msg')assert.equal(p.ugc_right,4);
+    if(timeout)throw Error('timeout');
+    return {status:'ok',retcode:0,data:{tid:'verified'}};
+  }}};
+ let gate;
+ const reset=()=>{gate=runInNewContext('('+section('function actionGate(){','})();')+'})()',env)};
+ reset();
+ const prep=(id,kind='post',base={})=>{
+  const text=kind==='post'?'发条说说':'换个签名';
+  const m={isOwner:true,time:now,seq:id,messageId:String(id),plain:text};
+  const row={...base,lastUnreadSeq:id,unread:[m],agentToken:'one'};
+  env.socialV2.conversations.set(key,row);
+  const event={message_type:'private',message_id:id,self_id:22,user_id:11,sender:{user_id:11},message:[{type:'text',data:{text}}]};
+  const start=()=>gate.prepareSocial(key,row,m,event,text,kind);
+  const finish=(out='{"publish":true,"text":"云朵真可爱"}')=>gate.finishSocial(key,row,m,gate.drafts.get(m),out);
+  return {start,finish,m,event,row};
+ };
+ const first=prep(1);
+ first.event.sender.user_id=99;assert.equal(first.start(),false);
+ first.event.sender.user_id=11;role='自定义';assert.equal(first.start(),false);role=null;
+ first.event.message.push({type:'reply'});assert.equal(first.start(),false);first.event.message.pop();
+ assert.ok(first.start());assert.match(await first.finish('{"publish":false}'),/不发/);
+ assert.equal(await first.finish(),'');
+ for(const cancel of [
+   t=>{t.m.recalled=true},t=>{t.row.lastUnreadSeq++},t=>{t.row.agentToken='rotated'},
+   ()=>{env.selfUserId='33'},()=>{settings.tools.postQzone=false},()=>{env.socialV2.paused=true},
+   ()=>{settings.qzone.enabled=false},()=>{role='新角色'}
+ ]){
+  const t=prep(2);assert.ok(t.start());cancel(t);assert.equal(await t.finish(),'');
+  env.selfUserId='22';settings.tools.postQzone=true;env.socialV2.paused=false;settings.qzone.enabled=true;role=null;
+ }
+ const sign=prep(3,'signature');assert.ok(sign.start());
+ afterLogin=()=>{settings.tools.setSignature=false};
+ await sign.finish();assert.equal(writes,0);settings.tools.setSignature=true;
+ const disk=prep(4);assert.ok(disk.start());failDisk=true;await disk.finish();failDisk=false;
+ assert.equal(writes,0);
+ const sent=prep(5);assert.ok(sent.start());timeout=true;
+ assert.match(await sent.finish(),/没能确认/);timeout=false;assert.equal(writes,1);
+ assert.ok(gate.handled.has(sent.m));assert.equal(snapshot.unread.length,0);
+ reset();
+ settings.qzone.minIntervalMs=60000;
+ const again=prep(5,'post',snapshot);assert.equal(again.start(),'duplicate');
+ assert.equal(gate.drafts.has(again.m),false);assert.equal(snapshot.unread.length,0);assert.equal(writes,1);
+ assert.ok(gate.handled.has(again.m));
+ assert.equal(prep(5,'signature',snapshot).start(),true);
+ assert.equal(prep(6,'post',snapshot).start(),false);
+ settings.qzone.minIntervalMs=0;settings.qzone.maxPerDay=1;assert.equal(prep(7,'post',snapshot).start(),false);
+ settings.qzone.maxPerDay=0;
+ const ok=prep(8,'post',snapshot);assert.ok(ok.start());assert.match(await ok.finish(),/发好/);
+ assert.equal(writes,2);
+}
 const make=()=>runInNewContext('(function(){'+impl+'})()',ctx);
 let worker=make();
 const ok=data=>({status:'ok',retcode:0,data});
@@ -205,4 +343,24 @@ console.log('PASS space receipts, permissions, write dedup across restarts, deli
     assert.ok(wakes.every(key=>key==='private:44'));
     console.log('PASS durable inbox, restart, deduplication, scope, cap, TTL');
   }finally{fs.rmSync(stateDir,{recursive:true,force:true})}
+}
+
+// A retired preset may also be the name of a custom card. Content and
+// current selection are both required to decide which names to display.
+{
+ const body=section('function retiredPreset(', '// ── 人格文件读写');
+ const cards=['傲娇助手','小鲸鱼','大肥鱼','自定义'];
+ let active=null,custom=false;
+ const view=runInNewContext('(()=>{'+body+';return listRoles;})()',{
+  ROOT:'fixture',path,readRoleState:()=>({role:active}),
+  fs:{readdirSync:()=>[...cards,'README'].map(n=>n+'.md'),lstatSync:()=>({isFile:()=>true,size:200}),readFileSync:f=>path.basename(f,'.md')},
+  crypto:{createHash:()=>({update:name=>({digest:()=>custom?'changed':name==='小鲸鱼'?'cf75ed1eb420e59544a06421108a6582f51ccc51c1f8f1d7fff92f3b003c0d2c':'0139577b299e549d3fa4e04aaa701a87f5b58fad044b437db8969fad2e60b708'})})}
+ });
+ assert.deepEqual([...view()].sort(),['大肥鱼','自定义'].sort());
+ for(const name of cards.slice(0,2)){
+  active=name;assert.ok(view().includes(name));
+  active='大肥鱼';assert.ok(!view().includes(name));
+ }
+ custom=true;assert.deepEqual([...view()].sort(),cards.sort());
+ console.log('PASS legacy role selection and custom cards');
 }

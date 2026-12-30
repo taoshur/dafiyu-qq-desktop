@@ -8,9 +8,10 @@ const node=path.join(resources,'SnowLuma/node.exe');
 const run=(exe,args,options={})=>cp.execFileSync(exe,args,{cwd:bridge,windowsHide:true,stdio:'inherit',...options});
 fs.copyFileSync(path.join(__dirname,'adapter/memory-once.mjs'),path.join(resources,'memory-once.mjs'));
 fs.copyFileSync(dll,native);
-fs.copyFileSync(path.join(__dirname,'adapter/resident.mjs'),path.join(resources,'resident.mjs'));
-fs.copyFileSync(path.join(__dirname,'adapter/songbook.mjs'),path.join(resources,'songbook.mjs'));
-fs.copyFileSync(path.join(__dirname,'adapter/full-engine.mjs'),path.join(resources,'full-engine.mjs'));
+for(const name of ['resident','songbook','actions','observation','compiler','full-engine']){
+ const file=name+'.mjs';
+ fs.copyFileSync(path.join(__dirname,'adapter',file),path.join(resources,file));
+}
 fs.copyFileSync(path.join(__dirname,'adapter/native.js'),path.join(src,'native.js'));
 function change(file, edits){
  const target=path.resolve(src,file);

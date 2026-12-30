@@ -15,6 +15,7 @@
   } catch (error) {
     theme = 'light';
   }
+  if (window.__dafiyuTheme === 'light' || window.__dafiyuTheme === 'dark') theme = window.__dafiyuTheme;
   document.documentElement.dataset.theme = theme;
 })();
 </script>
@@ -1675,7 +1676,22 @@ button:active:not(:disabled) {
 body.desktop-panel .sidebar, body.desktop-panel .topbar, body.desktop-panel .page-heading, body.desktop-panel .bg-decor { display:none !important }
 body.desktop-panel .workspace { margin:0; width:100%; max-width:none; padding:0 }
 body.desktop-panel #mainContent { margin:0; padding:12px; max-width:none }
-body.desktop-panel { display:block; background:transparent }
+body.desktop-panel {
+  display:block; background:transparent;
+  --accent:#00877c; --accent-hover:#006d64; --accent-border:#00877c;
+  --accent-soft-bg:#e3f6f3; --accent-soft-bg-active:#edfaf8; --accent-soft-fg:#006e66;
+  --accent-soft-fg-muted:#36736f; --accent-border-soft:#badeda; --accent-border-active:#269e92;
+  --accent-border-hover:#4aa99f; --accent-border-focus:#188f85; --accent-ring:#138f8217;
+}
+html[data-theme="dark"] body.desktop-panel {
+  --accent:#09867d; --accent-hover:#06746d; --accent-soft-bg:#123a40; --accent-soft-bg-active:#11363c;
+  --accent-soft-fg:#78eadb; --accent-soft-fg-muted:#97cfc7; --accent-border-soft:#27555a;
+  --accent-border-active:#4cdac7; --card:#0f2531; --card-border:#21414b;
+}
+body.desktop-panel .card { box-shadow:none; border-radius:14px; padding:18px 20px }
+body.desktop-panel .persona-item { border-radius:12px }
+body.desktop-panel #roleList { grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)) }
+body.desktop-panel #section-persona .settings-group { margin-top:14px }
 </style>
 </head>
 <body>
@@ -1733,20 +1749,18 @@ body.desktop-panel { display:block; background:transparent }
       <h2>人格与角色</h2>
       <div class="meta">当前人格：<span id="roleText">-</span> ｜ 状态：<span id="roleModeText">-</span></div>
 
-      <div class="layer-note">
-        <strong>两层提示词的分工</strong>
-        <ol>
-          <li><b>行为提示词</b>（预设内置）：AI 怎么调工具、怎么参与群聊 —— <i>行为与协议</i>。</li>
-          <li><b>人格提示词</b>（本页编辑）：AI 是谁、什么性格、怎么说话 —— <i>人设与语气</i>。</li>
-        </ol>
-        <p>每条消息发给 AI 时，按 <code>行为提示词 → 人格提示词 → 本轮消息</code> 的顺序拼装。人格层保存即生效；行为层需重启 DSH。</p>
+      <div class="row" style="margin:14px 0">
+        <label for="roleInput">回复人格</label>
+        <select id="roleInput" style="flex:1;min-width:120px" aria-label="回复人格"></select>
+        <button id="roleSet" disabled>启用所选</button>
+        <button id="roleClear">停用人格</button>
       </div>
-
-      <h3>人格列表 <span class="meta" id="roleListHint"></span></h3>
+      <p class="meta">默认提供「大肥鱼」。选择后点「启用所选」切换，点击下方卡片只打开编辑器。</p>
+      <h3>我的人格 <span class="meta" id="roleListHint"></span></h3>
       <div id="roleList" class="persona-list">加载中…</div>
 
-      <details class="settings-group" open>
-        <summary>编辑人格提示词</summary>
+      <details class="settings-group" id="roleEditor">
+        <summary>编辑或新建人格</summary>
         <div class="settings-content">
           <div class="meta" id="roleEditorMeta">当前是「新建」模式：填好名称与内容后点「新建人格」。</div>
           <div class="row">
@@ -1756,7 +1770,7 @@ body.desktop-panel { display:block; background:transparent }
             <span class="meta" id="roleInjectMaxMsg">先过滤已停用的指令，再按字数上限截断。</span>
           </div>
           <label>人格名（中文 / 字母 / 数字 / 横线）</label>
-          <input type="text" id="newRoleName" placeholder="如：猫娘">
+          <input type="text" id="newRoleName" placeholder="输入自定义人格名">
           <label>人格提示词（Markdown）</label>
           <textarea id="newRoleContent" class="role-editor" placeholder="- 性格：…&#10;- 说话风格：…&#10;- 背景设定：…"></textarea>
           <div class="row" style="margin-top:8px">
@@ -1771,17 +1785,8 @@ body.desktop-panel { display:block; background:transparent }
       </details>
 
       <details class="settings-group">
-        <summary>切换当前启用的人格</summary>
-        <div class="settings-content">
-          <div class="row" style="margin-top:10px">
-            <input type="text" id="roleInput" placeholder="选择已有角色或输入新角色名">
-            <button id="roleSet">设置</button>
-            <button id="roleClear">清除</button>
-          </div>
-          <div class="meta">清空当前人格后，AI 只按「行为提示词」行动，不扮演任何角色。</div>
-        </div>
-      </details>
-
+        <summary>高级 · 行为提示词与工具规则</summary>
+        <p class="meta">行为提示词控制工具使用和群聊参与方式，修改后需重启 DSH。人格提示词控制性格与语气，保存即生效。</p>
       <h3 class="layer-heading">行为提示词（预设内置）<span class="meta" id="simPromptStatus">加载中…</span></h3>
       <div class="meta" id="simPromptWarnings"></div>
       <textarea id="simPromptText" class="code-area" spellcheck="false" readonly></textarea>
@@ -1793,6 +1798,7 @@ body.desktop-panel { display:block; background:transparent }
         <span class="meta" id="simPromptMsg"></span>
       </div>
       <div class="meta" id="simPromptRestart"></div>
+      </details>
     </section>
 <section id="section-social-v2" data-page="social-v2" class="card span-all">
       <h2>回复设置</h2>
@@ -1885,7 +1891,7 @@ body.desktop-panel { display:block; background:transparent }
         <label style="flex:1">推荐普通消息概率</label><input type="number" id="v2RecProb" step="0.05" min="0" max="1" style="width:80px">
       </div>
       <div class="row">
-        <label style="flex:1">推荐关键词（逗号分隔）</label><input type="text" id="v2RecKeywords" placeholder="小鲸鱼, DeepSeek" style="flex:1">
+        <label style="flex:1">推荐关键词（逗号分隔）</label><input type="text" id="v2RecKeywords" placeholder="大肥鱼, DeepSeek" style="flex:1">
       </div>
       <div class="row">
         <label style="flex:1">推荐 @ 唤醒</label><input type="checkbox" id="v2RecAt" style="width:auto">
@@ -2585,6 +2591,7 @@ function updateRoleEditorWarnings() {
 }
 
 async function openRoleForEdit(name) {
+  document.getElementById('roleEditor').open = true;
   setRoleMsg('读取中…');
   const res = await api('/api/roles/content?name=' + encodeURIComponent(name));
   if (!res.ok) { setRoleMsg(res.error || '读取失败', false); return; }
@@ -2617,12 +2624,19 @@ async function refreshRoles() {
     roleCache = Array.isArray(r.summaries) && r.summaries.length === names.length
       ? r.summaries
       : names.map((name) => ({ name, chars: 0, bytes: 0, excerpt: '', truncated: false }));
+    document.getElementById('roleText').textContent = r.current || '无';
+    const select = document.getElementById('roleInput');
+    const choices = roleCache.map(({name}) => new Option(name, name));
+    select.replaceChildren(new Option('选择人格', ''), ...choices);
+    select.value = roleCache.some(c => c.name === r.current) ? r.current : '';
+    select.onchange = () => { document.getElementById('roleSet').disabled = !select.value || select.value === r.current; };
+    select.onchange();
     const box = document.getElementById('roleList');
     box.replaceChildren();
     if (!roleCache.length) {
       const empty = document.createElement('div');
       empty.className = 'empty-state';
-      empty.innerHTML = '<strong>还没有人格</strong><p>在「编辑人格提示词」里填名称与内容，点「新建人格」创建第一个。</p>';
+      empty.innerHTML = '<strong>还没有人格</strong><p>在「编辑或新建人格」里填名称与内容，点「新建人格」创建第一个。</p>';
       box.appendChild(empty);
     }
     for (const role of roleCache) {
@@ -2797,10 +2811,17 @@ async function refreshPending() {
 }
 
 document.getElementById('roleSet').addEventListener('click', async () => {
-  const r = await api('/api/role', 'POST', { role: document.getElementById('roleInput').value.trim() });
+  const role = document.getElementById('roleInput').value.trim();
+  if (!role || !roleCache.some(item => item.name === role)) return;
+  const r = await api('/api/role', 'POST', { role });
   if (r.ok) refreshRoles(); else alert(r.error || '设置失败');
 });
-document.getElementById('roleClear').addEventListener('click', async () => { await api('/api/role', 'POST', { role: null }); refreshRoles(); refresh(); });
+document.getElementById('roleClear').addEventListener('click', async () => {
+  if (!confirm('停用后会按基础提示回复，已有的人格卡会保留。继续吗？')) return;
+  const result = await api('/api/role', 'POST', { role: null });
+  if (!result.ok) { alert(result.error || '停用失败'); return; }
+  refreshRoles(); refresh();
+});
 document.getElementById('roleCreate').addEventListener('click', async () => {
   const name = document.getElementById('newRoleName').value.trim();
   const content = document.getElementById('newRoleContent').value.trim();
@@ -4828,7 +4849,7 @@ if(!compactPanel || ['sessions','usage'].includes(currentConsolePage)){
     apply(root.dataset.theme === 'dark' ? 'light' : 'dark', true);
   });
   media.addEventListener('change', function (event) {
-    if (!stored()) apply(event.matches ? 'dark' : 'light', false);
+    if (!window.__dafiyuTheme && !stored()) apply(event.matches ? 'dark' : 'light', false);
   });
 })();
 </script>

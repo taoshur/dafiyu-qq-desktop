@@ -465,6 +465,16 @@ pub fn embed(app: &AppHandle, ctx: &Context, ch: &str, p: &Value) -> Result<Valu
     .data_directory(profile(ctx))
     .on_navigation(move |u| u.as_str() == "about:blank" || u.origin() == origin)
     .on_new_window(|_, _| NewWindowResponse::Deny);
+    // Only the fixed appearance preference crosses into embedded bridge panels.
+    let child = if panel.is_empty() {
+        child
+    } else {
+        child.initialization_script(match txt(&s["theme"]) {
+            "auto" => "window.__dafiyuTheme=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';",
+            "light" => "window.__dafiyuTheme='light';",
+            _ => "window.__dafiyuTheme='dark';",
+        })
+    };
     let view = win.add_child(
         child,
         LogicalPosition::new(0., 0.),

@@ -24,7 +24,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{windows::named_pipe::ServerOptions, TcpListener},
+    net::TcpListener,
     sync::watch,
     time::timeout,
 };
@@ -119,28 +119,9 @@ async fn status_server(server: TcpListener, key: String, state: Status) {
         });
     }
 }
-async fn stop_pipe(key: String, stop: watch::Sender<bool>) -> Result<()> {
-    let name = format!(r"\\.\pipe\dafiyu-bridge-stop-v1-{}", std::process::id());
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .reject_remote_clients(true)
-        .create(&name)
-        .map_err(err)?;
-    loop {
-        server.connect().await.map_err(err)?;
-        let mut incoming = [0u8; 32];
-        if matches!(
-            timeout(Duration::from_secs(1), server.read_exact(&mut incoming)).await,
-            Ok(Ok(_))
-        ) && incoming == key.as_bytes()
-        {
-            let _ = server.write_all(b"1").await;
-            stop.send_replace(true);
-            return Ok(());
-        }
-        server.disconnect().map_err(err)?;
-    }
-}
+#[path = "engine/stop_pipe.rs"]
+mod control_pipe;
+use control_pipe::stop_pipe;
 fn lock() -> Result<fs::File> {
     use std::{io::Write, os::windows::fs::OpenOptionsExt};
     let path = PathBuf::from("state/bridge.lock");

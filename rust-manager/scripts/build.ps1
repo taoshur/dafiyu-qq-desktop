@@ -4,6 +4,11 @@ $ErrorActionPreference='Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 $env:Path="$HOME\.cargo\bin;"+$env:Path
 function Assert-BuildExit { if ($LASTEXITCODE -ne 0) {throw "Build exited $LASTEXITCODE"} }
+if (($Standard -or $Full) -and !$SkipCompile) {
+  if (!$env:DAFIYU_SNOW_BUILD_ROOT) {throw 'Set DAFIYU_SNOW_BUILD_ROOT to the clean licensed Rust gateway build.'}
+  node -e "require('./scripts/snow-runtime.cjs').check(process.env.DAFIYU_SNOW_BUILD_ROOT)"
+  Assert-BuildExit
+}
 if (!$SkipCompile) {
   cargo build --release --locked --manifest-path core/Cargo.toml -j 6
   Assert-BuildExit

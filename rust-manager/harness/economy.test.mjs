@@ -4,7 +4,8 @@ import {test} from 'node:test';
 import {project,localObservation,dispatchCalls,executionArguments} from './economy.mjs';
 import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
-import {assemble,cameraPreview,conversationalFace} from '../stage/resources/full-engine.mjs';
+import {assemble,cameraPreview} from '../stage/resources/full-engine.mjs';
+import {conversationalFace} from '../stage/resources/compiler.mjs';
 const root=fileURLToPath(new URL('../stage/resources/qq-bridge/',import.meta.url));
 process.env.DAFIYU_HARNESS_HOME='fixture';
 process.env.DAFIYU_CHECK_RESIDENT='1';
@@ -397,6 +398,15 @@ test('a confirmed concurrent fast reply does not start a separate wake reminder'
   assert.equal(x.st.unread[0].seq,7);
  }
 });
+test('diary reminders expose only authorized diary tools and preserve the menu through receipts',()=>{
+ const allow=['qq_get_prompt','qq_send_message','qq_diary_context','qq_diary_write','qq_set_signature','qq_post_qzone']
+   .map(n=>({name:prefix+n,parameters:{type:'object',properties:{}}}));
+ const m=user('【私聊工具·diary】测试');
+ const visible=project([m],allow).tools;
+ assert.deepEqual(visible.map(t=>t.name).sort(),allow.slice(0,4).map(t=>t.name).sort());
+ assert.deepEqual(project([m,toolCall('qq_diary_context','A'),{role:'tool',toolCallId:'A',isError:false,content:[block('ok')]}],allow).tools,visible);
+ assert.ok(!project([m],allow.filter(t=>!t.name.endsWith('diary_write'))).tools.some(t=>t.name.endsWith('diary_write')));
+});
 test('same tool schema through signature and post receipts, expand on lookup or failure',()=>{
  const granted=['qq_get_prompt','qq_send_message','qq_set_signature','qq_post_qzone','qq_qzone_feeds','qq_draw']
   .map(n=>({name:prefix+n,parameters:{type:'object',properties:{}}}));
@@ -452,4 +462,123 @@ test('common tool definitions keep a stable prefix across launches and private s
  assert.ok(!sign.tools.some(t=>t.name===prefix+'qq_post_qzone'));
  assert.ok(!post.tools.some(t=>t.name===prefix+'qq_set_signature'));
  assert.equal(JSON.stringify(granted),before);
+});
+
+test('visual questions stay on the same recent private image, never across gaps, recalls or permissions',()=>{
+ const core=createRequire(import.meta.url)('../stage/resources/qq-bridge/src/dafiyu-core.node');
+ const base={seq:6,userId:'42',messageId:'123',time:Date.now()-30000,media:[{kind:'image',subType:0}],hasMedia:true};
+ const ask='我看不懂她在说什么🥹';
+ const second='能给我讲一下从第七条往后的吗？';
+ const turn={seq:7,userId:'42',time:Date.now(),text:ask,plain:ask};
+ const f=env();
+ f.ctx.core=core;
+ f.st.recentMessages=[base,{isSelf:true,text:'我看过了'},turn];
+ f.st.unread=[turn];f.packet.messages=[turn]; f.content.splice(1);
+ assert.ok(f.prepare());
+ assert.match(f.content[0].text,/^【私聊读图追问】.*ID 123/);
+ const action=(text,rows)=>core.photoReference(text,rows,Date.now());
+ assert.equal(action(second,[base,turn]),6);
+ assert.equal(action('第八题呢',[base,turn,{...turn,seq:8,text:second}]),6);
+ for(const text of ['她说晚安','谢谢','翻译软件哪个好','你在干嘛','第七题我会了','我先走了','别翻译了','🐟'])
+  assert.ok(!action(text,[base]),text);
+ for(const row of [{recalled:true},{hasForward:true},{time:Date.now()-610000},{time:Date.now()+30000},
+                    {media:[{kind:'image',subType:1}]},{media:[{kind:'face'}]},{media:[...base.media,...base.media]}])
+  assert.ok(!action(ask,[{...base,...row}]));
+ for(const row of [{seq:8},{recalled:true},{text:'换个话题'},{hasMedia:true}])
+  assert.ok(!action(second,[base,{...turn,...row}]));
+ const ref=()=>f.watch.priorPhoto(id,f.st,turn,ask);
+ assert.equal(ref(),'123');
+ for(const override of [{userId:'43'},{messageId:'not-number'},{recalled:true},{seq:5}]){
+  f.st.recentMessages[0]={...base,...override};
+  assert.ok(!ref());
+ }
+ f.st.recentMessages[0]=base;
+ f.ctx.v2ToolEnabled=k=>k!=='getImages';
+ assert.ok(!ref());
+ f.ctx.v2ToolEnabled=()=>true;
+ f.ctx.selfUserId='88';f.st.dialogWork={account:'77',key:id};
+ assert.ok(!ref());
+});
+test('single photo translation keeps source resolution and reuses the same authorized menu',()=>{
+ const f=env();f.st.unread[0].plain='你给我翻译一下[图片]';
+ const watch=f.prepare();
+ assert.ok(watch.photo&&!watch.preview);
+ const managed=user(f.content[0].text,true);
+ assert.deepEqual(project([managed],tools).tools,project([user('【私聊读图追问】')],tools).tools);
+ assert.ok(!project([managed],tools).tools.includes(tools[2]));
+});
+test('identical content IDs suppress only the older copy, follow-up chain keeps one visible picture',()=>{
+ const makePhoto=(letter,seq)=>{
+  const m=user('【私聊单图】\n【会话令牌】stub\n【唤醒】private:42\n'+'旧提示'.repeat(160)+'\n\n【本次消息快照】\n'+
+    JSON.stringify({partial:false,messages:[{seq,text:'图片'+seq}]}));
+  m.content.push({type:'image',attachment:{attachmentId:'sha256:'+letter.repeat(64)}});
+  return m;
+ };
+ const first=makePhoto('a',1),duplicate=makePhoto('a',2);
+ const snap=JSON.stringify(first);
+ const view=project([first,duplicate],tools).messages;
+ assert.equal(view[0].content.length,1);
+ assert.match(view[0].content[0].text,/图片1/);
+ assert.equal(view[1],duplicate);
+ const intro=makePhoto('a',1);
+ intro.content[0].text+='\\n【初始提示】保留角色';
+ intro.content.splice(1,0,block('首图说明'));
+ const protectedView=project([intro,duplicate],tools).messages;
+ assert.deepEqual(protectedView[0].content,intro.content.slice(0,2));
+ assert.equal(protectedView[1],duplicate);
+ assert.equal(intro.content.length,3);
+ assert.equal(project([first,makePhoto('b',2)],tools).messages[0].content[1],first.content[1]);
+ const f=user('【私聊读图追问】'),again=user('【私聊读图追问】下一题');
+ const once=project([first,f],tools),twice=project([first,f,again],tools);
+ assert.deepEqual(once.messages[0],twice.messages[0]);
+ assert.equal(twice.messages[0].content[1],first.content[1]);
+ assert.equal(JSON.stringify(first),snap);
+});
+
+test('scoped wake prompt keeps identity and permission context, skips unrelated catalogs',()=>{
+ const i=code.indexOf('    if(photoView)photoView.task='),j=code.indexOf('    if(photoView)photoView.compact=',i);
+ assert.ok(i>0&&j>i);
+ const fields='roleLine roleRefreshLine identityLine tokenLine initialPromptLine dedupeLine antiAiLine replyLine statusLine wakeLine participationLine preSleepLine'.split(' ');
+ const env={...Object.fromEntries(fields.map(k=>[k,'['+k+']'])),photoView:{},diaryLine:'diary policy'};
+ new Script(code.slice(i,j)).runInNewContext(env);
+ for(const scope of ['diary','signature','post']){
+  const prompt=env.photoView.task(scope);
+  for(const name of fields)assert(prompt.includes('['+name+']'));
+  assert.equal(prompt.includes(env.diaryLine),scope==='diary');
+  assert.match(prompt,/qq_get_prompt/);
+ }
+});
+test('short authorized private wake starts one local host during batching, never sends early',()=>{
+ const i=code.indexOf('  function scheduleWakeV2('),j=code.indexOf('  function replayPendingWakeReasonsV2(',i);
+ assert.ok(i>0&&j>i);
+ const st={unread:[{plain:'测试'}],wakeConfig:{batchWindowMs:2000}};
+ let opens=0,sends=0;
+ const env={socialV2:{conversations:new Map([[id,st]])},selfUserId:'22',cfg:{},maybeRotateSessionV2(){},sessionAllowed:()=>true,getSocialV2State:()=>st,
+  log(){},isConversationBusyV2:()=>false,cancelReplyCheckV2(){},boundedTimerDelay:n=>n,
+  dshReady:false,__dfBridge:{async openHarness(){opens++}},setTimeout:()=>({unref(){}}),
+  sendWakePromptV2:async()=>{sends++},wakePriorityV2:()=>1};
+ const wake=new Script(code.slice(i,j)+'\nscheduleWakeV2;').runInNewContext(env);
+ env.socialV2.paused=true;wake(id,'private');env.socialV2.paused=false;
+ env.sessionAllowed=()=>false;wake(id,'private');env.sessionAllowed=()=>true;
+ assert.equal(opens,0);
+ wake(id,'private');wake(id,'private');
+ assert.equal(opens,1);assert.equal(sends,0);
+ st.pendingWakeTimer=null;
+ wake(id,'bootstrap');
+ assert.equal(opens,2);
+ const timers=[];
+ env.setTimeout=(fn,ms)=>{const t={fn,ms};timers.push(t);return t};
+ env.clearTimeout=t=>{t.cancelled=true};
+ st.wakeConfig.batchWindowMs=16000;
+ const schedule=()=>{st.pendingWakeTimer=null;wake(id,'private');return timers.at(-1)};
+ const old=schedule();
+ assert.equal(old.ms,13800);assert.equal(opens,2);
+ const next=schedule();
+ assert.ok(old.cancelled);old.fn();assert.equal(opens,2);
+ st.unread[0].recalled=true;next.fn();assert.equal(opens,2);
+ st.unread[0].recalled=false;
+ const switched=schedule();env.selfUserId='77';switched.fn();assert.equal(opens,2);
+ const paused=schedule();env.socialV2.paused=true;paused.fn();assert.equal(opens,2);
+ env.socialV2.paused=false;
+ const live=schedule();live.fn();assert.equal(opens,3);assert.equal(sends,0);
 });

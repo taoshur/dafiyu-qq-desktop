@@ -111,6 +111,42 @@ pub fn processes(ids: &[u32], include_node: bool) -> Result<Procs> {
     let data:Vec<Proc>=wmi.raw_query(format!("SELECT Name, ProcessId, ParentProcessId, ExecutablePath, CommandLine, CreationDate FROM Win32_Process WHERE {}",filters.join(" OR ")))?;
     Ok(data.into_iter().map(|p| (p.process_id, p)).collect())
 }
+// An update may temporarily insert the upstream launcher between the
+// native host and the listener. Only query that one missing generation.
+pub(super) fn include_snow_parent(ps: &mut Procs, record: &Value, ids: &[u32]) -> Result<()> {
+    let Some(node) = record["snowNode"].as_str() else {
+        return Ok(());
+    };
+    let extra: Vec<_> = ids
+        .iter()
+        .filter_map(|pid| ps.get(pid))
+        .filter(|p| p.path().eq_ignore_ascii_case(node) && p.sig("index.mjs"))
+        .map(|p| p.parent_process_id)
+        .filter(|pid| *pid != 0 && record["pid"] != *pid && !ps.contains_key(pid))
+        .collect();
+    if !extra.is_empty() {
+        ps.extend(processes(&extra, false)?);
+    }
+    Ok(())
+}
+
+pub(super) fn native_snow_listener(p: &Proc, record: &Value, ps: &Procs) -> bool {
+    let valid = |proc: &Proc| {
+        !proc.path().is_empty()
+            && proc.path().eq_ignore_ascii_case(txt(&record["snowNode"]))
+            && proc.sig("index.mjs")
+            && proc.start() > 0
+    };
+    valid(p)
+        && (service::managed_listener(p, record, "index.mjs")
+            || ps.get(&p.parent_process_id).is_some_and(|parent| {
+                parent.process_id == p.parent_process_id
+                    && valid(parent)
+                    && p.start() >= parent.start()
+                    && service::managed_listener(parent, record, "index.mjs")
+            }))
+}
+
 // Internal compatibility IPC only. Return the full descendant set, including
 // unknown children so the stop controller can refuse an unverified tree.
 pub fn service_tree(home: &Path) -> Result<Vec<Value>> {
@@ -460,7 +496,8 @@ pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
     }
     let procs = processes(&ids, false);
     let known = procs.is_ok();
-    let procs = procs.unwrap_or_default();
+    let mut procs = procs.unwrap_or_default();
+    let _ = include_snow_parent(&mut procs, &rec["snowluma"], &ids);
     let owner = |port: u16| map.get(&port).and_then(|pid| procs.get(pid));
     let root = |id: &str| {
         procs
@@ -638,20 +675,28 @@ pub fn snapshot(ctx: &Context, s: &Value) -> Result<Value> {
         ),
     ] {
         let managed_inside = id == "dsh" && embedded;
-        let owned = !managed_inside && root(id).is_some_and(|r| {
-            endpoints
-                .iter()
-                .filter(|(_, p)| map.contains_key(p))
-                .all(|(_, port)| {
-                    owner(*port).is_some_and(|p| {
-                        p.process_id == r.process_id
-                            || p.parent_process_id == r.process_id && p.start() >= r.start()
+        let owned = !managed_inside
+            && root(id).is_some_and(|r| {
+                endpoints
+                    .iter()
+                    .filter(|(_, p)| map.contains_key(p))
+                    .all(|(_, port)| {
+                        owner(*port).is_some_and(|p| {
+                            if id == "snowluma" && rec[id]["snowNode"].is_string() {
+                                return snow_ok(p) && native_snow_listener(p, &rec[id], &procs);
+                            }
+                            p.process_id == r.process_id
+                                || p.parent_process_id == r.process_id && p.start() >= r.start()
+                        })
                     })
-                })
-        });
+            });
         let eps:Vec<_>=endpoints.iter().map(|(label,p)|json!({"port":p,"label":label,"open":map.contains_key(p),"pid":map.get(p)})).collect();
         let numbers: Vec<_> = endpoints.iter().map(|(_, p)| p).collect();
-        let pid = if managed_inside { None } else { proc.or_else(|| root(id)).map(|p| p.process_id) };
+        let pid = if managed_inside {
+            None
+        } else {
+            proc.or_else(|| root(id)).map(|p| p.process_id)
+        };
         plan.push(json!({"id":id,"name":name,"role":role,"order":order,"ports":numbers,"embedded":managed_inside,"account":managed_inside && if verified {state["harnessAccount"]==true} else {s["harnessAccount"]==true},"detectOnlyByDefault":id=="dsh","notes":notes}));
         services.push(json!({"id":id,"name":name,"role":role,"pid":pid,"ports":numbers,"endpoints":eps,"state":state_pair.0,"detail":state_pair.1,"owned":owned,"instanceDetected":pid.is_some(),"recovering":id=="bridge"&&ctx.recovering.load(Ordering::SeqCst),"consoleVerified":id=="bridge"&&verified}));
     }

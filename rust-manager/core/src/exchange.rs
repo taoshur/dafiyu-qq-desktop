@@ -58,6 +58,72 @@ pub(crate) fn low_signal(t: &str) -> bool {
     small(t) || ack(t) || tease(t) || pause(t) || (!t.is_empty() && t.chars().all(emoji))
 }
 
+pub(crate) fn vocative(t: &str) -> bool {
+    matches!(
+        bare(t).trim_end_matches(emoji).trim(),
+        "小鱼儿" | "大肥鱼" | "小肥鱼" | "小鱼鱼"
+    )
+}
+
+pub(crate) fn light(t: &str) -> bool {
+    low_signal(t) || vocative(t) || t.starts_with("发了QQ表情（")
+}
+
+// Keep explicit recall and personal preferences broad. For a large general
+// recall pool, match the current topic before spending the prompt budget.
+pub(super) fn focus(text: &str, history: &str, kind: Kind) -> HashSet<String> {
+    if kind == Kind::Recall
+        || has(
+            text,
+            &[
+                "喜欢", "讨厌", "偏好", "爱好", "过敏", "忌口", "生日", "记得", "还记", "上次",
+                "之前",
+            ],
+        )
+    {
+        return HashSet::new();
+    }
+    let mut words = grams(&related_query(text), 2);
+    if matches!(kind, Kind::Follow | Kind::Emotion) || words.len() < 3 {
+        for t in history.lines().rev().take(4) {
+            if let Some((_, body)) = t.split_once('：') {
+                words.extend(grams(body, 2));
+            }
+        }
+    }
+    words.retain(|x| {
+        !matches!(
+            x.as_str(),
+            "什么"
+                | "这个"
+                | "那个"
+                | "怎么"
+                | "今天"
+                | "一下"
+                | "自己"
+                | "一个"
+                | "就是"
+                | "真的"
+                | "现在"
+                | "大肥"
+                | "肥鱼"
+        )
+    });
+    words
+}
+pub(super) fn relevant(line: &str, query: &HashSet<String>) -> bool {
+    // Free-form user notes have no retrieval metadata. Only filter
+    // structured retrieval rows, never custom instructions or profile text.
+    let Some(body) = line.trim().strip_prefix("- ") else {
+        return true;
+    };
+    let event = body.trim_start_matches('~');
+    let tagged = (body.contains('=') && body.contains('·'))
+        || event.starts_with("[日期不确定]")
+        || (event.as_bytes().get(2) == Some(&b'-') && event.as_bytes().get(5) == Some(&b' '));
+    !tagged || query.is_empty() || !query.is_disjoint(&grams(body, 2))
+}
+
 // No model input is interpolated into the system instructions.
 pub(crate) fn cue(text: &str, history: &str) -> &'static str {
     let mut replies = history.lines().rev().filter_map(|s| s.strip_prefix("我："));

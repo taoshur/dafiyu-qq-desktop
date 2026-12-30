@@ -136,3 +136,92 @@ for(const name of ['偷笑','尊嘟假嘟']){
  for(const t of ['想','我想办卡','行吗？','好呀，明天记得提醒我','不想','行程改了'])assert.equal(core.lowSignalTurn(t),false,t);
  console.log('PASS subject recall, recent tail, acknowledgment, unfinished question, teasing, repeated advice and short turns');
 }
+
+// Low-signal bursts keep the immediate thread, not a task from hours ago.
+{
+ const prior={seq:38,time:now-7200000,text:'需要翻译的旧题'};
+ const next={seq:40,time:now-1200,text:'抱抱？',isSelf:true};
+ for(const text of ['🐟','🥺','发了QQ表情（偷笑）','好的']){
+  const r=core.privateContext({...params,text,state:{recentMessages:[prior,next],summary:'旧题',dialogWork},memory});
+  assert.equal(r.history,'我：抱抱？');
+  assert.equal(r.memory+r.summary,'');
+  assert.ok(core.lightContext(text));
+ }
+ const memoryPool='- 12-03 下过大雪\n- 小雨：学习=数据结构（1.0·记录）\n- 12-26 讨论数据结构考试\n- 用户自定义备注';
+ const state={recentMessages:[{seq:40,text:'复习数据结构',time:now-1000}]};
+ const result=core.privateContext({...params,text:'再讲讲数据结构',state,memory:memoryPool});
+ assert.match(result.memory,/学习=数据结构/);
+ assert.match(result.memory,/数据结构考试/);
+ assert.match(result.memory,/用户自定义备注/);
+ assert.doesNotMatch(result.memory,/下过大雪/);
+ assert.match(core.privateContext({...params,text:'还记得那天吗',state,memory:memoryPool}).memory,/下过大雪/);
+ const waiting='对方尚未提供第三题的图';
+ const work={...dialogWork,follow:waiting};
+ const receipt=media=>core.privateContext({...params,text:'后来呢',state:{summary:waiting+'。其他约定。',dialogWork:work,
+  recentMessages:[{seq:40,time:now-1000,text:'[图片]',media}]}});
+ const got=receipt([{kind:'image',subType:0}]);
+ assert.doesNotMatch(got.summary+got.memory,/尚未提供/);
+ assert.match(got.summary,/其他约定/);
+ assert.match(receipt([{kind:'image',subType:1}]).summary,/尚未提供/);
+ const modelInput=(history,memory)=>JSON.parse(engine.completionBody({...params,private:true,history,memory,sender:'小雨',text:'继续讲'})).messages;
+ const a=modelInput('对方：复习数据结构','记忆甲'),b=modelInput('对方：复习数据结构\n我：好呀','记忆乙');
+ assert.deepEqual(a[0],b[0]);
+ assert.ok(b[1].content.startsWith(a[1].content.split('背景记忆')[0]));
+ assert.ok(b[1].content.endsWith('小雨：继续讲'));
+}
+
+// Private explanations stay on the single-request path, with no old topic drift.
+{
+ const question='怎样通过中序和后序遍历求先序？';
+ const example='中序遍历（左根右）\nW T X R Y P Z\n后序遍历（左右根）\nW X T Y Z P R，以这个为例';
+ const trial=(text,rows=[],overrides={})=>{
+   const recentMessages=rows.map((entry,index)=>({time:now-3000,seq:41-rows.length+index,
+     ...(typeof entry==='string'?{text:entry}:entry)}));
+   const ctx=core.privateContext({...params,text,state:{recentMessages,summary:'无关旧摘要'},memory,...overrides});
+   const req=JSON.parse(engine.completionBody({...ctx,text,private:true,sender:'小雨'}));
+   return {...ctx,...req,sys:req.messages[0].content,prompt:req.messages[1].content};
+ };
+ const thread=['别的旧话题',question,'🥹',example,{isSelf:true,seq:undefined,text:'上次只讲了一步'}];
+ // Outgoing messages do not consume an incoming sequence number.
+ thread[3]={text:example,seq:40};thread[2]={text:'🥹',seq:39};thread[1]={text:question,seq:38};
+ for(const text of ['🥹具体点','还有呢','一次性说完嘛','继续','为什么','🤔','只要答案']){
+   const r=trial(text,thread);
+   assert.equal(r.study,true);
+   assert.match(r.traversal,/先序 R T W X P Y Z/);
+   assert.match(r.prompt,/R\(WTX,YPZ\) T\(W,X\) P\(Y,Z\)/);
+   assert.ok(r.prompt.includes(question));
+   assert.doesNotMatch(r.prompt,/别的旧话题|无关旧摘要|水彩/);
+   assert.match(r.sys,/禁止叫爸爸/);
+   assert.doesNotMatch(r.sys,/直接回一两句/);
+   assert.equal(r.max_tokens,640);
+   assert.equal(r.messages.length,2);
+ }
+ assert.equal(trial(question,['旧话题']).history,'');
+ assert.equal(trial('🥹',[question]).study,true);
+ assert.equal(trial('这道题怎么做',[example]).study,true);
+ assert.match(trial('这段代码怎么解释',['return a+b']).history,/return a/);
+ assert.equal(trial('为什么今天下雨',[example]).study,undefined);
+ assert.equal(trial('怎么求矩阵的逆',[example]).traversal,undefined);
+ assert.equal(trial('中序XX，后序XX',[example]).traversal,undefined);
+ assert.equal(trial('一次性说完',[example,'不用了']).study,undefined);
+ assert.equal(trial('别讲了',[example]).study,undefined);
+ assert.equal(trial('详细说一下这个故事').max_tokens,420);
+ assert.equal(trial('小鱼儿🐟',['很久之前的事']).history,'');
+ assert.match(trial('小鱼儿🐟').prompt,/自然应一声/);
+ for(const row of [{time:now-900001},{time:now+1},{recalled:true},{hasMedia:true},{seq:38},{seq:41}]){
+   assert.equal(trial('继续',[{text:example,...row}]).study,undefined);
+ }
+ for(const text of ['🥹','继续','还有呢','不用了','别讲了','我会了','谢谢']){
+   assert.equal(trial(text,[question,'晚饭吃什么']).max_tokens,120);
+ }
+ for(const text of ['我会了','谢谢','不用了','换个话题','今天天气怎么样','不想听了']){
+   assert.equal(trial(text,[example]).max_tokens,120);
+ }
+ assert.equal(trial('还有呢',[example],{limits:{historyCount:0}}).study,undefined);
+ assert.equal(trial('继续',[example],{state:{dialogWork:{...dialogWork,account:'other'}}}).study,undefined);
+ for(const t of ['中序ABC，后序CAB','中序AAB，后序ABA','中序ABC，后序ABD','中序AB，后序ABC','中序ABC，后序CBA，后序ABC','中序ABC，后序CBA1']){
+   assert.equal(trial(t).traversal,undefined);
+ }
+ assert.match(trial('中序ABC，后序CBA').traversal,/A\(空,BC\) B\(空,C\)/);
+ assert.equal(JSON.parse(engine.completionBody({private:false,text:'详细讲',study:true,traversal:'test'})).max_tokens,120);
+}

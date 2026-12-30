@@ -90,32 +90,54 @@ function overview(snapshot) {
   return `
     ${profileStartupNotice()}
     <section class="overview-banner ${ready && !paused && engine?.replyEnabled!==false ? 'is-ok' : 'is-warn'}" data-guide-target="overview-status" aria-label="大肥鱼状态">
-      <div><h3><i class="dot ${ready && !paused && engine?.replyEnabled!==false?'ok':'warn'}" aria-hidden="true"></i>${esc(heading)}</h3>
-        <p role="status">${esc(activity || '正在检查连接')}</p></div>
+      <div class="home-welcome"><img src="assets/deepseek-chan.png" alt="" width="90" height="90">
+         <div><strong>${esc(typeof greeting==='function'?greeting(state.settings?.ownerTitle):'大肥鱼')}</strong>
+         <h3><i class="dot ${ready && !paused && engine?.replyEnabled!==false?'ok':'warn'}" aria-hidden="true"></i>${esc(heading)}<span role="status">${esc(activity || '正在检查连接')}</span></h3></div></div>
+      <div class="home-specks home-current" aria-hidden="true">
+        <svg viewBox="0 0 600 124" preserveAspectRatio="none" fill="none">
+          <path d="M-5 87C130 120 175 14 331 64S530 111 610 54" />
+          <path d="M-5 91C125 110 187 10 333 58S527 109 610 45" />
+          <path d="M-5 48C116 10 211 117 360 67S487 20 610 53" />
+        </svg>
+      </div>
       <div class="home-actions">
         ${canLogin && !state.info?.safeMode?'<button class="btn primary" id="home-login" data-open-page="login" type="button">登录 QQ</button>':''}
         ${!enabled && !state.info?.safeMode ? '<button class="btn" data-open-page="services" type="button">检查启动设置</button>':''}
         ${startable && !needsLogin?`<button class="btn primary" id="control-start-all" type="button" ${disabled}>启动大肥鱼</button>`:''}
-        ${canPause?`<button class="btn ${paused?'primary':''}" id="home-pause" type="button" ${disabled}>${paused?'恢复回复':'暂停回复'}</button>`:''}
-        ${enabled && owned?`<button class="btn ghost" data-control-restart="bridge" type="button" ${disabled}>重启回复服务</button>`:''}
+        ${canPause?`<button class="btn primary" id="home-pause" type="button" ${disabled}>${paused?'恢复回复':'暂停回复'}</button>`:''}
+        ${enabled && (owned || managedStopTargets(snapshot,state.control).length)?`<details class="home-more" data-preserve-open="more"><summary class="btn">更多操作</summary><div>
+         ${enabled && owned?`<button class="btn ghost" data-control-restart="bridge" type="button" ${disabled}>重启回复服务</button>`:''}
         ${enabled && managedStopTargets(snapshot,state.control).length?`<button class="btn ghost" type="button" id="control-stop-all" ${disabled}>停止托管</button>`:''}
-        ${qq?.state==='degraded'?'<button class="btn" id="overview-next" data-open-page="logs" type="button">查看运行日志</button>':''}
+        </div></details>`:''}
+         ${qq?.state==='degraded'?'<button class="btn" id="overview-next" data-open-page="logs" type="button">查看运行日志</button>':''}
       </div>
     </section>
     <section class="home-today" aria-label="今日对话">
       <div class="card"><span>今日收录消息</span><strong>${Number.isSafeInteger(mem?.todayReceived)?mem.todayReceived.toLocaleString():'—'}</strong><small>仅统计已入库的来信</small></div>
       <button class="card" type="button" data-open-page="usage"><span>今日 Token</span><strong id="home-tokens">—</strong><small id="home-requests">查看模型用量 →</small></button>
       <button class="card" type="button" data-open-page="usage"><span>今日预估费用</span><strong id="home-cost">—</strong><small id="home-cost-note">按已记录用量估算 →</small></button>
-    </section>
-    ${showSetup ? `<div class="newbie-bar">
+      <button class="card" type="button" data-open-page="usage"><span>输入缓存命中率</span><strong id="home-hit">—</strong><small>按今日输入量统计</small></button>
+     </section>
+     ${showSetup ? `<div class="newbie-bar">
       <span class="newbie-label">首次设置</span>
       <button class="btn" data-open-page="setup" type="button">打开设置向导</button>
       <button class="btn ghost" id="overview-guide" type="button">查看使用教程</button>
     </div>` : ''}
-    <section class="card overview-items" aria-label="记忆与活动">
+    <div class="home-grid">
+       <section class="card home-week">
+         <div class="section-title"><h3>模型请求</h3><button class="btn ghost" type="button" data-open-page="usage">用量明细 →</button></div>
+         <p id="week-note">近 7 天 · 本地账本</p>
+         <div id="week-bars" aria-label="近七天模型请求数">暂未读取用量</div>
+       </section>
+       <section class="card overview-items" aria-label="记忆与活动">
+       <div class="overview-item">
+         <div><h3>回复服务</h3><p>${esc(ready&&embedded&&host?'内置智能体 · '+servicePhase(host,snapshot):heading)}${Number.isFinite(engine?.lastNativeReply?.total)?' · 最近快回复 '+Number(engine.lastNativeReply.total)+' ms':''}</p></div>
+         <button class="btn" data-open-page="services" data-guide-target="services-nav" type="button">管理服务</button>
+       </div>
       <div class="overview-item">
         <div><h3>长期记忆</h3><p>${esc(overviewMemory(mem,state.info?.profileStartup))}</p></div>
-        <button class="btn" data-open-page="memory" type="button">查看记忆</button>
+        <div class="overview-item-actions"><button class="btn" data-open-page="memory" type="button">记忆</button>
+         <button class="btn" data-open-page="diary" type="button">日记</button></div>
       </div>
       <div class="overview-item">
         <div><h3>平台活动</h3>${douyin?.lastRunAt ? `<p>抖音上次值班 ${esc(fmtTime(douyin.lastRunAt))}</p>` : ''}</div>
@@ -129,14 +151,26 @@ function overview(snapshot) {
         <button class="btn" data-open-page="singing" type="button">打开曲库</button>
       </div>` : ''}
     </section>
+    </div>
     ${memErrors.length ? `<div class="notice">近 24 小时抽取失败：${memErrors.map((item) => `${esc(fmtTime(item.updated_at))} · ${esc(String(item.last_error || '').slice(0, 80))}`).join('；')}</div>` : ''}
     <div class="home-foot">
       <span>${onlineCount}/${counted.length || 3} 个组件在线${esc(hostLabel)} · 记忆库${esc(memoryState)}</span>
-      <button class="btn ghost" data-open-page="services" data-guide-target="services-nav" type="button">组件管理</button>
       ${api.diagnostics?'<button type="button" class="btn ghost" data-diagnose>一键诊断</button>':''}
       <button class="btn ghost" type="button" data-open-page="logs">运行日志</button>
     </div>`;
 }
+
+function homeWeek(report) {
+   const values=report?.weekRequests;
+   const date=new Date(String(report?.day)+'T12:00:00');
+   if(!Array.isArray(values)||values.length!==7||!values.every(v=>Number.isSafeInteger(v)&&v>=0)||!Number.isFinite(date.getTime()))return '';
+   const peak=Math.max(1,...values);
+   return values.map((value,i)=>{
+     const d=new Date(date);d.setDate(d.getDate()+i-6);
+     const label=i===6?'今天':(d.getMonth()+1)+'/'+d.getDate();
+     return `<div class="week-col" title="${label} · ${value} 次"><b>${value.toLocaleString()}</b><div><i style="height:${100*value/peak}%"></i></div><span>${label}</span></div>`;
+   }).join('');
+ }
 
 let homeRead=0;
 async function refreshHomeStats(){
@@ -144,14 +178,23 @@ async function refreshHomeStats(){
   const seq=++homeRead;
   const report=await api.dailyUsage().catch(()=>null);
   if (seq!==homeRead || state.page!=='overview' || !$('home-cost'))return;
-  if (!report || !report.requests) {
+  const chart=homeWeek(report);
+   $('week-bars').innerHTML=chart || (report?'暂无近七天记录':'暂无可用账本');
+   $('week-note').textContent=chart?'近 7 天 · 已记录 '+report.weekRequests.reduce((a,b)=>a+b,0).toLocaleString()+' 次'+(report.partial?' · 账本不完整':''):'近 7 天 · 本地账本';
+   $('home-hit').textContent=Number.isFinite(report?.cacheHitRate)?(report.cacheHitRate*100).toFixed(1)+'%':'—';
+   if (!report || !report.requests) {
+    $('home-cost').textContent=$('home-tokens').textContent='—';
+    $('home-requests').textContent='查看模型用量 →';
     $('home-cost-note').textContent=report?'今日暂无计费明细':'暂无可用账本';
     return;
   }
   $('home-tokens').textContent=report.tokens.toLocaleString();
-  $('home-requests').textContent=report.requests.toLocaleString()+' 次请求 · 查看明细 →';
+  $('home-requests').textContent=report.requests.toLocaleString()+' 次请求 →';
   $('home-cost').textContent=(report.symbol || '')+report.cost.toFixed(4);
-  if (report.partial)$('home-cost-note').textContent='账本部分可用 · 查看明细 →';
+  const parts=[['account','账号'],['api','API'],['other','其他']]
+    .filter(([key])=>report.estimates?.[key]>0)
+    .map(([key,name])=>name+' '+(report.symbol||'')+report.estimates[key].toFixed(4));
+  $('home-cost-note').textContent=(report.partial?'部分账本 · ':'')+(parts.join(' · ')||'按已记录用量估算')+' →';
 }
 
 async function toggleReplyPause(){

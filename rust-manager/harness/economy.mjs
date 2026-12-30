@@ -21,6 +21,7 @@ function orderTools(a,b){
 const isPrompt=m=>m.role==='user'&&m.source?.kind==='user';
 const spaceTools=['qq_qzone_feeds','qq_qzone_detail','qq_qzone_images','qq_qzone_like','qq_qzone_comment','qq_qzone_reply'];
 const menus={
+ diary:['qq_diary_context','qq_diary_write'],
  signature:['qq_set_signature'],post:['qq_post_qzone','qq_qzone_feeds','qq_list_stickers'],
  space:spaceTools,social:[...spaceTools,'qq_post_qzone','qq_set_signature','qq_list_stickers'],
  sticker:['qq_list_stickers','qq_send_sticker','qq_get_sticker_image'],search:[]
@@ -54,28 +55,52 @@ function older(m,visual=false,keepImage=false){
  }
  return m;
 }
+// The attachment store uses content-addressed IDs. QQ filenames and
+// arbitrary attachment names cannot prove that the contents are identical.
+function photoId(m){
+ const photos=m.content.filter(b=>b.type==='image');
+ const id=photos.length===1&&photos[0].attachment?.attachmentId;
+ return typeof id==='string'&&/^sha256:[0-9a-f]{64}$/.test(id)?id:null;
+}
 export function project(messages,tools){
  const original={messages,...(tools?.length?{tools}:{})};
  const last=messages.findLastIndex(isPrompt);
  const prompt=textOf(messages[last]);
- const scope=messages[last]?.content.length===1&&/^【私聊工具·(signature|post|space|social|sticker|search)】/.exec(prompt)?.[1];
+ const scope=messages[last]?.content.length===1&&/^【私聊工具·(signature|post|space|social|sticker|search|diary)】/.exec(prompt)?.[1];
  const reaction=prompt.startsWith('【私聊表情】')&&messages[last].content.filter(b=>b.type==='image').length===1;
- if(!scope&&!reaction&&!prompt.startsWith('【私聊托管】')&&!prompt.startsWith('【私聊单图】'))return original;
- const visual=prompt.startsWith('【私聊单图】')&&messages[last].content.filter(b=>b.type==='image').length===1;
+ const follow=prompt.startsWith('【私聊读图追问】')&&messages[last].content.length===1;
+ if(!scope&&!reaction&&!follow&&!prompt.startsWith('【私聊托管】')&&!prompt.startsWith('【私聊单图】'))return original;
+ const currentPhoto=photoId(messages[last]);
+ const visual=follow||prompt.startsWith('【私聊单图】')&&messages[last].content.filter(b=>b.type==='image').length===1;
  // Use one stable representation of earlier managed wakes across photo,
  // social and ordinary turns. Keep the current input in full, including all
  // attachments. Unknown prompts, persona changes and incomplete packets stay.
  const previous=messages.findLastIndex((m,i)=>i<last&&isPrompt(m));
  if(previous>=0){
   const bulk=new Set(),pastImages=new Set();
+  let keep=previous;
+  // A second question about the same picture should see exactly the same
+  // prior image, not trigger another image tool call or a different tool menu.
+  for(let n=0;follow&&keep>=0&&n<2&&textOf(messages[keep]).startsWith('【私聊读图追问】');n++){
+   keep=messages.findLastIndex((m,i)=>i<keep&&isPrompt(m));
+  }
+  const repeated=currentPhoto&&photoId(messages[previous])===currentPhoto;
+  if(repeated)keep=-1;
   original.messages=messages.map((m,i)=>{
    if(i>=last)return m;
    if(isPrompt(m)){
     const text=textOf(m);
-    if(/^【私聊(?:单图|托管|表情|工具·(?:signature|post|space|social|sticker|search))】/.test(text))
-     return older(m,true,i===previous);
+    if(/^【私聊(?:单图|读图追问|托管|表情|工具·(?:signature|post|space|social|sticker|search|diary))】/.test(text))
+     {
+      const view=older(m,true,i===keep);
+      // A first photo may carry a protected role/bootstrap prompt. Preserve
+      // every non-image block there, dropping only the exact duplicate.
+      if(repeated&&i===previous&&view===m)
+       return {...m,content:m.content.filter(b=>b.type!=='image')};
+      return view;
+     }
     if(visual&&text.startsWith('【当前时间】')&&(text.includes('原因：有人拍了一拍')||text.includes('【引导唤醒】')))
-     return older(m,true,i===previous);
+     return older(m,true,i===keep);
    }
    if((visual||reaction)&&i<previous){
     if(m.role==='assistant')for(const call of m.content){

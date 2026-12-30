@@ -88,9 +88,9 @@ const agentUI=(()=>{
    const accountButtons=data.account
      ? (missing?btn('login','重新登录'):btn('status','检查登录'))+btn('api','改用 API')
      : login==='stored'?btn('use','使用账号',true)+btn('logout','退出登录'):btn('login','登录 DeepSeek 账号')+btn('status','检查账号');
-   return `<div class="ag-line"><div><h3>内置 DSH 授权方式</h3><small>${data.embedded?'已记住':'下次启用内置版时使用'} · ${data.account?'DeepSeek 账号':'官方 API'}${label?'　账号'+label:''}</small></div>
+   return `<div class="ag-line"><div><h3>智能体授权</h3><small>${data.embedded?'已记住':'下次启用内置版时使用'} · ${data.account?'DeepSeek 账号':'官方 API'}${label?'　账号'+label:''}</small></div>
    <div class="ag-buttons">${pending?btn('cancel','取消登录'):accountButtons}</div></div>
-   <small>账号通过官方网页授权。切换只影响内置智能体，快通道和记忆提取仍沿用原配置。两种方式分别保存会话。</small>`;
+   <small>账号与 API 分别保存会话。切换仅影响智能体，快通道和记忆提取沿用原配置。</small>`;
  }
  function config(){
    const options=[['deepseek-flash','DeepSeek Flash'],['deepseek-v4-pro','DeepSeek V4 Pro']];

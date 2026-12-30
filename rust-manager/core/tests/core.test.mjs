@@ -49,7 +49,7 @@ test('private poke requires verified account, peer, target and exact delivery ev
  assert.equal(decide({target:'77777',fixed:true}),'agent');
 });
 test('ACL and bounded conversation deduplication',()=>{
- assert.equal(core.coreVersion(),'4.13.0');
+ assert.equal(core.coreVersion(),'4.15.0');
  assert.equal(core.allowed('1',['1'],['1'],true),false);
  assert.equal(core.allowed('1',[],[],false),false);
  const d=new core.Dedup();
@@ -145,6 +145,29 @@ test('owner diary follow-ups use the matching local day, never old claims or ent
  }
  for(const text of ['帮我写日记','帮我写今天的日记','把日记补上吧','现在写一篇日记'])assert.equal(core.fastEligible(text,160),false,text);
  for(const text of ['你写日记了吗','昨天日记写了什么',question])assert.equal(core.fastEligible(text,160),true,text);
+ const history=['今天的日记呢','那…','要养成习惯呀'].map((plain,i)=>({time:now-60000+i,seq:i+1,isSelf:false,plain}));
+ const intent=(text,rows=history)=>core.diaryIntent(text,rows,now);
+ for(const msg of ['嗯，快去写吧','现在写一篇吧','去写吧','赶紧动笔','写下来吧','快点写完吧'])assert.equal(intent(msg),'write',msg);
+ for(const msg of ['日记写完了吗','写了吗','写好了','写完了','怎么样啦？','还没呀','🥹','真的假的','你骗我😭','行，你加油','为啥还没写'])assert.equal(intent(msg),'check',msg);
+ for(const msg of ['写日记吧','日记你去写吧','帮我写日记','把日记补上吧'])assert.equal(intent(msg,[]),'write',msg);
+ for(const msg of ['我在写日记','写日记吗','不用写日记','不要写日记','日记快写完了嘛','在写日记吗'])assert.notEqual(intent(msg),'write',msg);
+ for(const row of [{plain:'换个话题'},{plain:'写代码'},{plain:'吃饭了吗'},{recalled:true},{hasMedia:true},{hasForward:true},{seq:12}]){
+   assert.notEqual(intent('快写吧',[...history,{time:now,seq:4,isSelf:false,plain:'嗯',...row}]),'write');
+ }
+ assert.notEqual(intent('快写吧',[{...history[0],isSelf:true}]),'write');
+ assert.notEqual(intent('快写吧',[{...history[0],time:now-901000}]),'write');
+ const check=text=>context(text,{seq:5,state:{recentMessages:[...history,{seq:4,time:now-3000,plain:'去写吧'}]}});
+ for(const msg of ['🥹','怎么样啦','还没呀','真嘟假嘟']){
+   assert.equal(check(msg).diaryFact.状态,'已保存');
+   assert.equal(check(msg).memory,'');
+ }
+ const missing={状态:'未查到本会话已保存的日记'};
+ for(const msg of ['我在努力写啦','差最后一点点了','我这就写','真的在写啦','再等一下下','写好了呀','还没写好，马上写','每天都有在写的']){
+   assert.notEqual(core.diaryCheckedReply(msg,missing),msg,msg);
+ }
+ for(const msg of ['今天还没写呢','还没写好呢','今天我不想写了','没保存','我没在写'])assert.equal(core.diaryClaim(msg),false,msg);
+ assert.match(core.diaryCheckedReply('还没写好呢',reply.diaryFact),/存好/);
+ assert.match(core.diaryCheckedReply('正在写呢',{状态:'无法核实'}),/没法确认/);
  core.diary(file,'save',{...ref,account:'',conv:'',title:'旧记录'});
  assert.doesNotMatch(JSON.stringify(context(question)),/旧记录|今天的谜题/);
 });
@@ -669,4 +692,67 @@ test('private intent stays out of confirmed facts until a later explicit purchas
   assert.equal(db.prepare("SELECT count(*) n FROM facts WHERE attr='订阅' AND value='甲方案' AND status='active'").get().n,1);
   assert.equal(review(),0);
  }finally{db.close()}
+});
+
+test('4.14 date continuity, local material, refusal, invalid model output, atomic create-only receipt',t=>{
+ const file=path.join(temporary(t),'diary.db'),now=new Date(2027,0,1,9).getTime();
+ const rows=['去年的风筝','昨天的日记','你没写🥹'].map((plain,i)=>({plain,isOwner:true,isSelf:false,time:now-(i?3000:86400000),seq:i+1}));
+ const plan=core.diaryPlan('昨天的补上嘛',rows,now);
+ assert.equal(plan.intent,'write');assert.equal(plan.date,'2026-12-31');
+ assert.equal(core.diaryPlan('还没呀',rows,now).date,plan.date);
+ assert.equal(core.diaryPlan('今天的呢',rows,now).date,'2027-01-01');
+ assert.equal(core.diaryPlan('给我看看',rows,now).date,plan.date);
+ assert.equal(core.diaryPlan('这是昨天的日记',[],now).date,plan.date);
+ assert.equal(core.diaryPlan('快去写吧',[...rows,{plain:'去吃饭',time:now}],now),null);
+ assert.equal(core.diaryPlan('现在写吧',[...rows,{plain:'取消',recalled:true,time:now}],now),null);
+ const opts={now,rows,text:'昨天的补上嘛',seq:4,account:'321',key:'private:123',card:'聊天'};
+ for(const plain of ['不写日记了','别把昨天的日记补上','取消补写','不用再写了']){
+   assert.equal(core.diaryPlan('快去写吧',[...rows,{plain,time:now}],now),null);
+ }
+ for(const text of ['不写日记了','不要补写昨天的日记','别把昨天的日记补上','你平时写日记吗','你写日记的时候喜欢听歌吗','我在写日记','写日记好玩']){
+   assert.notEqual(core.diaryIntent(text,[],now),'write');
+   assert.equal(core.diaryDraft({...opts,text}),null);
+ }
+ for(const text of ['补写上周的日记','把明天的日记补上','把12月15日的日记补上','把昨天今天的日记补上']){
+   assert.equal(core.diaryDraft({...opts,text}),null);
+ }
+ assert.equal(core.diaryPlan('补写昨天的日记',[],now).date,plan.date);
+ assert.equal(core.diaryPlan('前天的日记',[],now).date,'2026-12-30');
+ for(const [line,kind] of [['语音发了','voice'],['表情包发出去了','sticker'],['图发给你了','draw'],['翻唱发好了','song']]){
+   assert.deepEqual(core.actionClaims(line,''),[kind]);
+   assert.deepEqual(core.actionClaims('还没'+line,''),[]);
+ }
+ const draft=core.diaryDraft(opts);
+ assert.equal(draft.date,plan.date);assert.match(JSON.stringify(draft.messages),/去年的风筝/);
+ assert.doesNotMatch(JSON.stringify(draft.messages),/你没写/);
+ assert.equal(core.diaryDraft({...opts,key:'group:123'}),null);
+ assert.equal(core.diaryDraft({...opts,rows:[{...rows[0],recalled:true},...rows.slice(1)]}),null);
+ assert.equal(core.diaryDraft({...opts,rows:[{...rows[0],plain:'密码:12345'},...rows.slice(1)]}),null);
+ for(const x of ['补好啦','昨天的补上了','已经补好了'])assert.ok(core.diaryClaim(x),x);
+ assert.ok(!core.diaryClaim('还没补上'));
+ const commit=v=>core.diaryFinish(file,draft,JSON.stringify(v),now);
+ for(const v of [{write:false},{write:true,body:''},{write:true,body:'秘密 sk-123'}]){
+   assert.doesNotMatch(commit(v),/已经存/);assert.equal(fs.existsSync(file),false);
+ }
+ assert.match(commit({write:true,title:'初冬',body:'只写给自己看',date:'2027-01-01'}),/昨天的日记写好/);
+ assert.match(commit({write:true,body:'不要覆盖'}),/没覆盖/);
+ assert.equal(core.diary(file,'get',{date:plan.date}).body,'只写给自己看');
+ const value=core.privateContext({...opts,owner:true,diaryPath:file,state:{recentMessages:rows},text:'你没写🥹'});
+ assert.equal(value.diaryFact.状态,'已保存');assert.equal(value.diaryFact.日期,plan.date);
+});
+
+test('public fast tasks require explicit single imperatives and bounded validated output',()=>{
+ for(const [kind,input] of [['signature','换个签名吧'],['post','发条说说，内容你自己决定']]){
+  const task=core.socialDraft(kind,input);
+  assert.equal(task.kind,kind);
+  assert.equal(task.messages.length,2);
+  assert.equal(core.socialContent(kind,'{"publish":false}').publish,false);
+  assert.equal(core.socialContent(kind,'{"publish":true,"text":"今天的云像小鱼。"}').text,'今天的云像小鱼。');
+  for(const text of ['','@好友','[CQ:at,qq=123]','example.com','号码 １２３４５','密钥 abc','ping\npong','哈'.repeat(161)])
+   assert.equal(core.socialContent(kind,JSON.stringify({publish:true,text})),null,text);
+  for(const bad of ['{}','{"publish":true,"text":"abc","id":2}','{"publish":false,"publish":true,"text":"a"}','不是 JSON'])
+   assert.equal(core.socialContent(kind,bad),null,bad);
+  for(const request of ['换过签名了吗','不要发说说','想不想换个签名','发个说说？','看看说说','换签名和发说说','发个说说，加上照片','把签名改成今天','改吧改吧','发说说给我看'])
+   assert.equal(core.socialDraft(kind,request),null,request);
+ }
 });

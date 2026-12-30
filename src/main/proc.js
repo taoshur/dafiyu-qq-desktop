@@ -214,14 +214,51 @@ function isSnowWorker(record, root, child, details, signatures) {
       !samePath(parent.exe, root.exe)) return false;
   if (parent.pid === root.pid) return true;
   if (parent.parentPid !== root.pid) return false;
-  const launch = String(parent.cmdline || '').trim().match(/^(?:"([^"]+)"|(\S+))\s+(?:"([^"]+)"|(\S+))$/);
-  return !!launch && samePath(launch[1] || launch[2], root.exe) &&
-    samePath(launch[3] || launch[4], path.join(dir, 'index.mjs'));
+  return snowCommand(parent, root.exe, false);
+}
+
+// Only the exact launches produced by the manager and the upstream launcher.
+function snowCommand(proc, node, host) {
+  const pattern = host
+    ? /^(?:"([^"]+)"|(\S+))\s+--snow(?:-eco)?\s+(?:"([^"]+)"|(\S+))$/
+    : /^(?:"([^"]+)"|(\S+))\s+(?:--optimize-for-size\s+--max-semi-space-size=4\s+)?(?:"([^"]+)"|(\S+))$/;
+  const launch = String(proc.cmdline || '').trim().match(pattern);
+  return !!launch && samePath(launch[1] || launch[2], proc.exe) &&
+    samePath(launch[3] || launch[4], path.join(path.dirname(node), 'index.mjs'));
+}
+
+function nativeSnowChild(root, child, details, node) {
+  const gateway = path.join(path.dirname(node), 'snow-gateway.exe');
+  const worker = samePath(child.exe, gateway) && String(child.name).toLowerCase() === 'snow-gateway.exe';
+  if (worker && ![gateway.toLowerCase(), '"' + gateway.toLowerCase() + '"'].includes(String(child.cmdline).trim().toLowerCase())) return false;
+  let cur = child;
+  let nodes = 0;
+  while (cur.pid !== root.pid) {
+    if (cur !== child || !worker) {
+      if (++nodes > 2 || !samePath(cur.exe, node) || String(cur.name).toLowerCase() !== 'node.exe' ||
+          !snowCommand(cur, node, false)) return false;
+    }
+    const parent = details.find(p => p.pid === cur.parentPid);
+    if (!parent || !(cur.startMs >= parent.startMs) || !(parent.startMs >= root.startMs)) return false;
+    cur = parent;
+  }
+  return nodes > 0;
 }
 
 function verifyTree(record, details, { exeIncludes = [], signatures = [] } = {}) {
   const rootCheck = verifyProcess(record, details);
   if (!rootCheck.ok) return { ok: false, rootOk: false, reason: rootCheck.reason, descendants: [] };
+  const root = rootCheck.found;
+  const nativeSnow = !!record.snowNode || (signatures.includes('index.mjs') &&
+    path.basename(root.exe || '').toLowerCase() === 'dafiyu-host.exe');
+  if (nativeSnow && (record.id !== 'snowluma' || record.signature !== 'index.mjs' ||
+      !signatures.includes('index.mjs') || !record.exe || !(record.startMs > 0) || !(root.startMs > 0) ||
+      !samePath(root.exe, path.resolve(__dirname, '../../../dafiyu-host.exe')) ||
+      typeof record.snowNode !== 'string' || !path.isAbsolute(record.snowNode) ||
+      path.basename(record.snowNode).toLowerCase() !== 'node.exe' ||
+      !snowCommand(root, record.snowNode, true))) {
+    return { ok: false, rootOk: false, reason: '网关启动记录不匹配', descendants: [] };
+  }
   const { descendants } = collectTree(details, record.pid);
   const unknown = [];
   for (const child of descendants) {
@@ -232,7 +269,8 @@ function verifyTree(record, details, { exeIncludes = [], signatures = [] } = {})
     // 有特征串时只认特征串（防止“同是 node.exe 的无关子进程”混进来）；没有特征串时才退回 exe 匹配。
     const worker = String(child.name).toLowerCase() === 'snow-gateway.exe' ||
       path.basename(child.exe || '').toLowerCase() === 'snow-gateway.exe';
-    const allowed = worker ? isSnowWorker(record, rootCheck.found, child, details, signatures)
+    const allowed = nativeSnow ? (consoleHost || nativeSnowChild(root, child, details, record.snowNode))
+      : worker ? isSnowWorker(record, rootCheck.found, child, details, signatures)
       : consoleHost || (signatures.length ? sigOk : exeOk);
     if (!allowed) unknown.push({ pid: child.pid, name: child.name, exe: child.exe, cmdline: child.cmdline });
   }

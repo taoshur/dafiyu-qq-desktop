@@ -238,6 +238,8 @@ pub(super) struct Turn {
     queued_ms: u64,
     preparation_ms: u64,
     memory_ms: u64,
+    draft: V,
+    diary_fact: V,
     context_sizes: [usize; 4],
     recall_counts: [usize; 2],
     kind: String,
@@ -332,7 +334,19 @@ impl Turn {
                     && user == scalar(&f["sender"]["user_id"])
                     && tools::allowed(&cfg, kind)
             });
+        let diary_candidate = command.is_none()
+            && !group
+            && owner
+            && text.encode_utf16().count() as f64 <= limit
+            && !text.starts_with('/')
+            && s["diary"]["enabled"] != false
+            && s["diary"]["autoSend"] != true
+            && s["tools"]["diary"] != false
+            && s["tools"]["sendMessage"] != false
+            && user == scalar(&f["sender"]["user_id"]);
+        let explicit = shared::diary_action(&text);
         if command.is_none()
+            && !(diary_candidate && explicit)
             && (!shared::fast_eligible(text.clone(), limit)
                 || text.encode_utf16().count() > if group { 200 } else { 512 }
                 || EXTRA.is_match(&text))
@@ -345,9 +359,24 @@ impl Turn {
             return Ok(None);
         }
         let st = &mut session["conversations"][&key];
-        if command.is_none() && !group && st["recentMessages"].as_array().is_some_and(|rows|
-            !shared::action_topic(&text, rows, now()).is_empty()) {
-            return Ok(None);
+        let mut write_diary = false;
+        if command.is_none() && !group {
+            let rows = st["recentMessages"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let work = &st["dialogWork"];
+            if !shared::action_topic(&text, rows, admitted).is_empty()
+                || crate::dialog::photo_reference(&text, rows, admitted).is_some()
+            {
+                return Ok(None);
+            }
+            write_diary = diary_candidate
+                && (!work.is_object() || (work["account"] == me && work["key"] == key))
+                && crate::dialog::diary_context::intent(&text, rows, admitted) == "write";
+            if explicit && !write_diary {
+                return Ok(None);
+            }
         }
         if st.is_null() {
             if s["wake"]["recommendedDefaultInfinite"] == false {
@@ -392,6 +421,30 @@ impl Turn {
             .checked_add(1)
             .ok_or("seq")?;
         let at = received.unwrap_or_else(now);
+        let card = if role["role"].is_string() {
+            route::role(&cfg)?
+        } else {
+            String::new()
+        };
+        let mut draft = V::Null;
+        if write_diary {
+            if !st["unread"].as_array().is_some_and(Vec::is_empty) {
+                return Ok(None);
+            }
+            let card = crate::dialog::card_for(&card, &text, true, false, fast, "");
+            let Some(task) = crate::dialog::diary_task::draft(
+                &text,
+                st["recentMessages"].as_array().unwrap(),
+                at,
+                seq,
+                me,
+                &key,
+                &card,
+            ) else {
+                return Ok(None);
+            };
+            draft = task;
+        }
         let m = json!({"seq":seq,"messageId":mid,"sender":sender,"userId":user,"text":text,"plain":text,"tail":text,"quoteTargetIsSelf":false,"isOwner":owner,"ownerLabel":if owner{format!("管理员（ownerQQ {user}）")}else{String::new()},"isSelf":false,"media":[],"hasMedia":false,"forwardIds":[],"hasForward":false,"time":at});
         let count = |name: &str, default: u64, max: u64| {
             s["context"][name].as_u64().unwrap_or(default).clamp(1, max) as usize
@@ -423,24 +476,28 @@ impl Turn {
             }
         }
         push(st, "unread", m.clone(), count("unreadLimit", 30, 100))?;
-        let card = if role["role"].is_string() {
-            route::role(&cfg)?
-        } else {
-            String::new()
-        };
         let people = object(PEOPLE)?;
         let db = match archive::turn_db(&cfg) {
             Ok(db) => db,
             Err(_) => return Ok(None),
         };
         // Explicit owner tools do not submit a chat prompt or use retrieved memories.
+        let mut diary_fact = V::Null;
         let mut context_sizes = [0; 4];
         let mut recall_counts = [0; 2];
         let (body, memory_ms) = if command.is_some() {
             (String::new(), 0)
+        } else if write_diary {
+            let body = crate::dialog::diary_task::request(
+                &draft,
+                fast["model"].as_str().unwrap_or("deepseek-chat"),
+                fast["stream"] != false,
+            );
+            draft.as_object_mut().unwrap().remove("messages");
+            (body.to_string(), 0)
         } else {
             let memory_start = Instant::now();
-            let casual = !group && crate::dialog::small(&text);
+            let casual = !group && crate::dialog::exchange::light(&text);
             let old = if group {
                 fallback_memory(st, &people)
             } else if casual {
@@ -525,8 +582,9 @@ impl Turn {
                     .encode_utf16()
                     .count()
             });
+            diary_fact = context["diaryFact"].clone();
             let body = shared::chat_body(
-                json!({"model":fast["model"].as_str().unwrap_or("deepseek-chat"),"stream":stream,"role":role["role"],"card":context["card"],"private":!group,"owner":owner,"memory":context["memory"],"summary":context["summary"],"diaryFact":context["diaryFact"],"history":context["history"],"text":text,"sender":nick}),
+                json!({"model":fast["model"].as_str().unwrap_or("deepseek-chat"),"stream":stream,"role":role["role"],"card":context["card"],"private":!group,"owner":owner,"memory":context["memory"],"summary":context["summary"],"diaryFact":context["diaryFact"],"study":context["study"],"traversal":context["traversal"],"history":context["history"],"text":text,"sender":nick}),
             );
             (body, memory_ms)
         };
@@ -581,6 +639,8 @@ impl Turn {
             queued_ms: received.map_or(0, |t| admitted.saturating_sub(t).max(0) as u64),
             preparation_ms: start.elapsed().as_millis() as u64,
             memory_ms,
+            draft,
+            diary_fact,
             context_sizes,
             recall_counts,
             kind: kind.into(),
@@ -617,7 +677,7 @@ fn trace_turn(status: &Status, t: &Turn, outcome: &str, trace: &V, ack: Option<(
     record(
         status,
         true,
-        json!({"kind":t.kind,"lane":if t.command.is_some(){"tool"}else{"fast"},
+        json!({"kind":t.kind,"lane":if t.command.is_some() || t.draft.is_object(){"tool"}else{"fast"},
         "outcome":outcome,"queue":t.queued_ms,"prepare":t.preparation_ms,"memory":t.memory_ms,
         "cardChars":t.context_sizes[0],"historyChars":t.context_sizes[1],
         "memoryChars":t.context_sizes[2],"memoryFound":t.recall_counts[0],"memoryUsed":t.recall_counts[1],"summaryChars":t.context_sizes[3],
@@ -937,13 +997,39 @@ impl Direct {
                 json!({"usage":data["usage"],"key":key,"channel":"fast-reply","model":data["model"].as_str().or(fp["model"].as_str()).unwrap_or("deepseek-chat"),"provider":host,"at":now()}),
             );
         }
-        let text = data["choices"][0]["message"]["content"]
+        let mut text = data["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or("")
             .trim()
             .trim_start_matches(['"', '“', '「'])
             .trim_end_matches(['"', '”', '」'])
             .trim();
+        let diary_reply;
+        if t.draft.is_object() {
+            if !object(FILE)
+                .is_ok_and(|v| v["conversations"][&key]["lastUnreadSeq"] == t.draft["seq"])
+            {
+                trace_turn(status, t, "superseded", &trace, None);
+                return;
+            }
+            if [
+                &t.cfg["consoleToken"],
+                &t.cfg["socialV2"]["fastPath"]["apiKey"],
+                &t.cfg["snowluma"]["accessToken"],
+            ]
+            .iter()
+            .any(|v| v.as_str().is_some_and(|s| s.len() > 7 && text.contains(s)))
+            {
+                text = ""
+            }
+            diary_reply = crate::dialog::diary_task::finish(
+                Path::new("state/diary.db"),
+                &t.draft,
+                text,
+                now(),
+            );
+            text = &diary_reply;
+        }
         if text.is_empty()
             || (t.command.is_none() && !shared::action_claims(text, "").is_empty())
             || text.encode_utf16().count() > 4096
@@ -964,6 +1050,7 @@ impl Direct {
             }
             return;
         }
+        let text = crate::dialog::diary_context::checked_reply(text, &t.diary_fact);
         let mut parts = vec![];
         if t.command.is_some() {
             parts.push(trace["localPart"].clone());

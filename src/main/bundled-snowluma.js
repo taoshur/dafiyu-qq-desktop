@@ -5,6 +5,11 @@ const path = require('node:path');
 
 const RUNTIME_ENTRIES = [
   'EULA.md',
+  'LICENSE',
+  'onebot-rust.node',
+  'gateway.cjs',
+  'snow-gateway.exe',
+  'rust.enabled',
   'PRIVACY.md',
   'check-node-version.cjs',
   'client',

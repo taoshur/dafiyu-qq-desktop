@@ -86,7 +86,7 @@ const PAGE_META = {
   usage: ['用量与费用','按通道和会话查看模型用量与估算费用'],
   storage: ['存储管理', '查看空间占用、清理临时文件和整理翻唱成品'],
   performance: ['性能监控', '资源占用、回复耗时与记忆库检查'],
-  services: ['服务', '按依赖顺序启动，只停止由本软件启动的服务'],
+  services: ['服务管理', '查看 QQ 连接、消息服务与智能体'],
   embed: ['高级控制台', '内嵌本机 WebUI；页面权限与原服务一致'],
   setup: ['首次设置', '首次部署时设置 SnowLuma 密码；bridge 令牌由本机自动生成'],
   environment: ['环境安装', '检测 SnowLuma / qq-bridge / DSH；可自动安装的部分才提供一键安装'],
@@ -273,6 +273,8 @@ function render() {
   }
 
   const view = $('view');
+  view.dataset.page = state.page;
+  if (state.error || !state.snap || state.page !== 'overview') homeMotion.clear();
   if (state.error) {
     view.innerHTML = `<div class="card panel"><div class="section-title"><h3>检测失败</h3></div><p class="service-detail">${esc(state.error)}</p></div>`;
     return;
@@ -313,6 +315,7 @@ function render() {
   const pageChanged = state.lastRenderedPage !== state.page;
   const preserved = captureViewState();
   view.innerHTML = html;
+  homeMotion.sync(view, state.settings?.resourceMode === 'eco');
   layoutMemorySplit();
   restoreViewState(preserved);
   if (pageChanged) {
@@ -1877,7 +1880,7 @@ function panelPage(snapshot){
   const message=e.error || (e.busy?'正在连接…':'');
   return `<section class="card home-panel">
     <div class="home-panel-head">
-      <span role="status">${esc(message || (login?'请在下方完成 QQ 登录。':'更改会写入当前使用的项目。'))}</span>
+      <span role="status">${esc(message || (login?'请在下方完成 QQ 登录。':state.page==='usage'?'仅显示已记录的模型用量，估算费用供参考。':state.page==='persona'?'启用后影响后续对话，已有记忆会保留。':'更改会写入当前使用的项目。'))}</span>
       ${login?'<button type="button" class="btn" data-open-page="overview">返回首页</button>':''}
       ${e.error?'<button type="button" class="btn" data-open-page="services">组件管理</button>':''}
       <button type="button" class="btn ghost" id="embed-reload" ${e.busy?'disabled':''}>重新加载</button>
@@ -2477,7 +2480,10 @@ async function openPage(page) {
 }
 
 function bind() {
+  const pauseMotion = () => document.documentElement.toggleAttribute('data-home-paused', document.hidden);
+  pauseMotion();
   document.addEventListener('visibilitychange', () => {
+    pauseMotion();
     syncServiceWatch();
     if (!document.hidden && state.page==='overview') refresh(false);
   });
@@ -2485,8 +2491,30 @@ function bind() {
     if (servicesVisible()) { serviceWatch.stable = 0; refreshServices(); }
   });
   window.addEventListener('focus', syncServiceWatch);
-  document.querySelectorAll('.nav-item').forEach((btn) => {
-    btn.addEventListener('click', () => openPage(btn.dataset.page));
+  document.addEventListener('click',event=>{
+     if(!event.target.closest('.home-more')) document.querySelector('.home-more[open]')?.removeAttribute('open');
+   });
+   document.addEventListener('keydown',event=>{
+     if(event.key!=='Escape')return;
+     const menu=document.querySelector('.home-more[open]');
+     if(menu){menu.open=false;menu.querySelector('summary').focus()}
+   });
+   const rail=$('rail-toggle');
+   function setRail(compact) {
+     document.documentElement.classList.toggle('compact-nav', compact);
+     rail.setAttribute('aria-expanded',String(!compact));
+     rail.title=compact?'展开侧栏':'折叠侧栏';
+     rail.setAttribute('aria-label',rail.title);
+   }
+   try { setRail(localStorage.getItem('dafiyu.compactNav')==='1'); } catch {}
+   rail.addEventListener('click',()=>{
+     const compact=!document.documentElement.classList.contains('compact-nav');
+     setRail(compact);
+     try { localStorage.setItem('dafiyu.compactNav',compact?'1':'0'); } catch {}
+     requestAnimationFrame(()=>{placeEmbed();renderGuide(state)});
+   });
+   document.querySelectorAll('.nav-item').forEach((btn) => {
+     btn.addEventListener('click', () => openPage(btn.dataset.page));
   });
 
   $('refresh-btn').addEventListener('click', () => state.page === 'singing' ? refreshSingingLibrary() : refresh(true));
@@ -2852,6 +2880,7 @@ function bind() {
   });
 
   document.addEventListener('change', (event) => {
+    if (homeMotion.change(event.target)) return;
     if (event.target.id === 'diary-enabled-toggle') { setDiaryEnabled(event.target.checked); return; }
     if (event.target.id === 'log-lines') {
       state.logs.lines = Number(event.target.value);

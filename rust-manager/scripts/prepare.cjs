@@ -115,8 +115,10 @@ for(const entry of ['qq-bridge','douyin']){
 }
 const snow=path.join(resources,'SnowLuma');fs.mkdirSync(snow,{recursive:true});
 for(const entry of require(source('src/main/bundled-snowluma')).RUNTIME_ENTRIES){
+  if(!fs.existsSync(source('vendor/SnowLuma/'+entry)) && entry in require('./snow-runtime.cjs').pins)continue;
   fs.cpSync(source('vendor/SnowLuma/'+entry),path.join(snow,entry),{recursive:true});
 }
+require('./snow-runtime.cjs').stage(resources);
 for(const doc of ['LICENSE','THIRD_PARTY_NOTICES.md'])fs.copyFileSync(source(doc),path.join(resources,doc));
 const node=path.join(snow,'node.exe');
 const nodeVer=execFileSync(node,['-p','process.versions.node'],{encoding:'utf8',windowsHide:true}).trim();

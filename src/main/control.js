@@ -11,6 +11,7 @@ const {
   verifyProcess,
   verifyProcessFast,
   verifyTree,
+  samePath,
   commandMatchesSignature,
   isAlive,
   taskkill,
@@ -53,10 +54,12 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
   };
   const saveState = (state) => writeJson(stateFile, state);
 
-  async function askBridgeToSave(record, details) {
+  async function askManagedToSave(record, details) {
     if (!managedStopCore?.requestBridgeStop || !Number.isSafeInteger(record.startMs)) return false;
-    const session = readJson(path.join(stateDir, 'bridge-stop.json'), {});
+    const snow = record.id === 'snowluma' && !!record.snowNode;
+    const session = readJson(path.join(stateDir, snow ? 'snow-stop.json' : 'bridge-stop.json'), {});
     if (session?.pid !== record.pid || session?.startMs !== record.startMs || !/^[a-f0-9]{32}$/i.test(session.key)) return false;
+    if (snow) return managedStopCore.requestBridgeStop(record.pid, session.key);
     const children = details.filter(p => p.parentPid === record.pid && p.startMs >= record.startMs
       && p.exe && p.exe.toLowerCase() === record.exe?.toLowerCase()
       && commandMatchesSignature(p.cmdline, 'bridge.js'));
@@ -499,6 +502,11 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
       };
     }
 
+    const nativeSnow = id === 'snowluma' && !!record.snowNode;
+    if (nativeSnow && !samePath(record.snowNode, def.exe)) {
+      return { ok: false, treeUnverified: true, reason: '当前网关路径与启动记录不符' };
+    }
+    if (id === 'snowluma') fast = false;
     const fastPids = fast ? [record.pid, record.child?.pid].filter(Boolean) : null;
     const snapshot = quitSnapshot || listProcessDetails;
     const details = fast ? await listFastProcessDetails({ pids: fastPids }) : await snapshot();
@@ -538,7 +546,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
         const childCheck = verifyProcess(record.child, fresh);
         if (!childCheck.ok) return { ok: false, reason: `终止前子进程身份复核失败：${childCheck.reason}` };
       }
-      if (quitSnapshot) {
+      if (quitSnapshot || nativeSnow) {
         const current = verifyTree(record, fresh, {
           exeIncludes: def.treeExeIncludes || [], signatures: def.treeSignatures || []
         });
@@ -575,7 +583,7 @@ function createController({ stateDir, getSettings, log = () => {}, extraDefiniti
     } else {
       // Only signal a freshly verified direct child. Acknowledgement means receipt,
       // never success: both the process tree and the service record must be rechecked.
-      const cooperative = id === 'bridge' && await askBridgeToSave(record, beforeKill.fresh).catch(() => false);
+      const cooperative = (id === 'bridge' || nativeSnow) && await askManagedToSave(record, beforeKill.fresh).catch(() => false);
       if (!cooperative) await taskkill(record.pid, { force: false, tree: true });
       if (quitSnapshot || cooperative) {
         // Keep the full grace period for recent work. Otherwise all PIDs share one short wait.

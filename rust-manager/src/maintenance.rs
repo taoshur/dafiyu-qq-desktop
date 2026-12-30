@@ -215,6 +215,29 @@ fn inventory(home: &Path, repo: &Path, snow: &Path) -> Value {
     if snow.is_absolute() && snow.parent().is_some() {
         out["snow"] = info(&snow.join("data"), &[], &mut left);
     }
+    // Deliberately separate from cleanup. Large virtual environments must
+    // never consume the scan budget for personal state or installed files.
+    if plain(&repo.join("config.json"), false) {
+        let tools = repo.join("tools");
+        if plain(&tools,true) {
+            let models = ["CosyVoice","GPT-SoVITS","RVC","whisper-models"];
+            let envs = ["bili-venv","cosyvoice-venv","demucs-venv","gpt-sovits-venv","rvc-venv"];
+            for (group,dirs) in [("models",models.as_slice()),("envs",envs.as_slice())] {
+                let (mut count,mut bytes,mut partial)=(0u64,0u64,false);
+                for name in dirs {
+                    let dir=tools.join(name);
+                    if matches!(dir.try_exists(),Ok(false)){continue}
+                    let item=info(&dir,&[],&mut 10000);
+                    partial|=item.is_null() || item["partial"]==true;
+                    count+=item["count"].as_u64().unwrap_or(0);
+                    bytes=bytes.saturating_add(item["bytes"].as_u64().unwrap_or(0));
+                }
+                out[group]=json!({"count":count,"bytes":bytes,"partial":partial});
+            }
+            let skip=[models.as_slice(),envs.as_slice()].concat();
+            out["tools"]=info(&tools,&skip,&mut 10000);
+        }
+    }
     out
 }
 fn prefs(ctx: &Context) -> PathBuf {
@@ -281,6 +304,16 @@ fn storage_retains_unmatched_unique_and_recent_files() {
     age(&temp);
     assert_eq!(inventory_dir(&dir, &[], &mut 1)["partial"], true);
     assert_eq!(inventory_dir(&dir, &["persons.json"], &mut 50)["count"], 2);
+    fs::write(root.join("config.json"),b"{}").unwrap();
+    for (rel,data) in [("tools/RVC/test","abc"),("tools/rvc-venv/test","aa"),("tools/spare/test","z")] {
+        let file=root.join(rel);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file,data).unwrap();
+    }
+    let usage=inventory(&root,&root,&root);
+    assert_eq!(usage["models"]["bytes"],3);
+    assert_eq!(usage["envs"]["bytes"],2);
+    assert_eq!(usage["tools"]["bytes"],1);
     let scan = |remove| collect(&root, &root, &root, remove);
     assert_eq!(scan(true)["cleaned"], 0);
     fs::copy(&base, &temp).unwrap();
@@ -292,5 +325,11 @@ fn storage_retains_unmatched_unique_and_recent_files() {
     fs::remove_file(base).unwrap();
     fs::remove_file(db).unwrap();
     fs::remove_dir(dir).unwrap();
+    for rel in ["tools/RVC","tools/rvc-venv","tools/spare"] {
+        fs::remove_file(root.join(rel).join("test")).unwrap();
+        fs::remove_dir(root.join(rel)).unwrap();
+    }
+    fs::remove_dir(root.join("tools")).unwrap();
+    fs::remove_file(root.join("config.json")).unwrap();
     fs::remove_dir(root).unwrap();
 }

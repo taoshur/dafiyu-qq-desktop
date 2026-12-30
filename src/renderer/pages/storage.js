@@ -8,13 +8,13 @@ function storagePage(){
   const button=(id,title)=>'<button type="button" class="btn" data-storage="'+id+'" '+(busy?'disabled':'')+'>'+title+'</button>';
   const row=(cells,tag)=>'<tr>'+cells.map(x=>'<'+tag+'>'+esc(String(x))+'</'+tag+'>').join('')+'</tr>';
   const table=(headers,rows)=>'<div class="perf-stack"><table><thead>'+row(headers,'th')+'</thead><tbody>'+rows.map(cells=>row(cells,'td')).join('')+'</tbody></table></div>';
-  const categories={resources:'安装资源',logs:'管理器日志',state:'桥接状态（不含曲库）',database:'记忆库主文件',shared:'共享曲库',owner:'主人曲库',friend:'好友曲库',backups:'项目备份',snow:'SnowLuma 数据'};
+  const categories={resources:'安装资源',models:'语音与翻唱模型项目',envs:'工具虚拟环境',tools:'其他工具和资源',logs:'管理器日志',state:'桥接状态（不含曲库）',database:'记忆库主文件',shared:'共享曲库',owner:'主人曲库',friend:'好友曲库',backups:'项目备份',snow:'SnowLuma 数据'};
   const total=r?.files.reduce((a,b)=>a+b,0)||0;
   const labels={shared:'共享',private:'主人',friend:'好友'};
   return '<section class="perf-stack" id="storage-actions">'+
     (busy||message?'<p class="notice" role="status">'+(busy?'正在核对文件，请稍候…':esc(message))+'</p>':'')+
     '<article class="card panel"><div class="section-title"><h3>空间占用</h3>'+button('inventory',space?'重新扫描':'扫描本机目录')+'</div>'+
-    '<p class="service-detail">仅统计文件大小。记忆库可能已包含在桥接状态中。跳过链接和云端占位文件，最多检查 5 万项。— 表示目录不存在或不可读。</p>'+
+    '<p class="service-detail">仅统计文件大小。记忆库可能已包含在桥接状态中。跳过链接和云端占位文件，基础目录最多检查 5 万项，另按已知模型与环境目录各检查 1 万项。只统计本项目 tools 下的资源，不移动或清理模型。— 表示目录不存在或不可读。</p>'+
     (space?table(['目录','文件数','逻辑大小'],Object.entries(categories).map(([key,title])=>{
       const x=space[key];return [title,x?String(x.count):'—',x?size(x.bytes)+(x.partial?'（部分）':''):'—'];
     })):'')+'</article>'+

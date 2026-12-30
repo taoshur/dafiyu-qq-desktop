@@ -49,9 +49,11 @@ const stickers=direct&&!matrix&&process.env.DF_STICKERS==='1';
 const stickerOut=[];
 const edge=direct&&!matrix&&process.env.DF_EDGE==="1";
 const diaryRun=direct&&process.env.DF_DIARY==='1';
+const writeDiary=direct&&process.env.DF_DIARY_WRITE==='1';
 const faceRun=direct&&process.env.DF_FACE==='1';
 const socialRun=direct&&process.env.DF_SOCIAL||'';
 const socialWrites=[];
+const lightweight=socialRun.startsWith('fast-');
 const pokeRun=direct&&process.env.DF_POKE==='1';
 const fixedPoke=pokeRun&&process.env.DF_FIXED==='1';
 const rotatePoke=pokeRun&&process.env.DF_ROTATE==='1';
@@ -111,8 +113,8 @@ async function endpoint(){
    if(matrix && modelCalls===4) await delay(300);
    if(matrix && modelCalls===5){ res.writeHead(503);res.end('fixture unavailable');return; }
    res.writeHead(200,{'content-type':'text/event-stream'});
-   for(const content of ['收到第',modelCalls+'条'])res.write('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n');
-   if(process.env.DF_USAGE==='1'&&modelCalls===1){
+   for(const content of lightweight&&modelCalls===4?['{"publish":true,"text":"今天的云像小鱼。"}']:writeDiary&&modelCalls===3?['{"write":true,','"title":"初春","body":"不会发出的测试日记"}']:['收到第',modelCalls+'条'])res.write('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n');
+   if(process.env.DF_USAGE==='1'&&(modelCalls===1||(writeDiary&&modelCalls===3))){
      res.write('data: '+JSON.stringify({choices:[],usage:{prompt_tokens:422,completion_tokens:15,prompt_cache_hit_tokens:0}})+'\n\n');
    }
    res.end('data: [DONE]\n\n');
@@ -135,7 +137,11 @@ try{
  gateway.w.on('connection',s=>{
  s.on('message',raw=>{
  const q=JSON.parse(raw);if(q.action==='get_login_info')hits++;
- if(socialRun&&['set_qq_profile','send_qzone_msg'].includes(q.action))socialWrites.push(q.action);
+ if(socialRun&&['set_qq_profile','send_qzone_msg'].includes(q.action)){
+   socialWrites.push(q.action);
+   if(q.action==='send_qzone_msg')return s.send(JSON.stringify({echo:q.echo,status:'ok',retcode:0,data:{tid:'fixture-post'}}));
+   if(lightweight)assert.deepEqual(q.params,{nickname:'Fixture',personal_note:'今天的云像小鱼。'});
+ }
  if(pokeRun&&q.action==='send_poke')reflexes++;
  if(stickers&&q.action==='fetch_custom_face_detail'){
    return s.send(JSON.stringify({echo:q.echo,retcode:0,status:'ok',data:[{emoji_id:'face1',url:'https://invalid.invalid/img.png',desc:'fixture'}]}));
@@ -192,7 +198,7 @@ try{
    assert.ok(legacy.includes('import bundledPackage')&&legacy.includes('bridgeVersion: bundledPackage.version'));
    fs.writeFileSync(bridge,legacy);
    const loader=path.join(cwd,'src/native.js');
-   fs.writeFileSync(loader,fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.13.0'","core.coreVersion() !== '4.1.0'"));
+   fs.writeFileSync(loader,fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.15.0'","core.coreVersion() !== '4.1.0'"));
  }
  if(matrix){
    if(!process.env.DF_PREVIOUS_FIXTURE)fs.appendFileSync(path.join(cwd,'src/bridge.js'),'\n// compatible local customization\n');
@@ -288,8 +294,8 @@ try{
  if(status&&hits>last)break;
  }
  assert.ok(status&&hits>last,'bridge readiness: '+child.exitCode+' '+log);
- assert.equal(status.nativeCore,native?(baseline?'4.1.0':previous?'4.2.0':official46?'4.6.0':process.env.DF_BASELINE47==='1'?'4.7.0':process.env.DF_BASELINE48==='1'?'4.8.0':'4.13.0'):null);
- if(resident && status.nativeCore==='4.13.0'){
+ assert.equal(status.nativeCore,native?(baseline?'4.1.0':previous?'4.2.0':official46?'4.6.0':process.env.DF_BASELINE47==='1'?'4.7.0':process.env.DF_BASELINE48==='1'?'4.8.0':'4.15.0'):null);
+ if(resident && status.nativeCore==='4.15.0'){
    assert.equal(typeof status.activity,'string');
    const probe=await fetch('http://127.0.0.1:'+consolePort+'/api/status',{headers:{'x-console-token':config.consoleToken,'x-dafiyu-status':'metrics'}});
    const metrics=await probe.json();
@@ -352,13 +358,14 @@ try{
      const wakeMs=Math.round(performance.now()-beginWake);
      assert.equal(on.adapterStarts,cycle+1);
      assert.ok(on.harnessPid>0 && on.harnessWakeMs>0);
+     const hostMiB=Number(execFileSync('python',['-c','import psutil,sys;p=psutil.Process(int(sys.argv[1]));print(round(sum(x.memory_info().private for x in [p]+p.children(recursive=True))/1048576,2))',String(on.harnessPid)],{windowsHide:true,encoding:'utf8'}));
      const off=await until(s=>!s.adapterRunning,24);
      assert.equal(off.snowluma.connected,true);
      assert.equal(off.dshReady,false);
      assert.equal(fs.readFileSync(path.join(cwd,'state/sessions.json'),'utf8'),'{"sessions":{"old":"preserve"}}');
      assert.ok(fs.existsSync(path.join(cwd,'state/sessions-harness.json')));
      verifyDeadline();
-     samples.push({cycle,wakeMs,adapterMs:on.adapterStartupMs,asleep:!off.adapterRunning});
+     samples.push({cycle,wakeMs,hostMiB,adapterMs:on.adapterStartupMs,asleep:!off.adapterRunning});
    }
    const addon=require(path.join(source,'src/dafiyu-core.node'));
    assert.ok(await addon.requestBridgeStop(child.pid,stopKey));
@@ -577,14 +584,14 @@ try{
        assert.equal((await state()).adapterRunning,false,'duplicate should not start worker');
      }
      const repeatAt=performance.now();
-     const ask=diaryRun?'今天的日记写了什么':'';
+     const ask=writeDiary?'去写日记吧':diaryRun?'今天的日记写了什么':'';
      if(diaryRun){
        const now=new Date();
        const date=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
        require(path.join(source,'src/dafiyu-core.node')).diary(path.join(cwd,'state/diary.db'),'save',{
          account:'55555',conv:'private:66666',now:now.getTime(),date,title:'测试当天的风筝',body:'正文不能带出',mood:[],highlights:[]});
      }
-     const text=ask+(faceRun?'[表情:/尊嘟假嘟]':diaryRun?'':'唤醒第三条');
+     const text=ask+(faceRun?'[表情:/尊嘟假嘟]':(diaryRun||writeDiary)?'':'唤醒第三条');
      if(faceRun){
        const file=path.join(cwd,'state/social-v2.json');
        const saved=JSON.parse(fs.readFileSync(file));
@@ -594,6 +601,29 @@ try{
      socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',sub_type:'friend',message_id:103,user_id:66666,raw_message:text,font:0,message:faceRun?[...(ask?[{type:'text',data:{text:ask}}]:[]),{type:'face',data:{id:354}}]:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
      for(let i=0;i<60&&outbox.length!==3;i++)await delay(100);
      sample.wakeMs=Math.round(receipts[2]-repeatAt);
+     if(writeDiary){
+       assert.equal(requests.length,3);
+       assert.ok(requests[2].messages[0].content.includes('私人日记'));
+       assert.equal(requests[2].tools,undefined);
+       assert.match(JSON.stringify(outbox[2]),/已经存起来了/);
+       assert.doesNotMatch(JSON.stringify(outbox),/不会发出的测试日记/);
+       const file=path.join(cwd,'state/diary.db'),core=require(path.join(source,'src/dafiyu-core.node'));
+       const entries=core.diary(file,'list',{});
+       assert.equal(entries.length,1);
+       assert.equal(entries[0].preview,'不会发出的测试日记');
+       if(process.env.DF_USAGE==='1'){
+         const usage=path.join(cwd,'state/token-usage.jsonl');
+         const {createTokenLedger}=await import(pathToFileURL(path.join(resources,'qq-bridge/src/token-ledger.js')));
+         const read=()=>createTokenLedger({file:usage}).today();
+         for(let i=0;i<30&&read().tokens!==882;i++)await delay(50);
+         assert.equal(read().tokens,445+437,'diary usage written once');
+         const journal=fs.readFileSync(usage,'utf8');
+         assert.doesNotMatch(journal,/fast-diary|不会发出的测试日记/);
+         assert.equal(journal.trim().split('\n').filter(line=>JSON.parse(line).sid==='direct:fast-reply:private:66666').length,3);
+         sample.diaryAccounted=true;
+       }
+       sample.diaryWrite=true;
+     }
      if(notes){assert.match(JSON.stringify(requests[2]),/下次核对计划/);assert.match(JSON.stringify(requests[2]),/本地摘要测试/);assert.match(JSON.stringify(requests[2]),/测试话题/)}
      if(diaryRun){
        assert.match(JSON.stringify(requests[2]),/测试当天的风筝/);
@@ -615,13 +645,26 @@ try{
      if(socialRun){
        const key='private:66666',file=path.join(cwd,'state/social-v2.json');
        const saved=JSON.parse(fs.readFileSync(file)),st=saved.conversations[key];
-       const sign=socialRun==='signature';
+       const sign=socialRun.endsWith('signature');
        Object.assign(st,{bootstrapSent:true,wakeConfig:{mode:'diving',infinite:true,batchWindowMs:1000}});
        if(sign)st.recentMessages.push({time:Date.now()-500,isSelf:false,plain:'快点呀签名',text:'快点呀签名'});
        fs.writeFileSync(file,JSON.stringify(saved));
-       const text=sign?'改吧改吧':'说说…空间…';
+       const text=lightweight?(sign?'换个签名吧':'发一条说说吧'):sign?'改吧改吧':'说说…空间…';
        socket.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:55555,post_type:'message',message_type:'private',
          sub_type:'friend',message_id:104,user_id:66666,raw_message:text,message:[{type:'text',data:{text}}],sender:{user_id:66666,nickname:'Fixture User'}}));
+       if(lightweight){
+         for(let i=0;i<130&&outbox.length<4;i++)await delay(60);
+         assert.equal(modelCalls,4,JSON.stringify({socialRun,log:log.slice(-700),rpc:rpc.length,socialWrites}));
+         assert.equal(outbox.length,4,log.slice(-700));
+         assert.deepEqual(socialWrites,[sign?'set_qq_profile':'send_qzone_msg']);
+         assert.match(JSON.stringify(outbox.at(-1)),sign?/签名换好啦/:/说说发好啦/);
+         assert.equal(rpc.some(item=>JSON.stringify(item).includes(text)),false);
+         assert.doesNotMatch(JSON.stringify(requests[3]),/66666|55555|测试消息|私聊测试|Fixture/);
+         const stateAfter=JSON.parse(fs.readFileSync(file)).conversations[key];
+         assert.equal(stateAfter[sign?'signatureTimes':'qzoneTimes'].length,1);
+         assert.ok(stateAfter.socialAttempts[0].endsWith(':104'));
+         sample.fastSocial=socialRun;
+       }else{
        const prompt=()=>rpc.find(item=>JSON.stringify(item).includes(text));
        for(let i=0;i<180&&!prompt();i++)await delay(75);
        assert.equal(modelCalls,3,'social request went to text-only model');
@@ -645,6 +688,7 @@ try{
        assert.equal(verified[1].sent,1,JSON.stringify(verified));
        assert.equal(outbox.length,4);
        sample.confirmedSocialAction=socialRun;
+       }
      }
      if(pokeRun){
        const file=path.join(cwd,'state/social-v2.json');

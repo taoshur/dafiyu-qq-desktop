@@ -65,7 +65,7 @@ function diaryPage() {
           <div class="diary-side-empty">
             <span class="diary-side-empty-mark">○</span>
             <b>还没有日记</b>
-            <p>等它自己想写，或者在聊天里让它写一篇。</p>
+            <p>等大肥鱼自己想写时，这里就会出现第一篇日记。</p>
           </div>`}</div>
         ${entries.length ? '<button class="btn ghost diary-refresh" id="diary-refresh" type="button">刷新</button>' : ''}
       </aside>

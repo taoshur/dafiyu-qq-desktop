@@ -40,6 +40,18 @@ function configPage(snapshot) {
           <b>跟随系统</b><small>随 Windows 主题切换</small>
         </button>
       </div>
+      <label class="motion-setting" for="cfg-home-particles">
+        <span>首页动效<small>在问候卡里移动鼠标即可互动。样式自动保存，跟随系统减少动态效果。</small></span>
+        <span class="switch"><input type="checkbox" role="switch" id="cfg-home-particles" aria-label="首页动效"><span></span></span>
+      </label>
+      <fieldset id="cfg-home-effects" aria-label="首页动效样式">
+        <label><input type="radio" name="home-effect" value="fish"><span>
+          <svg viewBox="0 0 32 24" aria-hidden="true"><path d="M8 12Q18 0 30 12Q18 24 8 12L2 18V6Z"/><path d="M22 7Q18 12 22 17"/><circle cx="25" cy="11" r=".9"/></svg>鱼群</span></label>
+        <label><input type="radio" name="home-effect" value="bubbles"><span>
+          <svg viewBox="0 0 32 24" aria-hidden="true"><circle cx="12" cy="14" r="8"/><circle cx="23" cy="6" r="4"/><circle cx="26" cy="17" r="2"/><path d="M8 13Q8 10 11 10"/></svg>气泡</span></label>
+        <label><input type="radio" name="home-effect" value="petals"><span>
+          <svg viewBox="0 0 32 24" aria-hidden="true"><path d="M6 21Q2 4 20 2L19 6L24 5Q24 21 6 21ZM6 21L15 12"/><path d="M20 21Q21 15 29 14Q28 21 20 21Z"/></svg>樱花</span></label>
+      </fieldset>
       <label for="cfg-resource-mode">资源模式</label>
       <select id="cfg-resource-mode" class="input">
         ${[['eco','节能 · 性能页每 10 秒刷新'],['balanced','均衡 · 性能页每 5 秒刷新'],['performance','高性能 · 性能页每 3 秒刷新']].map(([id,label])=>`<option value="${id}" ${(state.settings?.resourceMode || 'balanced')===id?'selected':''}>${label}</option>`).join('')}
@@ -77,7 +89,7 @@ function configPage(snapshot) {
       </div>
       <p class="service-detail">配置文件只包含称呼、路径和启动开关。完整记忆/角色数据请使用「数据备份」。导入会先显示差异，确认后才写入；不会启动或重启服务。</p>
     </section>
-    <div class="section-title" style="margin-top:16px"><h3>项目配置（只读）</h3><span>来自项目 config.json</span></div>
+    <details class="service-advanced" data-preserve-open="project-readonly"><summary>项目配置 · 端口、开关与路径（只读）</summary>
     <div class="section-title" style="margin-top:16px"><h3>端口</h3><span>来自项目 config.json</span></div>
     <div class="kv-grid">
       <div class="kv"><span>SnowLuma HTTP</span><b>${ports.snowlumaHttp || '—'}</b></div>
@@ -116,7 +128,7 @@ function configPage(snapshot) {
       <div class="kv"><span>成长数据库</span><b>${esc(paths.growthDb || 'state/memory.db')}</b></div>
       <div class="kv"><span>语音目录</span><b>${esc(paths.voiceDir || '—')}</b></div>
       <div class="kv"><span>项目根目录</span><b>${esc(snapshot.paths.repoRoot)}</b></div>
-    </div>`;
+    </div></details>`;
 }
 
 function pathDiscoveryPanel() {

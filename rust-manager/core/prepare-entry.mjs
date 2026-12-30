@@ -16,6 +16,12 @@ for(const mode of ['compat','desktop','api','account']){
  process.env.DAFIYU_HARNESS_ACCOUNT=mode==='account'?'1':'';
  const entry=prepareEntry();
  assert.equal(entry.variant,mode);
+ for(const part of ['isDuplicateIncoming','APPROVE_WORDS','REJECT_WORDS','new core.Dedup()'])
+   assert(!entry.source.includes(part),part);
+ for(const name of ['acquireLock','syncTokenToFile','consolePortInUse'])
+   assert.equal(entry.source.includes('function '+name+'('),mode==='compat',mode+' '+name);
+ assert(entry.source.includes('pendingSessionStore?.flush()'));
+ assert(entry.source.includes('engine.receive('));
  assert(!entry.source.includes(pathToFileURL(root).href),'absolute build path in entry');
  const file=join(root,'bridge-'+mode+'.br');
  writeFileSync(file,brotliCompressSync(JSON.stringify(entry),{params:{[constants.BROTLI_PARAM_QUALITY]:5}}));

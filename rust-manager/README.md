@@ -1,4 +1,8 @@
-# 大肥鱼管理器 4.13.0 · Rust 标准完整版
+# 大肥鱼管理器 4.15.0 · Rust 标准完整版
+
+首页汇总回复状态、近七天的模型请求和今日缓存命中率。可在「设置 → 外观与资源 → 首页动效」选择鱼群、气泡、樱花或关闭动效。新装仅预置大肥鱼人格。旧项目的当前人格和自定义卡继续保留。
+
+标准完整版构建请先准备 `DAFIYU_SNOW_BUILD_ROOT` 及其他[构建输入](../docs/WINDOWS-BUILD.md)。
 
 ## 4.13.0 · 内置 DSH 试用
 
@@ -37,7 +41,7 @@
 
 4.10 合并开发继续使用同一版本号。标准版使用逐文件 LZMA，构建后自动核验和归档最近两个受管版本。运行 `node core/tests/combined.mjs` 验证私聊、免打扰和图像处理。运行 `node --test ../test/render-cache.test.js ../test/standard-archive.test.js ../test/rust-insights.test.js` 验证可恢复缓存、版本保留和存储页。均可用合成数据验证，无需连接 QQ。
 
-[4.13.0 发布说明](../docs/RELEASE-4.13.0.md) · [迁移和诊断](../docs/CONFIG-INVENTORY.md#diagnostics-480)
+[4.15.0 发布说明](../docs/RELEASE-4.15.0.md) · [迁移和诊断](../docs/CONFIG-INVENTORY.md#diagnostics-480)
 
 - **私聊上下文**　[dialog.rs](core/src/dialog.rs) 为 Rust 常驻桥接和兼容入口的快速回复选择近期聊天、工作记忆和角色片段。[notes.rs](core/src/bin/engine/notes.rs) 负责常驻模式的增量摘要。可查看[配置字段与作用范围](../docs/CONFIG-INVENTORY.md#context-490)。
 - **离线对照**　在本目录完成标准版构建后，运行 `node core/tests/context-quality.mjs`。设置 `DF_BASELINE48` 指向含 `resources` 的 4.8.0 构建目录，可对比两版合成请求的正文字符数。脚本不调用模型，输出不代表实际 token 数或账单。

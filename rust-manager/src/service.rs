@@ -494,6 +494,12 @@ pub(super) fn managed_listener(proc: &health::Proc, record: &Value, child_sig: &
             && proc.start() > 0
             && !proc.path().is_empty()
             && (proc.path().eq_ignore_ascii_case(txt(&record["exe"]))
+                || (child_sig == "index.mjs"
+                    && record["signature"] == "index.mjs"
+                    && txt(&record["exe"]).eq_ignore_ascii_case(
+                        &resources().join("dafiyu-host.exe").to_string_lossy(),
+                    )
+                    && proc.path().eq_ignore_ascii_case(txt(&record["snowNode"])))
                 || (child_sig == "bridge.js"
                     && record["signature"] == "start-bridge.mjs"
                     && ["dafiyu-host.exe", "dafiyu-chat.exe"].iter().any(|exe| {
@@ -733,11 +739,37 @@ fn ambiguous_legacy_access_cannot_expand() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+// A custom or partially upgraded install must keep the vendor supervisor.
+fn slim_snow_host(dir: &Path, host: &Path) -> bool {
+    use sha2::{Digest, Sha256};
+    if !host.is_file() {
+        return false;
+    }
+    let Ok(pins) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(
+        include_str!("../scripts/snow-runtime.json"),
+    ) else {
+        return false;
+    };
+    pins.len() == 6
+        && pins.iter().all(|(name, expected)| {
+            let path = dir.join(name);
+            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                return false;
+            }
+            let Ok(mut f) = fs::File::open(path) else {
+                return false;
+            };
+            let mut digest = Sha256::new();
+            std::io::copy(&mut f, &mut digest).is_ok()
+                && format!("{:x}", digest.finalize()) == *expected
+        })
+}
+
 // Only the tested distribution inherits these V8 flags (also in its child).
 // Stream the digest once per eco launch without buffering the full executable.
-fn eco_snow_node(mode: &str, node: &Path) -> bool {
+fn known_snow_node(node: &Path) -> bool {
     use sha2::{Digest, Sha256};
-    if mode != "eco" || !node.metadata().is_ok_and(|m| m.len() == 93_915_464) {
+    if !node.metadata().is_ok_and(|m| m.len() == 93_915_464) {
         return false;
     }
     let Ok(mut file) = fs::File::open(node) else {
@@ -749,15 +781,21 @@ fn eco_snow_node(mode: &str, node: &Path) -> bool {
             == "d702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5"
 }
 
+fn eco_snow_node(mode: &str, known: bool) -> bool {
+    known && mode == "eco"
+}
 #[test]
 fn snow_flags_require_eco_and_known_node() {
     let node = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/SnowLuma/node.exe");
-    assert!(!eco_snow_node("balanced", &node));
-    assert!(!eco_snow_node("performance", &node));
-    assert!(!eco_snow_node("eco", Path::new("Cargo.toml")));
+    assert!(!eco_snow_node("balanced", true));
+    assert!(!eco_snow_node("performance", true));
+    assert!(!eco_snow_node("eco", false));
+    assert!(eco_snow_node("eco", true));
+    assert!(!known_snow_node(Path::new("Cargo.toml")));
     if node.exists() {
-        assert!(eco_snow_node("eco", &node));
+        assert!(known_snow_node(&node));
     }
+    assert!(!slim_snow_host(Path::new("src"), Path::new("Cargo.toml")));
 }
 
 fn start_managed(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5], id: &str) -> Result<Value> {
@@ -807,9 +845,25 @@ fn start_managed(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5], id: &str
         dir.is_absolute() && dir.join(script).is_file() && exe.is_file(),
         "缺少服务启动文件"
     );
+    // This IPC protocol is specific to our Windows Node build. Check each
+    // file only once on launch; unknown installations keep the upstream entry.
+    let host = resources().join("dafiyu-host.exe");
+    let known = snow && known_snow_node(&exe);
+    let eco = eco_snow_node(txt(&s["resourceMode"]), known);
+    let native_snow = known && !ctx.test && slim_snow_host(dir, &host);
+    let exe = if native_snow { host } else { exe };
     let mut cmd = Command::new(&exe);
-    if snow && eco_snow_node(txt(&s["resourceMode"]), &exe) {
+    if native_snow {
+        cmd.arg(if eco { "--snow-eco" } else { "--snow" });
+    } else if eco {
         cmd.args(["--optimize-for-size", "--max-semi-space-size=4"]);
+    }
+    cmd.env_remove("DAFIYU_SNOW_STOP_KEY");
+    if snow {
+        cmd.env_remove("SNOWLUMA_UPDATE_ROOT")
+            .env_remove("NODE_CHANNEL_FD")
+            .env_remove("NODE_CHANNEL_SERIALIZATION_MODE")
+            .env_remove("DAFIYU_BRIDGE_STOP_KEY");
     }
     cmd.current_dir(dir)
         .arg(dir.join(script))
@@ -869,11 +923,18 @@ fn start_managed(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5], id: &str
     }
     // Per-launch capability for the local stop pipe. Kept out of process arguments,
     // user settings and renderer-visible service records.
-    let stop_key = if snow {
+    let stop_key = if snow && !native_snow {
         None
     } else {
         let key = format!("{:?}", windows::core::GUID::new()?).replace('-', "");
-        cmd.env("DAFIYU_BRIDGE_STOP_KEY", &key);
+        cmd.env(
+            if snow {
+                "DAFIYU_SNOW_STOP_KEY"
+            } else {
+                "DAFIYU_BRIDGE_STOP_KEY"
+            },
+            &key,
+        );
         Some(key)
     };
     let mut child = cmd.spawn()?;
@@ -889,7 +950,10 @@ fn start_managed(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5], id: &str
                     .eq_ignore_ascii_case(&exe.to_string_lossy().replace('/', "\\")),
             "无法核对服务身份 {signature}"
         );
-        let record = json!({"id":id,"pid":pid,"parentPid":proc.parent_process_id,"exe":proc.path(),"startMs":proc.start(),"cmdline":proc.cmd(),"signature":signature,"resident":resident,"startedAt":chrono::Utc::now().to_rfc3339()});
+        let mut record = json!({"id":id,"pid":pid,"parentPid":proc.parent_process_id,"exe":proc.path(),"startMs":proc.start(),"cmdline":proc.cmd(),"signature":signature,"resident":resident,"startedAt":chrono::Utc::now().to_rfc3339()});
+        if native_snow {
+            record["snowNode"] = json!(dir.join("node.exe"));
+        }
         let f = ctx.home.join("state/services.json");
         let mut state = if f.exists() {
             config::read(&f)?
@@ -902,7 +966,11 @@ fn start_managed(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5], id: &str
         );
         if let Some(key) = &stop_key {
             config::save(
-                &ctx.home.join("state/bridge-stop.json"),
+                &ctx.home.join(if snow {
+                    "state/snow-stop.json"
+                } else {
+                    "state/bridge-stop.json"
+                }),
                 &json!({"pid":pid,"startMs":proc.start(),"key":key}),
             )?;
         }
@@ -933,10 +1001,17 @@ fn start_managed(ctx: &Context, s: &Value, p: &Value, ports: &[u16; 5], id: &str
         let map = health::listeners()?;
         if let Some(&owner) = map.get(&port) {
             let ids: Vec<_> = ports.iter().filter_map(|p| map.get(p).copied()).collect();
-            let procs = health::processes(&ids, false)?;
+            let mut procs = health::processes(&ids, false)?;
+            if native_snow {
+                health::include_snow_parent(&mut procs, &record, &ids)?;
+            }
             let matches = |id: &u32| {
                 procs.get(id).is_some_and(|p| {
-                    managed_listener(p, &record, if snow { "index.mjs" } else { "bridge.js" })
+                    if native_snow {
+                        health::native_snow_listener(p, &record, &procs)
+                    } else {
+                        managed_listener(p, &record, if snow { "index.mjs" } else { "bridge.js" })
+                    }
                 })
             };
             if matches(&owner) && child.try_wait()?.is_none() {
@@ -1534,6 +1609,39 @@ pub fn fixture_service(ctx: &Context) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn snow_process_chain_requires_known_node_and_parent() {
+        let node = |pid, parent| health::Proc {
+            process_id: pid,
+            parent_process_id: parent,
+            executable_path: Some(r"C:\runtime\node.exe".into()),
+            command_line: Some("node.exe index.mjs".into()),
+            creation_date: Some("20261224010101.000000+000".into()),
+            ..Default::default()
+        };
+        let p = node(101, 99);
+        let root = json!({"pid":99,"exe":resources().join("dafiyu-host.exe"),"signature":"index.mjs","snowNode":p.path(),"startMs":p.start()-50});
+        let mut ps = health::Procs::new();
+        assert!(health::native_snow_listener(&p, &root, &ps));
+        let worker = node(102, 101);
+        assert!(!health::native_snow_listener(&worker, &root, &ps));
+        ps.insert(101, p);
+        assert!(health::native_snow_listener(&worker, &root, &ps));
+        assert!(!health::native_snow_listener(&node(103, 102), &root, &ps));
+        for (i, mut bad) in [node(101, 88), node(101, 99), node(101, 99), node(101, 99)]
+            .into_iter()
+            .enumerate()
+        {
+            match i {
+                1 => bad.executable_path = Some(r"D:\other\node.exe".into()),
+                2 => bad.command_line = Some("node.exe other.js".into()),
+                3 => bad.creation_date = Some("20261224010201.000000+000".into()),
+                _ => (),
+            }
+            ps.insert(101, bad);
+            assert!(!health::native_snow_listener(&worker, &root, &ps));
+        }
+    }
     #[test]
     fn managed_ports_require_same_exe_parent_start_and_signature() {
         let mut p = health::Proc {

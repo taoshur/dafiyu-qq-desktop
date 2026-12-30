@@ -80,15 +80,17 @@ function servicesPage(snapshot) {
         ${index < plan.length - 1 ? '<i class="flow-line"></i>' : ''}
       </div>
       <div class="card flow-card">
-        <h4>${esc(item.name)} <span class="meta-pill">${esc(item.role)}</span> <span class="state-pill ${statusClass}">${statusLabel}</span>${service.owned ? ' <span class="meta-pill">管理器托管</span>' : service.instanceDetected ? ' <span class="meta-pill">未由管理器托管</span>' : ''}</h4>
-        <p>${esc(item.notes)}</p>
+        <h4>${esc(({snowluma:'QQ 连接',bridge:'消息服务',dsh:'智能体'})[item.id]||item.name)} <span class="meta-pill">${esc(item.name)}</span> <span class="state-pill ${statusClass}">${statusLabel}</span>${service.owned ? ' <span class="meta-pill">管理器托管</span>' : service.instanceDetected ? ' <span class="meta-pill">未由管理器托管</span>' : ''}</h4>
+
         ${service.detail ? `<p>${esc(service.detail)}</p>` : ''}
-        <div class="service-meta" style="margin-top:9px">
+        <details data-preserve-open="ports-${esc(item.id)}" style="margin-top:9px"><summary>连接端口与进程</summary>
+        <p>${esc(item.notes)}</p><div class="service-meta" style="margin-top:9px">
           ${endpoints || (item.embedded ? '<span class="meta-pill">由桥接管理</span>' : item.id === 'dsh' ? '<span class="meta-pill">动态端口未确认</span>' : '')}
           ${service.pid ? `<span class="meta-pill">PID ${service.pid}</span>` : ''}
-        </div>
-        ${item.embedded ? '' : `<div class="flow-actions">
-          <button class="btn primary" data-control-start="${item.id}" ${item.id === 'bridge' ? 'data-guide-target="bridge-start"' : ''} type="button" ${canStart ? '' : 'disabled'}${dependencyBlocked ? ' title="等待 SnowLuma 就绪"' : ''}>启动</button>
+        </div></details>
+        ${item.embedded ? '<div class="flow-actions"><button class="btn" type="button" data-open-page="agent">授权设置</button></div>' : `<div class="flow-actions">
+          ${item.id==='snowluma'&&snapshot.qq?.needsLogin&&!safeMode?'<button class="btn primary" type="button" data-open-page="login">登录 QQ</button>':''}
+           <button class="btn ${canStart?'primary':''}" data-control-start="${item.id}" ${item.id === 'bridge' ? 'data-guide-target="bridge-start"' : ''} type="button" ${canStart ? '' : 'disabled'}${dependencyBlocked ? ' title="等待 SnowLuma 就绪"' : ''}>启动</button>
           <button class="btn" data-control-stop="${item.id}" type="button" ${canStop ? '' : 'disabled'}>停止</button>
           <button class="btn ghost" data-control-restart="${item.id}" type="button" ${canStop ? '' : 'disabled'}>重启</button>
         </div>`}
@@ -121,18 +123,21 @@ function servicesPage(snapshot) {
           </div>`).join('')}
       </section>`
     : '';
-  const onlineCount = plan.filter((item) => byId[item.id]?.state === 'running').length;
+  const counted=plan.filter(item=>!(item.id==='dsh' && item.embedded));
+   const onlineCount = counted.filter((item) => byId[item.id]?.state === 'running').length;
   const startable = ['checking','blocked'].includes(state.info?.profileStartup?.state)?0:startAllTargets(snapshot).length;
+  const engine=snapshot.residentEngine, record=state.control?.records?.bridge;
+  const canPause=controlOn && !safeMode && bridgeRunning && byId.bridge?.owned && record?.pid && record?.startMs &&
+    api.pauseReplies && typeof engine?.paused==='boolean' && engine.replyEnabled===true &&
+    !['checking','blocked'].includes(state.info?.profileStartup?.state);
   const summary = `
     <div class="service-summary">
-      <div><span class="overview-eyebrow">当前状态${api.serviceSnapshot ? ` · 上次检查 <time id="service-checked">${serviceCheckedAt()}</time>` : ''}</span><b>${onlineCount}/${plan.length} 组件在线</b><p>${esc(snapshot.qq?.label || 'QQ 连接待确认')}${wd?.verdict !== 'ok' && wd ? ' · 桥接自动恢复需检查' : ''}</p></div>
-      <button class="btn primary" id="control-start-all" type="button" ${!pending && controlOn && startable ? '' : 'disabled'}>${controlOn ? (startable ? '一键启动未运行服务' : '暂无可启动服务') : '先启用真实控制'}</button>
+      <div><span class="overview-eyebrow">当前状态${api.serviceSnapshot ? ` · 上次检查 <time id="service-checked">${serviceCheckedAt()}</time>` : ''}</span><b>${onlineCount}/${counted.length} 组件在线</b><p>${esc(snapshot.qq?.label || 'QQ 连接待确认')}${wd?.verdict !== 'ok' && wd ? ' · 桥接自动恢复需检查' : ''}</p></div>
+      <button class="btn primary" id="control-start-all" type="button" ${!pending && controlOn && startable ? '' : 'disabled'}>${controlOn ? (startable ? '启动大肥鱼' : '暂无可启动服务') : '先启用真实控制'}</button>
+      ${canPause?`<button class="btn" id="home-pause" type="button" ${pending?'disabled':''}>${engine.paused?'恢复回复':'暂停回复'}</button>`:''}
       <button class="btn" id="control-stop-all" type="button" ${!pending && managedStopTargets(snapshot,state.control).length?'':'disabled'}>停止托管服务</button>
     </div>`;
-  return `${bridgeDiagnostics(snapshot.residentEngine)}
-    ${summary}
-    ${diagnosticPanel()}
-    <div class="control-bar">
+  const controls=`    <div class="control-bar">
       <div class="control-text">
         <h4>真实服务控制 <span class="${controlOn ? 'control-on' : 'control-off'}">${controlOn ? '已启用' : '未启用'}</span></h4>
         <p>${controlOn ? '按钮会真实启动/停止本机进程；只操作由本软件启动的实例，外部实例只检测。' : '代码已就绪，但真实操作默认关闭。启用前请确认你了解会影响哪些进程。'}</p>
@@ -141,9 +146,17 @@ function servicesPage(snapshot) {
     </div>
     ${safeMode ? '<div class="notice">当前以安全模式启动：只读检测、备份与日志可用，真实服务控制被强制关闭。</div>' : ''}
     <div class="notice">${controlOn
-      ? '启动会按依赖顺序进行；停止优先正常退出，超时需要你再次确认才会强制结束。仅处理已核实归属的实例。'
+      ? '暂停回复会保持 QQ 在线。停止托管服务只影响管理器启动的实例，超时后会再次确认。'
       : '当前是安全模式：启动/停止按钮不可用。开启真实控制后，仍只能停止「由本软件启动」的服务，外部实例不会被误杀。'}</div>
-    ${wdHtml}
+`;
+  return `${summary}
+    ${safeMode||!controlOn?controls:''}
+     <div class="section-title" style="margin-top:16px"><h3>服务状态</h3><span>${plan.some(i=>i.embedded)?'先连接 QQ，再启动回复服务，内置智能体按需唤醒':'先网关、再智能体宿主、最后消息桥接'}</span></div>
+    <div class="flow" id="service-flow" data-guide-target="services-sequence">${steps}</div>
+    ${controlOn&&!safeMode?controls:''}
+     ${diagnosticPanel()}
+     ${bridgeDiagnostics(snapshot.residentEngine)}
+     ${wdHtml}
     ${orphanHtml}
     <details class="service-advanced"><summary>启动设置与高级检查</summary>
     ${startupHtml}
@@ -155,8 +168,6 @@ function servicesPage(snapshot) {
     </div>
     </details>
     ${preflightHtml}
-    <div class="section-title" style="margin-top:16px"><h3>依赖顺序</h3><span>先网关、再智能体宿主、最后消息桥接</span></div>
-    <div class="flow" id="service-flow" data-guide-target="services-sequence">${steps}</div>
     <details class="card panel" style="margin-top:18px"><summary>进程归属与停止规则</summary><div class="grid grid-2" style="margin-top:12px">
       <section class="card panel">
         <div class="section-title"><h3>停止时必须协调的两件事</h3></div>

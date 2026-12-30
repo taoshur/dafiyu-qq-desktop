@@ -1,16 +1,29 @@
 # 大肥鱼桌面控制中心 · Rust 重构版
 
-**[下载 4.13.0 R2 标准完整版 · Windows x64](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.13.0-r2/Dafiyu-Rust-Setup.exe)**　[校验与安装](#download) · [发布说明](docs/RELEASE-4.13.0.md) · [配置文件清单](docs/CONFIG-INVENTORY.md)
+**[下载 4.15.0 标准完整版 · Windows x64](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.15.0/Dafiyu-Rust-Setup.exe)**　[校验与安装](#download) · [发布说明](docs/RELEASE-4.15.0.md) · [配置文件清单](docs/CONFIG-INVENTORY.md)
 
 大肥鱼管理器用 **Rust 和 Tauri 2** 重构了桌面主程序。你可以在一个窗口管理 SnowLuma、QQ Bridge 和 DeepSeek Harness，查看长期记忆、翻阅日记、配置点歌翻唱。普通文字可以直接由 Rust 常驻桥接回复，复杂任务按需唤醒智能体。
+
+[首次部署](#fresh) · [旧版迁移](#setup) · [功能详解](#features) · [常见问题](#faq) · [开发与构建](#build)
+
+## 4.15.0 有哪些变化
+
+- **总览与用量**　首页可以暂停回复、查看 QQ 连接和近七天模型请求。缓存命中率按今日输入量计算。模型请求数与收到的 QQ 消息数分别统计。
+- **首页动效**　在「设置 → 外观与资源 → 首页动效」中选择鱼群、气泡或樱花。在线时把鼠标移到问候卡上，小鱼会靠近，气泡会避让，樱花会随指针飘动。默认鱼群，可随时关闭。
+- **导航与人格**　日记、平台活动和服务管理可从侧栏直达。新装 QQ Bridge 只预置「大肥鱼」，仍可创建自定义人格。旧项目保留正在使用的角色和改过的同名卡。
+- **日记与工具**　主人私聊中催写日记时，大肥鱼自行决定是否写、写什么。查询时按实际保存记录确认。符合条件的新日记、签名和纯文字说说可走快通道，仍受原工具权限和发布限制。
+- **Rust 托管**　匹配随包版本的 SnowLuma 由 Rust 管理父进程，保留上游工作进程。自定义项目沿用原启动方式。内置智能体按需唤醒，待命时单独显示。
+
+本版包含 [4.14 开发阶段的改动](docs/RELEASE-4.14.0.md)，从 4.13.0 R2 可直接升级。请先备份设置、角色和记忆，停止托管服务并从托盘退出。独立部署的 QQ Bridge 保留原代码，使用新版桥接能力前请核对[迁移条件](docs/CONFIG-INVENTORY.md#migration-490)。
+
+<details>
+<summary>查看 4.10 至 4.13.0 R2 的更新记录</summary>
 
 ### 4.13.0 R2 · 内置智能体私聊优化
 
 签名和空间操作完成后，智能体确认结果时继续使用本轮的工具列表。单独收到动画表情时，保留看图、收藏表情和回复等常用工具。收到带任务的图片时，仍可调用相应工具。
 
 看图期间发来的文字如果已经得到快回复，桥接会逐条核对发送记录。确认全部处理完后，桥接在本机结束这一轮，减少重复等待和模型调用。私聊历史中重复的指令也会精简，原始会话和长期记忆保留。缓存命中情况以模型服务返回的用量为准。
-
-**已安装 4.13.0 的用户**可备份数据、停止托管服务并退出管理器，再用 R2 覆盖安装到原目录。程序仍显示 4.13.0，通过下方的 SHA-256 区分两个安装包。无需重新选择账号或 API。
 
 ### 签名与 QQ 空间
 
@@ -59,11 +72,16 @@
 
 [Rust 重构与版本变化](#changes) · [安装包内容](#download) · [接入已有机器人](#existing) · [全新安装](#fresh) · [功能详解](#features) · [常见问题](#faq) · [项目架构](#architecture) · [开发与构建](#build)
 
+</details>
+
 <a id="changes"></a>
 
 ## Rust 重构带来了哪些变化
 
 **桌面管理器**的窗口、托盘、服务进程检测、SQLite 记忆查询和数据备份都由 Rust 处理。原有页面通过系统 WebView2 显示。在节能和均衡模式下，关闭主窗口后可以释放窗口占用的内存，托盘和已启动的服务继续运行。
+
+<details>
+<summary>查看 4.6 至 4.9 的更新记录</summary>
 
 ### 4.9.0 标准完整版 · 私聊上下文和记忆
 
@@ -99,6 +117,8 @@
 - **旧数据**　设置和记忆迁移独立于消息处理。首次正常启动会自动复制并核验符合条件的 1.x 项目。原目录保留，可在「数据与设置迁移」中切回。两份项目后续产生的消息不会自动合并。
 
 旧版或自定义项目不满足新版接入条件时沿用原启动方式。已启动的桥接发生故障时，管理器不会同时拉起第二套桥接。详见[管理器说明](rust-manager/README.md)和[迁移验收记录](rust-manager/RESIDENT_AND_MIGRATION.md)。
+
+</details>
 
 <details>
 <summary>查看 3.0 至 4.5 的开发记录</summary>
@@ -224,18 +244,18 @@ Windows x64 版本在完整桥接之外新增独立 Rust 文字引擎。默认�
 
 <a id="download"></a>
 
-## 下载 4.13.0 R2 安装包
+## 下载 4.15.0 安装包
 
 | 文件 | 用途 |
 | --- | --- |
-| [Dafiyu-Rust-Setup.exe](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.13.0-r2/Dafiyu-Rust-Setup.exe) | Windows x64 标准完整版，104,344,067 字节，约 99.51 MiB。普通用户下载这一项。 |
-| [SHA256SUMS.txt](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.13.0-r2/SHA256SUMS.txt) | 核对安装包是否完整。 |
-| [Source code](https://github.com/taoshur/dafiyu-qq-desktop/tree/v4.13.0-r2) | 对应版本的项目源码。第三方运行包和构建依赖需按[构建说明](docs/WINDOWS-BUILD.md)另行准备。 |
+| [Dafiyu-Rust-Setup.exe](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.15.0/Dafiyu-Rust-Setup.exe) | Windows x64 标准完整版，106,895,818 字节，约 101.94 MiB。普通用户下载这一项。 |
+| [SHA256SUMS.txt](https://github.com/taoshur/dafiyu-qq-desktop/releases/download/v4.15.0/SHA256SUMS.txt) | 核对安装包是否完整。 |
+| [Source code](https://github.com/taoshur/dafiyu-qq-desktop/tree/v4.15.0) | 对应版本的项目源码。第三方运行包和构建依赖需按[构建说明](docs/WINDOWS-BUILD.md)另行准备。 |
 
 安装包尚未签名，Windows 可能提示未知发布者。在下载目录打开 PowerShell，运行 `Get-FileHash .\Dafiyu-Rust-Setup.exe -Algorithm SHA256`，核对结果与下方或发布页清单是否一致。
 
 ```text
-CBC2E71930EB0C2AA63FE37DC25BCD9A240FCA1E2C1FDCE2E40D513C846583DA
+68F516F8F26B769B0824C6713D7DA9F38D16A82D7608FF13BBAD823B4292475C
 ```
 
 ### 安装包里有什么
@@ -257,7 +277,7 @@ CBC2E71930EB0C2AA63FE37DC25BCD9A240FCA1E2C1FDCE2E40D513C846583DA
 
 **覆盖安装前**，先在服务页停止桥接和托管服务，退出托盘中的管理器。备份配置、角色和记忆库。使用自定义记忆路径时，请单独备份该数据库。安装器支持选择安装位置，管理器目录应与 QQ Bridge、SnowLuma 的数据目录分开。
 
-- **从 1.x 迁移**　另选管理器目录，停用旧桥接的自动拉起任务。4.13.0 首次正常启动会检查已保存的路径和版本。符合条件时，先复制并校验，再切换到新项目。请核对记忆数量和近期会话，保留原项目供回退。[查看迁移条件和设置位置](docs/CONFIG-INVENTORY.md#migration-490)。
+- **从 1.x 迁移**　另选管理器目录，停用旧桥接的自动拉起任务。4.15.0 首次正常启动会检查已保存的路径和版本。符合条件时，先复制并校验，再切换到新项目。请核对记忆数量和近期会话，保留原项目供回退。[查看迁移条件和设置位置](docs/CONFIG-INVENTORY.md#migration-490)。
 - **已有 Rust 管理器**　建议沿用原管理器安装目录。从 4.9.0 标准版升级时，安装器会按文件路径和 SHA-256 清理已移除的旧依赖，保留经过修改的旧依赖。已有独立桥接仍保留原代码和配置。想使用随包桥接时，可在设置中检查「数据与设置迁移」是否可用。
 - **没有自动识别到项目**　打开安装与迁移向导，按下表操作。SnowLuma 和 QQ Bridge 可以在不同盘。
 
@@ -307,8 +327,10 @@ CBC2E71930EB0C2AA63FE37DC25BCD9A240FCA1E2C1FDCE2E40D513C846583DA
 
 | 页面 | 能做什么 | 使用时注意 |
 | --- | --- | --- |
-| 总览 | 查看 QQ 连接、组件状态、运行时长、模型和记忆计数 | 进程在运行时，QQ 仍可能需要重新登录。 |
-| 服务 | 启停组件，查看进程归属、端口与恢复状态 | 真实控制默认关闭。外部启动的进程只检测。 |
+| 总览 | 查看 QQ 连接、组件状态、用量、近七天模型请求和记忆计数 | 进程在运行时，QQ 仍可能需要重新登录。 |
+| 对话与人格 | 配置快通道、访问范围和角色，查看会话 | 点开人格卡可编辑，点击「启用所选」才会切换。 |
+| 智能体 | 查看内置或桌面 DSH 的状态、授权、会话和工具 | 内置账号与 API 分别保存会话，快通道沿用自己的配置。 |
+| 服务管理 | 启停组件，查看进程归属、端口与恢复状态 | 真实控制默认关闭。外部启动的进程只检测。 |
 | 服务网页 | 在管理器里打开 SnowLuma WebUI 和 QQ Bridge 控制台 | 仅允许受支持的本机回环地址。 |
 | 启动与恢复 | 分别设置登录自启、机器人自启和异常恢复 | 三个开关相互独立，默认关闭。 |
 | 记忆与日记 | 查看事实、事件、计划、来源和日记 | 记忆自动整理，手动修改需解锁。 |
@@ -496,7 +518,7 @@ npm test
 cargo check --locked --manifest-path rust-manager/core/Cargo.toml
 ```
 
-制作标准完整版前，按 **[Windows 构建说明](docs/WINDOWS-BUILD.md)** 准备SnowLuma 2.4.0 运行包、Python 嵌入式环境、WebView2 引导程序和 NSIS。请勿直接使用已有登录数据的组件目录作为构建输入。
+制作标准完整版前，按 **[Windows 构建说明](docs/WINDOWS-BUILD.md)** 准备 SnowLuma 2.4.0 运行包、Python 嵌入式环境、WebView2 引导程序和 NSIS。将 `DAFIYU_SNOW_BUILD_ROOT` 指向独立的网关构建目录。请勿直接使用已有登录数据的组件目录作为构建输入。
 
 ```powershell
 npm run build

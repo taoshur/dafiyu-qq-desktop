@@ -42,7 +42,14 @@ async function run(){
  assert.equal(task.version,'v2.4.0');
  const original=scan(snow);
  assert.deepEqual(scan(to),original);
- assert.deepEqual(scan(path.resolve(__dirname,'../../vendor/SnowLuma')),original);
+ const {check,pins}=require('./snow-runtime.cjs');
+ check(snow);check(to);
+ for(const name of ['.private-build','config','data','logs'])assert(!fs.existsSync(path.join(to,name)));
+ for(const name of ['compiler.mjs','observation.mjs','actions.mjs','dafiyu-host.exe'])assert(fs.statSync(path.join(res,name)).isFile());
+ assert(!fs.existsSync(path.join(res,'snow-host.cjs')),'obsolete Node parent in build');
+ const base=scan(path.resolve(__dirname,'../../vendor/SnowLuma'));
+ assert.deepEqual(Object.keys(original).sort(),[...new Set([...Object.keys(base),...Object.keys(pins)])].sort());
+ for(const [name,value] of Object.entries(base))if(!(name in pins))assert.deepEqual(original[name],value);
  assert.equal((await install(params)).status,'failed');assert.deepEqual(scan(to),original);
  console.log('SnowLuma 2.4.0: license gate, local install, matching original files, nonempty protection passed');
  const dest=path.join(temp,'桥接 安装');
@@ -51,6 +58,7 @@ async function run(){
  for (const file of ['src/bridge.js','src/native.js','src/dafiyu-core.node','package.json']) {
    assert.equal(hash(path.join(dest,file)),hash(path.join(bridge,file)));
  }
+ assert.deepEqual(fs.readdirSync(path.join(dest,'roles')).filter(name=>name.endsWith('.md') && name!=='README.md'),['大肥鱼.md']);
  const before=scan(dest);
  const retry=await install({component:'bridge',targetDir:dest,confirmed:true});
  assert.equal(retry.status,'failed');

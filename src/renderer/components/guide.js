@@ -47,7 +47,7 @@ const GUIDE_STEPS = Object.freeze([
     page: 'memory',
     selector: '[data-guide-target="maibot-import"]',
     title: '也可以导入旧记忆',
-    body: '这里可以导入 MaiBot 记忆。外部资料单独存档，不直接用于聊天。'
+    body: '展开「管理记忆」可以导入 MaiBot 或旧 QQ Bridge 记忆。外部资料单独存档，不直接用于聊天。'
   },
   {
     page: 'memory',

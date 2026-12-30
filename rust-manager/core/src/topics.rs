@@ -13,7 +13,10 @@ const TERMS: &[(&str, &[&str])] = &[
     ("出行", &["旅行", "旅游", "出游", "出发"]),
     ("就医", &["看病", "复诊", "挂号", "医院"]),
     ("会议", &["开会", "会议"]),
-    ("订阅支付", &["办卡", "银行卡", "借记卡", "订阅", "续费", "年费"]),
+    (
+        "订阅支付",
+        &["办卡", "银行卡", "借记卡", "订阅", "续费", "年费"],
+    ),
 ];
 pub(super) fn topic(text: &str) -> Option<&'static str> {
     let mut hits = TERMS.iter().filter(|(_, words)| has(text, words));
@@ -156,7 +159,7 @@ pub(super) fn select<'a>(i: &Input<'a>, history: &str, kind: Kind) -> String {
     let mut recent_closed = false;
     let insert_note = |update: &mut dyn FnMut(&'a str, i64, bool)| {
         let f = s(&work["follow"]).trim();
-        if valid && !f.is_empty() {
+        if valid && !f.is_empty() && !(awaiting_photo(f) && received_photo(work, rows, i.seq)) {
             update(
                 f,
                 safe_integer(&work["until"]).unwrap_or_default() - 24 * HOUR,

@@ -1,5 +1,5 @@
 Unicode true
-!define DAFIYU_VERSION "4.13.0"
+!define DAFIYU_VERSION "4.15.0"
 !include MUI2.nsh
 !include FileFunc.nsh
 !include LogicLib.nsh
@@ -232,6 +232,14 @@ oldMcpDone:
   IfFileExists "$INSTDIR\resources\resident.mjs" 0 registrationFailed
   IfFileExists "$INSTDIR\resources\songbook.mjs" 0 registrationFailed
   IfFileExists "$INSTDIR\resources\full-engine.mjs" 0 registrationFailed
+  IfFileExists "$INSTDIR\resources\actions.mjs" 0 registrationFailed
+  IfFileExists "$INSTDIR\resources\observation.mjs" 0 registrationFailed
+  IfFileExists "$INSTDIR\resources\compiler.mjs" 0 registrationFailed
+  IfFileExists "$INSTDIR\resources\snow-host.cjs" 0 registrationFailed
+  IfFileExists "$INSTDIR\resources\bridge-compat.br" 0 registrationFailed
+  IfFileExists "$INSTDIR\resources\bridge-api.br" 0 registrationFailed
+  IfFileExists "$INSTDIR\resources\bridge-account.br" 0 registrationFailed
+  IfFileExists "$INSTDIR\resources\bridge-desktop.br" 0 registrationFailed
   IfFileExists "$INSTDIR\resources\qq-bridge\src\dafiyu-core.node" 0 registrationFailed
   IfFileExists "$INSTDIR\resources\qq-bridge\node_modules\@snowluma\sdk\package.json" 0 registrationFailed
   IfFileExists "$INSTDIR\resources\compat\worker.cjs" 0 registrationFailed

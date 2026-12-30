@@ -1,8 +1,10 @@
-# 2.1.0 标准完整版安装
+# 2.1.0 标准完整版安装（历史版本）
+
+> 以下步骤只适用于 2.1.0。使用 4.15.0 请查看[下载与校验](../README.md#download)、[首次部署](../README.md#fresh)或[已有项目迁移](CONFIG-INVENTORY.md#migration-490)。
 
 ## 安装前
 
-使用 Windows x64，从 [v2.1.0 发布页](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v2.1.0) 下载 `Dafiyu-Rust-Setup.exe`，按 [README](../README.md) 核对 SHA-256。程序默认安装到 `%LOCALAPPDATA%\Programs\Dafiyu Rust`，安装时可以选择其他盘上的独立目录。重新安装前停止使用内置 Node 的服务，从托盘退出管理器。
+使用 Windows x64，从 [v2.1.0 发布页](https://github.com/taoshur/dafiyu-qq-desktop/releases/tag/v2.1.0) 下载 `Dafiyu-Rust-Setup.exe`，按该版本发布页的校验清单核对 SHA-256。程序默认安装到 `%LOCALAPPDATA%\Programs\Dafiyu Rust`，安装时可以选择其他盘上的独立目录。重新安装前停止使用内置 Node 的服务，从托盘退出管理器。
 
 标准完整版带有 Node、QQ Bridge 及所需依赖、SnowLuma 2.4.0 官方原版、Python 3.13 和社交工具。正常安装不需要另装 npm 或 Git。WebView2 缺失时可联网安装，也可稍后运行 `resources\offline\MicrosoftEdgeWebview2Setup.exe`。安装器会检查已有 DSH，缺少时可选从[官网](https://deepseek.com/harness/)下载并验证签名。DSH 需要自行登录。
 

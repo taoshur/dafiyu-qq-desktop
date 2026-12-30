@@ -125,14 +125,92 @@ try{
     assert.deepEqual(Array.from(got[list],row=>row[field]),[key]);
    }
   }
+  // Request yesterday while today's records exist in both private and group scope.
+  const when=new Date(now);
+  when.setDate(when.getDate()-1);when.setHours(12,0,0,0);
+  const stamp=+when;
+  const yesterday=core.diaryPlan('昨天的日记',[],now).date;
+  for(const scope of ['private:123','group:123']){
+   const kind=scope.split(':')[0],value=scope+' yesterday';
+   db.prepare('INSERT INTO messages(conv_key,text,sent_at) VALUES(?,?,?)').run(scope,value,stamp);
+   db.prepare("INSERT INTO facts(attr,value,scope,visibility,created_at,updated_at) VALUES('测试',?,?,?,?,?)").run(value,scope,kind,stamp,stamp);
+   db.prepare('INSERT INTO events(summary,scope,visibility,created_at) VALUES(?,?,?,?)').run(value,scope,kind,stamp);
+  }
+  const previous=oldFn(adapter,'  function diaryContextToday(', '  function formatMemoryV2(', 'diaryContextToday',
+    {core,path,ROOT:temp,selfUserId:'321',getMemoryDb:()=>db,sanitizeUntrustedText:s=>s,actions:{plan:()=>({date:yesterday})}});
+  const previousDay=previous('private:123');
+  assert.equal(previousDay.date,yesterday);
+  for(const [list,field] of [['messages','text'],['facts','value'],['events','summary']]){
+    assert.deepEqual(Array.from(previousDay[list],row=>row[field]),['private:123 yesterday']);
+  }
  }finally{db.close()}
+ // Exercise the actual assembled write route in isolation with a temporary diary.
+ {
+  const key='private:123',account='321',now=Date.now();
+  const day=new Date(now),date=[day.getFullYear(),String(day.getMonth()+1).padStart(2,'0'),String(day.getDate()).padStart(2,'0')].join('-');
+  const incoming={isSelf:false,isOwner:true,seq:2,time:now,plain:'嗯，快去写吧'};
+  const st={agentToken:'fixture',wakeConfig:{lastWakeAt:now},lastUnreadSeq:2,unread:[incoming],
+    recentMessages:[{isSelf:false,seq:1,time:now-5000,plain:'今天的日记呢'},incoming]};
+  const cfg={ownerQQ:'123',socialV2:{diary:{enabled:true}}};
+  const env={cfg,core,ROOT:temp,fs,path,state:{sessions:{[key]:'session'}},socialV2:{conversations:new Map([[key,st]])},
+    selfUserId:account,v2ToolEnabled:()=>true,v2SessionAllowed:()=>true,agentTokenOk:(k,t)=>k===key&&t==='fixture',log:()=>{}};
+  const gate=adapter.indexOf('  const actions = (function actionGate()');
+  assert.ok(gate>=0);
+  const actions=env.actions=new Script(adapter.slice(gate,adapter.indexOf('})();',gate)+5)+'\nactions').runInNewContext(env);
+  assert.equal(actions.topic(key,st,incoming.plain,incoming),'diary');
+  assert.match(actions.guide(key,st),/qq_diary_write/);
+  assert.equal(actions.topic('group:123',st,incoming.plain,incoming),'');
+  assert.equal(actions.topic('private:456',st,incoming.plain,incoming),'');
+  st.dialogWork={key,account:'other'};
+  assert.equal(actions.topic(key,st,incoming.plain,incoming),'');
+  delete st.dialogWork;
+  assert.equal(actions.blocked(key,['正在写啦']),true);
+  assert.equal(actions.blocked(key,['今天我不想写了']),false);
+  const diary=assemble(repo).get(pathToFileURL(path.join(repo,'src/diary.js')).href);
+  assert.ok(diary?.includes('account:input.account'));
+  env.upsertDiary=oldFn(diary,'function diaryDbPath(', 'function getDiary(', 'upsertDiary',env);
+  const post=adapter.indexOf("if (req.method === 'POST' && url.pathname === '/api/socialV2/diary-write') {");
+  assert.ok(post>0);
+  const handler=new Script('(async()=>{'+adapter.slice(post,adapter.indexOf('\n        }\n',post))+'\n}})()');
+  const send=async(body,token='fixture',requested=date)=>{
+   let result;
+   await handler.runInNewContext({...env,req:{method:'POST',headers:{'x-agent-token':token}},url:{pathname:'/api/socialV2/diary-write'},
+     readBody:async()=>({key,title:'春天',date:requested,body}),sendJson:(data,status=200)=>{result={status,...data}}});
+   return result;
+  };
+  cfg.socialV2.diary.enabled=false;
+  assert.equal(actions.topic(key,st,incoming.plain,incoming),'');
+  assert.equal((await send('天气晴')).status,403);
+  cfg.socialV2.diary.enabled=true;
+  assert.equal((await send('天气晴','expired')).status,403);
+  assert.equal((await send('拒绝错日','fixture','2000-02-02')).status,409);
+  assert.equal((await send('')).status,400);
+  assert.equal(actions.blocked(key,['写好啦']),true);
+  actions.capture(key,'diary',()=>{})({ok:true,entry:{date:'2000-02-02'}});
+  assert.equal(actions.blocked(key,['今天写好啦']),true);
+  const late=actions.capture(key,'diary',()=>{});
+  st.wakeConfig.lastWakeAt++;
+  late({ok:true,entry:{date}});
+  assert.equal(actions.blocked(key,['写好啦']),true);
+  assert.equal((await send('天气晴')).ok,true);
+  assert.equal(actions.blocked(key,['今天的日记写好了']),false);
+  assert.equal(actions.blocked(key,['昨天的日记写好了']),true);
+  const file=path.join(temp,'state/diary.db');
+  assert.equal(core.diary(file,'get',{date}).body,'天气晴');
+  assert.equal(core.diary(file,'list',{}).length,1);
+  const readback=core.privateContext({owner:true,state:st,diaryPath:file,account,key,text:'写完了吗',now:Date.now(),seq:3});
+  assert.equal(readback.diaryFact.状态,'已保存');
+  assert.ok(!JSON.stringify(readback).includes('天气晴'));
+  st.wakeConfig.lastWakeAt++;
+  assert.equal(actions.blocked(key,['刚写完了']),true);
+ }
  for(const rel of ['src/bridge.js','src/native.js','scripts/start-bridge.mjs']){
   fs.mkdirSync(path.dirname(path.join(temp,rel)),{recursive:true});fs.copyFileSync(path.join(repo,rel),path.join(temp,rel));
  }
  const loader=path.join(temp,'src/native.js');
- const legacy=fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.13.0'","core.coreVersion() !== '4.1.0'");
+ const legacy=fs.readFileSync(loader,'utf8').replace("core.coreVersion() !== '4.15.0'","core.coreVersion() !== '4.1.0'");
  fs.writeFileSync(loader,legacy);
- assert.ok([...assemble(temp).values()].some(s=>s.includes("core.coreVersion() !== '4.13.0'")));
+ assert.ok([...assemble(temp).values()].some(s=>s.includes("core.coreVersion() !== '4.15.0'")));
  assert.equal(fs.readFileSync(loader,'utf8'),legacy);
  fs.appendFileSync(loader,'\n// customized');
  assert.throws(()=>assemble(temp),/bindings/);

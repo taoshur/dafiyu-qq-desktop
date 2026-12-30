@@ -94,7 +94,7 @@ impl Price {
         }
         Ok(Self(t))
     }
-    fn charge(&self, r: &Value, at: i64) -> (u64, f64) {
+    fn charge(&self, r: &Value, at: i64) -> Charge {
         let t = &self.0;
         let rates = &t["models"][txt(&r["model"]).trim()]["off"];
         let rates = if rates.is_object() {
@@ -115,6 +115,8 @@ impl Price {
         };
         let mut tokens = 0u64;
         let mut cost = 0.;
+        let mut hit = 0;
+        let mut input = 0u64;
         for keys in [
             &["cacheHit", "cacheReadTokens"][..],
             &["cacheMiss", "uncachedInputTokens", "inputTokens"],
@@ -127,16 +129,45 @@ impl Price {
                 .find(|x| *x > 0.)
                 .unwrap_or(0.)
                 .round() as u64;
+            if keys[0] == "cacheHit" {
+                hit = n;
+            }
+            if keys[0] != "output" {
+                input = input.saturating_add(n);
+            }
             tokens = tokens.saturating_add(n);
             cost += (n as f64 / t["unit"].as_f64().unwrap())
                 * (rates[keys[0]].as_f64().unwrap() * factor);
         }
-        (tokens, cost)
+        let channel = match txt(&r["provider"]) {
+            "deepseek-account" => 0,
+            "deepseek-official" | "api.deepseek.com" => 1,
+            _ => 2,
+        };
+        Charge {
+            tokens,
+            cost,
+            hit,
+            input,
+            channel,
+        }
     }
+}
+struct Charge {
+    tokens: u64,
+    cost: f64,
+    hit: u64,
+    input: u64,
+    channel: usize,
 }
 #[derive(Default)]
 struct Ledger {
-    samples: HashMap<(String, i64, i64, i64), (i64, Option<(u64, f64)>)>,
+    samples: HashMap<(String, i64, i64, i64), (i64, Option<Charge>, Option<usize>)>,
+    // Local calendar days, oldest first. Reuse the same sequence dedup as billing.
+    requests_by_day: [usize; 7],
+    hit: u128,
+    input: u128,
+    estimates: [f64; 3],
     tokens: u128,
     cost: f64,
     requests: usize,
@@ -171,13 +202,19 @@ impl Ledger {
             number(&row["retry"]).unwrap_or(0.) as i64,
         );
         let seq = number(&row["seq"]).unwrap_or(-1.) as i64;
-        if let Some((prev, old)) = self.samples.get(&key) {
+        if let Some((prev, old, previous_day)) = self.samples.get(&key) {
             if seq >= 0 && seq <= *prev {
                 return;
             }
-            if let Some((tokens, cost)) = old {
-                self.tokens -= *tokens as u128;
-                self.cost -= cost;
+            if let Some(i) = previous_day {
+                self.requests_by_day[*i] -= 1;
+            }
+            if let Some(old) = old {
+                self.tokens -= old.tokens as u128;
+                self.cost -= old.cost;
+                self.estimates[old.channel] -= old.cost;
+                self.hit -= old.hit as u128;
+                self.input -= old.input as u128;
                 self.requests -= 1
             }
         }
@@ -185,19 +222,27 @@ impl Ledger {
         if at > now {
             self.future = Some(self.future.map_or(at, |v| v.min(at)))
         }
-        let entry = if at <= now
-            && chrono::DateTime::<Utc>::from_timestamp_millis(at)
-                .is_some_and(|t| t.with_timezone(&Local).date_naive() == day)
-        {
-            let (tokens, cost) = price.charge(&row, at);
-            self.tokens += tokens as u128;
-            self.cost += cost;
+        let bucket = chrono::DateTime::<Utc>::from_timestamp_millis(at)
+            .filter(|_| at <= now)
+            .map(|t| (day - t.with_timezone(&Local).date_naive()).num_days())
+            .filter(|age| (0..7).contains(age))
+            .map(|age| 6 - age as usize);
+        if let Some(i) = bucket {
+            self.requests_by_day[i] += 1;
+        }
+        let entry = if bucket == Some(6) {
+            let item = price.charge(&row, at);
+            self.tokens += item.tokens as u128;
+            self.cost += item.cost;
+            self.estimates[item.channel] += item.cost;
+            self.hit += item.hit as u128;
+            self.input += item.input as u128;
             self.requests += 1;
-            Some((tokens, cost))
+            Some(item)
         } else {
             None
         };
-        self.samples.insert(key, (seq, entry));
+        self.samples.insert(key, (seq, entry, bucket));
     }
 }
 pub struct Daily {
@@ -304,7 +349,12 @@ fn read(cache: &mut Option<Daily>, repo: &Path, now: chrono::DateTime<Local>) ->
 }
 impl Daily {
     fn report(&self) -> Value {
-        json!({"tokens":self.ledger.tokens.min(u64::MAX as u128) as u64,"cost":self.ledger.cost.max(0.),"requests":self.ledger.requests,"symbol":self.price.0["symbol"],"partial":self.ledger.partial})
+        let l = &self.ledger;
+        json!({"tokens":l.tokens.min(u64::MAX as u128) as u64,"cost":l.cost.max(0.),"requests":l.requests,
+            "symbol":self.price.0["symbol"],"partial":l.partial,
+            "weekRequests":l.requests_by_day,"day":self.day.to_string(),
+            "cacheHitRate":(l.input>0).then(|| l.hit as f64/l.input as f64),
+            "estimates":{"account":l.estimates[0].max(0.),"api":l.estimates[1].max(0.),"other":l.estimates[2].max(0.)}})
     }
 }
 
@@ -347,7 +397,9 @@ mod tests {
         append(&event(ms, 4, 1))?;
         append(&event(ms, 7, 2))?;
         assert_eq!(read(&mut cache, &root, t)?["requests"], 2);
+        assert_eq!(read(&mut cache, &root, t)?["weekRequests"], json!([0,0,0,0,0,0,2]));
         append(&event(ms - 86400000, 8, 1))?;
+        assert_eq!(read(&mut cache, &root, t)?["weekRequests"], json!([0,0,0,0,0,1,1]));
         assert_eq!(read(&mut cache, &root, t)?["requests"], 1);
         let line = event(ms, 10, 3);
         append(&line[..15])?;
@@ -386,14 +438,38 @@ mod tests {
             ("2026-12-28T02:00:00Z", 21.),
             ("2026-12-21T01:00:00Z", 21.),
         ] {
+            let item = price.charge(
+                &row,
+                day.parse::<chrono::DateTime<Utc>>()?.timestamp_millis(),
+            );
             assert_eq!(
-                price.charge(
-                    &row,
-                    day.parse::<chrono::DateTime<Utc>>()?.timestamp_millis()
-                ),
-                (8, cost)
+                (item.tokens, item.cost, item.hit, item.input),
+                (8, cost, 1, 6)
             );
         }
+        Ok(())
+    }
+    #[test]
+    fn latest_sample_replaces_channel_and_weighted_hits() -> Result<()> {
+        let mut ledger = Ledger::default();
+        let price = Price::new(&json!({"peakWindows":[]}))?;
+        let now = Local::now();
+        let ms = now.timestamp_millis();
+        for (seq, step, provider, hit, miss) in [
+            (1, 1, "deepseek-account", 500, 100),
+            (2, 1, "deepseek-official", 0, 10),
+            (3, 2, "deepseek-account", 90, 0),
+            (4, 3, "", 0, 0),
+        ] {
+            let r = json!({"sid":"a","t":ms,"turn":1,"step":step,"seq":seq,"k":"turn","provider":provider,"model":"deepseek-flash","b":{"cacheHit":hit,"cacheMiss":miss,"output":3}});
+            ledger.apply(&serde_json::to_vec(&r)?, &price, ms, now.date_naive());
+        }
+        assert_eq!(
+            (ledger.requests, ledger.input, ledger.hit, ledger.tokens),
+            (3, 100, 90, 109)
+        );
+        assert!(ledger.estimates.iter().all(|v| *v > 0.));
+        assert!((ledger.estimates.iter().sum::<f64>() - ledger.cost).abs() < 1e-10);
         Ok(())
     }
     #[test]
